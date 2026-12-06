@@ -38,6 +38,9 @@ pub struct Button {
     accessible_label: Option<ArcStr>,
     accessible_description: Option<ArcStr>,
     focusable: bool,
+    /// Whether this button saw the press of the key now being released. A key pressed elsewhere
+    /// (Enter in a field that then opens a dialog focused on this button) must not activate it.
+    key_armed: bool,
 }
 
 /// Accessibility states a [`Button`] reports on its node.
@@ -80,6 +83,7 @@ impl Button {
             accessible_label: None,
             accessible_description: None,
             focusable: true,
+            key_armed: false,
         }
     }
 
@@ -272,11 +276,14 @@ impl Widget for Button {
     ) {
         match event {
             TextEvent::Keyboard(event)
-                if event.state.is_up()
-                    && (matches!(&event.key, Key::Character(c) if c == " ")
-                        || event.key == Key::Named(NamedKey::Enter)) =>
+                if matches!(&event.key, Key::Character(c) if c == " ")
+                    || event.key == Key::Named(NamedKey::Enter) =>
             {
-                ctx.submit_action::<Self::Action>(ButtonPress { button: None });
+                if event.state.is_down() {
+                    self.key_armed = true;
+                } else if std::mem::take(&mut self.key_armed) {
+                    ctx.submit_action::<Self::Action>(ButtonPress { button: None });
+                }
             }
             _ => (),
         }
@@ -296,12 +303,10 @@ impl Widget for Button {
         }
     }
 
-    fn update(
-        &mut self,
-        _ctx: &mut UpdateCtx<'_>,
-        _props: &mut PropertiesMut<'_>,
-        _event: &Update,
-    ) {
+    fn update(&mut self, _ctx: &mut UpdateCtx<'_>, _props: &mut PropertiesMut<'_>, event: &Update) {
+        if matches!(event, Update::FocusChanged(false)) {
+            self.key_armed = false;
+        }
     }
 
     fn register_children(&mut self, ctx: &mut RegisterCtx<'_>) {
@@ -475,6 +480,32 @@ mod tests {
     }
 
     #[test]
+    fn a_key_released_without_its_press_does_not_activate() {
+        let widget = NewWidget::new(Button::with_text("Rename"));
+        let mut harness = TestHarness::create(test_property_set(), widget);
+        let button_id = harness.root_id();
+        harness.focus_on(Some(button_id));
+
+        // Enter pressed in a field that then focused this button: only its release arrives.
+        harness.process_text_event(TextEvent::key_up(Key::Named(NamedKey::Enter)));
+        assert_eq!(harness.pop_action::<ButtonPress>(), None);
+
+        harness.process_text_event(TextEvent::key_down(Key::Named(NamedKey::Enter)));
+        harness.process_text_event(TextEvent::key_up(Key::Named(NamedKey::Enter)));
+        assert_eq!(
+            harness.pop_action(),
+            Some((ButtonPress { button: None }, button_id))
+        );
+
+        // Focus leaving between press and release disarms it.
+        harness.process_text_event(TextEvent::key_down(Key::Character(" ".into())));
+        harness.focus_on(None);
+        harness.focus_on(Some(button_id));
+        harness.process_text_event(TextEvent::key_up(Key::Character(" ".into())));
+        assert_eq!(harness.pop_action::<ButtonPress>(), None);
+    }
+
+    #[test]
     fn mouse_down_requests_focus() {
         let widget = NewWidget::new(Button::with_text("Hello"));
         let mut harness = TestHarness::create(test_property_set(), widget);
@@ -633,6 +664,7 @@ mod tests {
         assert_eq!(harness.focused_widget_id(), Some(third));
 
         // Keys, pointer clicks and AccessKit clicks still activate it.
+        harness.process_text_event(TextEvent::key_down(Key::Named(NamedKey::Enter)));
         harness.process_text_event(TextEvent::key_up(Key::Named(NamedKey::Enter)));
         assert_eq!(
             harness.pop_action(),

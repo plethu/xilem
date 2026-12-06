@@ -147,3 +147,9 @@ minimum sizes for flexible children.
 `SCROLLBAR_COLOR` and `SCROLLBAR_BORDER_COLOR` constants, which stay its defaults. Writer sets
 it per theme, so a dark window no longer shows a white thumb. Remove this when upstream scroll
 bars take their colours from properties.
+
+`Button` activates on a key's release only if it also received that key's press. Upstream fires on
+any Enter or Space release, so Enter pressed in a field that opens a dialog focused on its primary
+button also confirmed the dialog: Writer's inline rename could stage a project-wide rename from the
+one keystroke meant to review it. `a_key_released_without_its_press_does_not_activate` covers it.
+Remove this when upstream buttons pair a key's press and release.
