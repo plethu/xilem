@@ -8,7 +8,7 @@ use understory_virtual_list::{ScrollAlign, SparsePrefixSumExtentModel, VirtualLi
 
 use crate::core::keyboard::{Key, KeyState, NamedKey};
 use crate::core::{
-    AccessCtx, AccessEvent, ChildrenIds, ComposeCtx, EventCtx, KeyboardEvent, LayoutCtx,
+    AccessCtx, AccessEvent, ArcStr, ChildrenIds, ComposeCtx, EventCtx, KeyboardEvent, LayoutCtx,
     MeasureCtx, NewWidget, PaintCtx, PointerEvent, PointerScrollEvent, PropertiesMut,
     PropertiesRef, RegisterCtx, TextEvent, Update, UpdateCtx, Widget, WidgetMut, WidgetPod,
 };
@@ -215,6 +215,11 @@ pub struct VirtualScroll {
     direction: ScrollDirection,
 
     scrolling: bool,
+
+    accessible_label: Option<ArcStr>,
+    focusable: bool,
+    /// How far past the viewport items stay loaded, before and after it, in viewport lengths.
+    overscan: (f64, f64),
 }
 
 impl std::fmt::Debug for VirtualScroll {
@@ -232,6 +237,9 @@ impl std::fmt::Debug for VirtualScroll {
             .field("end_at", &self.end_at)
             .field("direction", &self.direction)
             .field("scrolling", &self.scrolling)
+            .field("accessible_label", &self.accessible_label)
+            .field("focusable", &self.focusable)
+            .field("overscan", &self.overscan)
             .finish()
     }
 }
@@ -269,6 +277,9 @@ impl VirtualScroll {
             end_at: 1.,
             direction: ScrollDirection::TopToBottom,
             scrolling: false,
+            accessible_label: None,
+            focusable: true,
+            overscan: Self::DEFAULT_OVERSCAN,
         }
     }
 
@@ -300,10 +311,44 @@ impl VirtualScroll {
         self.scrolling = scrolling;
         self
     }
+
+    /// Sets the name assistive technology announces for this scroll view.
+    ///
+    /// The default is no name.
+    pub fn with_accessible_label(mut self, label: impl Into<ArcStr>) -> Self {
+        self.accessible_label = Some(label.into());
+        self
+    }
+
+    /// Sets whether the list itself can take keyboard focus.
+    ///
+    /// The default is `true`. When `false`, Tab skips the list, and its keyboard scrolling only
+    /// runs for key events that bubble up from a focused descendant and that the descendant
+    /// left unhandled.
+    pub fn with_focusable(mut self, focusable: bool) -> Self {
+        self.focusable = focusable;
+        self
+    }
+
+    /// Sets how far past the viewport items stay loaded, as multiples of the viewport's
+    /// main-axis length: `before` it and `after` it.
+    ///
+    /// The default is one viewport before and two after. A short list of heavy items can lower
+    /// both, down to `0.` for only the items in view; focusing an item still pans it into view.
+    /// Negative values count as `0.`.
+    pub fn with_overscan(mut self, before: f64, after: f64) -> Self {
+        self.overscan = (before.max(0.), after.max(0.));
+        self
+    }
 }
 
 // --- MARK: METHODS
 impl VirtualScroll {
+    /// The default overscan: one viewport before the viewport and two after it.
+    ///
+    /// See [`VirtualScroll::with_overscan`].
+    pub const DEFAULT_OVERSCAN: (f64, f64) = (1., 2.);
+
     /// The number of currently active children in this widget.
     ///
     /// This is intended for sanity-checking of higher-level processes (i.e. so that inconsistencies can be caught early).
@@ -522,6 +567,57 @@ impl VirtualScroll {
         this.ctx.request_render();
     }
 
+    /// Sets the name assistive technology announces for this scroll view.
+    ///
+    /// See [`VirtualScroll::with_accessible_label`] for more details.
+    pub fn set_accessible_label(this: &mut WidgetMut<'_, Self>, label: Option<impl Into<ArcStr>>) {
+        this.widget.accessible_label = label.map(Into::into);
+        this.ctx.request_accessibility_update();
+    }
+
+    /// Sets whether the list itself can take keyboard focus.
+    ///
+    /// See [`VirtualScroll::with_focusable`] for more details.
+    /// If the list holds focus when this turns it off, it keeps focus until focus moves.
+    pub fn set_focusable(this: &mut WidgetMut<'_, Self>, focusable: bool) {
+        if this.widget.focusable != focusable {
+            this.widget.focusable = focusable;
+            this.ctx.accepts_focus_changed();
+        }
+    }
+
+    /// Sets how far past the viewport items stay loaded.
+    ///
+    /// See [`VirtualScroll::with_overscan`] for more details.
+    pub fn set_overscan(this: &mut WidgetMut<'_, Self>, before: f64, after: f64) {
+        this.widget.overscan = (before.max(0.), after.max(0.));
+        this.ctx.request_layout();
+    }
+
+    /// Scrolls just far enough to show the whole item at `idx`, and not at all when it is
+    /// already in view.
+    ///
+    /// Unlike [`scroll_to`](Self::scroll_to), this keeps the user's scroll position wherever it
+    /// can, so a list can follow a selection that moves without jumping on every change.
+    pub fn scroll_into_view(this: &mut WidgetMut<'_, Self>, idx: usize) {
+        this.widget
+            .virtual_list
+            .scroll_to_index(idx, ScrollAlign::Nearest);
+        this.ctx.request_layout();
+    }
+
+    /// Scrolls so the item at `idx` sits in the middle of the viewport, as far as the list's
+    /// ends allow.
+    ///
+    /// A list that follows a selection this way shows part of an item past either edge whenever
+    /// more items lie beyond it, rather than leaving the selection flush against an edge.
+    pub fn scroll_into_middle(this: &mut WidgetMut<'_, Self>, idx: usize) {
+        this.widget
+            .virtual_list
+            .scroll_to_index(idx, ScrollAlign::Center);
+        this.ctx.request_layout();
+    }
+
     /// Forcefully aligns the top of the item at `idx` with the top of the
     /// virtual scroll area.
     ///
@@ -568,10 +664,17 @@ impl Widget for VirtualScroll {
                 (Axis::Horizontal, true, _) | (Axis::Vertical, _, false) => delta_px.y,
             };
 
+            let offset = self.virtual_list.scroll_offset();
             if self.scroll_by(-delta) {
                 ctx.request_layout();
             }
             ctx.request_compose();
+            ctx.request_accessibility_update();
+            // A list that moved keeps the wheel; one already at its end passes it on, so an
+            // enclosing scroll view scrolls instead of both scrolling at once.
+            if self.virtual_list.scroll_offset() != offset {
+                ctx.set_handled();
+            }
         }
     }
 
@@ -623,6 +726,8 @@ impl Widget for VirtualScroll {
                 ctx.request_layout();
             }
             ctx.request_compose();
+            // The scroll position is part of this widget's accessibility node.
+            ctx.request_accessibility_update();
             ctx.set_handled();
         }
     }
@@ -652,6 +757,7 @@ impl Widget for VirtualScroll {
             ctx.request_layout();
         }
         ctx.request_compose();
+        ctx.request_accessibility_update();
         ctx.set_handled();
     }
 
@@ -672,6 +778,7 @@ impl Widget for VirtualScroll {
                 ctx.request_layout();
             }
             ctx.request_compose();
+            ctx.request_accessibility_update();
         }
     }
 
@@ -717,6 +824,9 @@ impl Widget for VirtualScroll {
         // Calculate the sizes of all children
         self.virtual_list.model_mut().clear();
         for (idx, child) in &mut self.items {
+            // A child left outside the loaded range while the driver had not yet removed it was
+            // stashed below; it is measured again here and stashed again if still outside.
+            ctx.set_stashed(child, false);
             let auto_size = SizeDef::fit(size).with(self.direction.axis(), LenDef::MaxContent);
             let child_size = ctx.compute_size(child, auto_size, size.into());
             ctx.run_layout(child, child_size);
@@ -736,8 +846,12 @@ impl Widget for VirtualScroll {
         let start_at = self.start_at * main_axis_length;
         let end_at = self.end_at * main_axis_length;
         self.virtual_list.set_viewport_extent(end_at - start_at);
-        self.virtual_list
-            .set_overscan(main_axis_length + start_at, main_axis_length * 3. - end_at);
+        // The overscan also covers the parts of the widget outside the list's own viewport.
+        let (before, after) = self.overscan;
+        self.virtual_list.set_overscan(
+            main_axis_length * before + start_at,
+            main_axis_length * (after + 1.) - end_at,
+        );
 
         let offset_of_anchor = self.virtual_list.offset_of(self.anchor_index);
         self.virtual_list
@@ -841,6 +955,9 @@ impl Widget for VirtualScroll {
         node: &mut accesskit::Node,
     ) {
         node.set_clips_children();
+        if let Some(label) = &self.accessible_label {
+            node.set_label(&**label);
+        }
         node.set_orientation(match self.direction.axis() {
             Axis::Horizontal => accesskit::Orientation::Horizontal,
             Axis::Vertical => accesskit::Orientation::Vertical,
@@ -900,8 +1017,9 @@ impl Widget for VirtualScroll {
         // - We want this widget to accept e.g. pagedown events, even when there is no focusable child
         // - We want the keyboard focus to be able to "escape" the virtual list, rather than be trapped.
         // See also the caveat in the main docs for this widget.
-        // This is true for now to allow PageDown events to be handled.
-        true
+        // It defaults to true to allow PageDown events to be handled; a list whose descendants
+        // take focus can opt out, since their unhandled key events still bubble here.
+        self.focusable
     }
 
     // TODO: Optimise using binary search?
@@ -962,6 +1080,217 @@ mod tests {
         harness.mouse_wheel(Vec2 { x: 0., y: 25. });
         drive_to_fixpoint(&mut harness, virtual_scroll_id, driver);
         assert_render_snapshot!(harness, "virtual_scroll_scrolled");
+    }
+
+    #[test]
+    fn unfocusable_list_is_named_and_scrolls_from_focused_descendant() {
+        use crate::core::{TextEvent, WidgetTag};
+        use crate::widgets::Button;
+
+        let scroll_tag = WidgetTag::named("results");
+        let widget = NewWidget::new(
+            VirtualScroll::new(0, 50)
+                .with_accessible_label("Results")
+                .with_focusable(false),
+        )
+        .with_tag(scroll_tag);
+
+        let mut harness = TestHarness::create_with_size(test_property_set(), widget, (100, 200));
+        let virtual_scroll_id = harness.root_id();
+        fn driver(action: VirtualScrollFetchAction, mut scroll: WidgetMut<'_, VirtualScroll>) {
+            VirtualScroll::will_handle_action(&mut scroll, &action);
+            for idx in action.old_active.clone() {
+                if !action.target.contains(&idx) {
+                    VirtualScroll::remove_child(&mut scroll, idx);
+                }
+            }
+            for idx in action.target {
+                if !action.old_active.contains(&idx) {
+                    VirtualScroll::add_child(
+                        &mut scroll,
+                        idx,
+                        NewWidget::new(Button::with_text(format!("{idx}"))).erased(),
+                    );
+                }
+            }
+        }
+        drive_to_fixpoint(&mut harness, virtual_scroll_id, driver);
+        let _ = harness.render();
+
+        let node = harness.access_node(virtual_scroll_id).unwrap();
+        assert_eq!(node.data().label(), Some("Results"));
+        assert!(!node.data().supports_action(accesskit::Action::Focus));
+        assert!(!node.data().supports_action(accesskit::Action::ScrollUp));
+
+        // Tab skips the list and lands on its first item.
+        harness.press_tab_key(false);
+        let focused = harness.focused_widget_id();
+        assert!(focused.is_some());
+        assert_ne!(focused, Some(virtual_scroll_id));
+
+        // Keys the item leaves unhandled bubble up and scroll the list.
+        harness.process_text_event(TextEvent::key_down(Key::Named(NamedKey::PageDown)));
+        drive_to_fixpoint(&mut harness, virtual_scroll_id, driver);
+        let _ = harness.render();
+        let node = harness.access_node(virtual_scroll_id).unwrap();
+        assert!(node.data().supports_action(accesskit::Action::ScrollUp));
+
+        harness.edit_widget(scroll_tag, |mut scroll| {
+            VirtualScroll::set_focusable(&mut scroll, true);
+            VirtualScroll::set_accessible_label(&mut scroll, None::<ArcStr>);
+        });
+        let _ = harness.render();
+        let node = harness.access_node(virtual_scroll_id).unwrap();
+        assert!(node.data().supports_action(accesskit::Action::Focus));
+        assert_eq!(node.data().label(), None);
+    }
+
+    #[test]
+    fn overscan_bounds_the_loaded_items_and_items_scroll_just_into_view() {
+        use crate::layout::AsUnit;
+        use crate::widgets::SizedBox;
+
+        fn driver(action: VirtualScrollFetchAction, mut scroll: WidgetMut<'_, VirtualScroll>) {
+            VirtualScroll::will_handle_action(&mut scroll, &action);
+            for idx in action.old_active.clone() {
+                if !action.target.contains(&idx) {
+                    VirtualScroll::remove_child(&mut scroll, idx);
+                }
+            }
+            for idx in action.target {
+                if !action.old_active.contains(&idx) {
+                    VirtualScroll::add_child(
+                        &mut scroll,
+                        idx,
+                        NewWidget::new(SizedBox::empty().height(20.px())).erased(),
+                    );
+                }
+            }
+        }
+        // Ten 20px items fill the 200px viewport.
+        let loaded = |scroll: VirtualScroll, anchor: usize| {
+            let mut harness =
+                TestHarness::create_with_size(test_property_set(), scroll.prepare(), (100, 200));
+            let virtual_scroll_id = harness.root_id();
+            drive_to_fixpoint(&mut harness, virtual_scroll_id, driver);
+            harness.edit_root_widget(|mut scroll| VirtualScroll::scroll_to(&mut scroll, anchor));
+            drive_to_fixpoint(&mut harness, virtual_scroll_id, driver);
+            let scroll = harness.root_widget();
+            (scroll.active_range.clone(), scroll.len())
+        };
+
+        // By default one viewport stays loaded before and two after.
+        let (range, len) = loaded(VirtualScroll::new(0, 100), 40);
+        assert_eq!((range, len), (30..70, 40));
+        // Only the items in view.
+        let (range, len) = loaded(VirtualScroll::new(0, 100).with_overscan(0., 0.), 40);
+        assert_eq!((range, len), (40..50, 10));
+        // One item either side.
+        let (range, len) = loaded(VirtualScroll::new(0, 100).with_overscan(0.1, 0.1), 40);
+        assert_eq!((range, len), (39..51, 12));
+        // Negative overscan counts as none.
+        let (range, _) = loaded(VirtualScroll::new(0, 100).with_overscan(-1., -1.), 40);
+        assert_eq!(range, 40..50);
+
+        // Bringing an item into view scrolls only as far as it needs.
+        let mut harness = TestHarness::create_with_size(
+            test_property_set(),
+            VirtualScroll::new(40, 100).with_overscan(0., 0.).prepare(),
+            (100, 200),
+        );
+        let virtual_scroll_id = harness.root_id();
+        drive_to_fixpoint(&mut harness, virtual_scroll_id, driver);
+        harness.edit_root_widget(|mut scroll| VirtualScroll::scroll_into_view(&mut scroll, 45));
+        drive_to_fixpoint(&mut harness, virtual_scroll_id, driver);
+        assert_eq!(harness.root_widget().active_range, 40..50);
+        harness.edit_root_widget(|mut scroll| VirtualScroll::scroll_into_view(&mut scroll, 52));
+        drive_to_fixpoint(&mut harness, virtual_scroll_id, driver);
+        assert_eq!(harness.root_widget().active_range, 43..53);
+        harness.edit_root_widget(|mut scroll| VirtualScroll::scroll_into_view(&mut scroll, 10));
+        drive_to_fixpoint(&mut harness, virtual_scroll_id, driver);
+        assert_eq!(harness.root_widget().active_range, 10..20);
+        // Bringing an item to the middle leaves part of an item past either edge.
+        harness.edit_root_widget(|mut scroll| VirtualScroll::scroll_into_middle(&mut scroll, 45));
+        drive_to_fixpoint(&mut harness, virtual_scroll_id, driver);
+        assert_eq!(harness.root_widget().active_range, 40..51);
+
+        // A relayout before the driver catches up measures the children it stashed again.
+        let mut harness = TestHarness::create_with_size(
+            test_property_set(),
+            VirtualScroll::new(0, 100).with_overscan(0., 0.).prepare(),
+            (100, 200),
+        );
+        let virtual_scroll_id = harness.root_id();
+        drive_to_fixpoint(&mut harness, virtual_scroll_id, driver);
+        harness.edit_root_widget(|mut scroll| VirtualScroll::scroll_into_view(&mut scroll, 60));
+        let _ = harness.render();
+        harness.edit_root_widget(|mut scroll| VirtualScroll::set_overscan(&mut scroll, 0.1, 0.1));
+        let _ = harness.render();
+        drive_to_fixpoint(&mut harness, virtual_scroll_id, driver);
+        assert_eq!(harness.root_widget().active_range, 50..62);
+
+        // Changing it at runtime reloads.
+        let mut harness = TestHarness::create_with_size(
+            test_property_set(),
+            VirtualScroll::new(40, 100).prepare(),
+            (100, 200),
+        );
+        let virtual_scroll_id = harness.root_id();
+        drive_to_fixpoint(&mut harness, virtual_scroll_id, driver);
+        harness.edit_root_widget(|mut scroll| VirtualScroll::set_overscan(&mut scroll, 0., 0.));
+        drive_to_fixpoint(&mut harness, virtual_scroll_id, driver);
+        assert_eq!(harness.root_widget().len(), 10);
+    }
+
+    #[test]
+    fn wheel_is_kept_while_the_list_moves_and_passed_on_at_its_ends() {
+        use crate::core::{Handled, PointerEvent, PointerScrollEvent, PointerState, ScrollDelta};
+        use crate::dpi::PhysicalPosition;
+        use crate::layout::AsUnit;
+        use crate::testing::PRIMARY_MOUSE;
+        use crate::widgets::SizedBox;
+
+        fn driver(action: VirtualScrollFetchAction, mut scroll: WidgetMut<'_, VirtualScroll>) {
+            VirtualScroll::will_handle_action(&mut scroll, &action);
+            for idx in action.old_active.clone() {
+                if !action.target.contains(&idx) {
+                    VirtualScroll::remove_child(&mut scroll, idx);
+                }
+            }
+            for idx in action.target {
+                if !action.old_active.contains(&idx) {
+                    VirtualScroll::add_child(
+                        &mut scroll,
+                        idx,
+                        NewWidget::new(SizedBox::empty().height(20.px())).erased(),
+                    );
+                }
+            }
+        }
+        let mut harness = TestHarness::create_with_size(
+            test_property_set(),
+            VirtualScroll::new(0, 20).prepare(),
+            (100, 200),
+        );
+        let virtual_scroll_id = harness.root_id();
+        drive_to_fixpoint(&mut harness, virtual_scroll_id, driver);
+        harness.mouse_move_to(virtual_scroll_id);
+        let wheel = |harness: &mut TestHarness<VirtualScroll>, y: f64| {
+            let handled = harness.process_pointer_event(PointerEvent::Scroll(PointerScrollEvent {
+                pointer: PRIMARY_MOUSE,
+                delta: ScrollDelta::PixelDelta(PhysicalPosition { x: 0., y }),
+                state: PointerState::default(),
+            }));
+            drive_to_fixpoint(harness, virtual_scroll_id, driver);
+            handled
+        };
+        // At the start, scrolling back has nowhere to go.
+        assert_eq!(wheel(&mut harness, 30.), Handled::No);
+        assert_eq!(wheel(&mut harness, -30.), Handled::Yes);
+        // Past the end, scrolling on has nowhere to go.
+        assert_eq!(wheel(&mut harness, -1000.), Handled::Yes);
+        assert_eq!(wheel(&mut harness, -30.), Handled::No);
+        assert_eq!(wheel(&mut harness, 30.), Handled::Yes);
     }
 
     #[test]

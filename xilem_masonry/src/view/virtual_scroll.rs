@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::ops::Range;
 
-use masonry::core::{Widget, WidgetPod};
+use masonry::core::{ArcStr, Widget, WidgetPod};
 use masonry::util::debug_panic;
 use masonry::widgets;
 
@@ -21,11 +21,17 @@ pub struct VirtualScroll<State, Action, ChildrenViews, F, G> {
     phantom: PhantomData<fn() -> (WidgetPod<dyn Widget>, State, Action, ChildrenViews)>,
     func: F,
     anchor_index: Option<usize>,
+    revealed: Option<usize>,
+    /// Whether a revealed item is brought to the middle of the view rather than just into it.
+    middle: bool,
     len: usize,
     start_at: f64,
     end_at: f64,
     direction: ScrollDirection,
     scrolling: bool,
+    accessible_label: Option<ArcStr>,
+    focusable: bool,
+    overscan: (f64, f64),
     on_scroll: G,
 }
 
@@ -75,11 +81,16 @@ where
         phantom: PhantomData,
         func,
         anchor_index: None,
+        revealed: None,
+        middle: false,
         len,
         start_at: 0.,
         end_at: 1.,
         direction: ScrollDirection::TopToBottom,
         scrolling: false,
+        accessible_label: None,
+        focusable: true,
+        overscan: widgets::VirtualScroll::DEFAULT_OVERSCAN,
         on_scroll: private::do_nothing::<State, Action>,
     }
 }
@@ -110,11 +121,16 @@ where
         phantom: PhantomData,
         func,
         anchor_index: None,
+        revealed: None,
+        middle: false,
         len: usize::MAX,
         start_at: 0.,
         end_at: 1.,
         direction: ScrollDirection::TopToBottom,
         scrolling: false,
+        accessible_label: None,
+        focusable: true,
+        overscan: widgets::VirtualScroll::DEFAULT_OVERSCAN,
         on_scroll: private::do_nothing::<State, Action>,
     }
 }
@@ -125,6 +141,24 @@ impl<State, Action, ChildrenViews, F, G> VirtualScroll<State, Action, ChildrenVi
     /// Sets the top of the child to the start position of viewport.
     pub fn jump_to(mut self, anchor_index: Option<usize>) -> Self {
         self.anchor_index = anchor_index;
+        self
+    }
+
+    /// Keeps the child with the specified index in view, such as a list's selected item.
+    ///
+    /// When the index changes, the list scrolls only as far as it needs to show the whole child
+    /// (see [`widgets::VirtualScroll::scroll_into_view`]); a list built without
+    /// [`jump_to`](Self::jump_to) opens with this child at its start.
+    pub fn reveal(mut self, index: Option<usize>) -> Self {
+        self.revealed = index;
+        self
+    }
+
+    /// Brings each newly [revealed](Self::reveal) child to the middle of the view, as far as the
+    /// list's ends allow (see [`widgets::VirtualScroll::scroll_into_middle`]), so part of a child
+    /// shows past either edge while more lie beyond it.
+    pub fn reveal_in_middle(mut self, middle: bool) -> Self {
+        self.middle = middle;
         self
     }
 
@@ -150,6 +184,28 @@ impl<State, Action, ChildrenViews, F, G> VirtualScroll<State, Action, ChildrenVi
         self
     }
 
+    /// Sets the name assistive technology announces for this scroll view.
+    pub fn accessible_label(mut self, label: impl Into<ArcStr>) -> Self {
+        self.accessible_label = Some(label.into());
+        self
+    }
+
+    /// Sets whether the list itself can take keyboard focus.
+    ///
+    /// See [`widgets::VirtualScroll::with_focusable`] for more details.
+    pub fn focusable(mut self, focusable: bool) -> Self {
+        self.focusable = focusable;
+        self
+    }
+
+    /// Sets how far past the viewport items stay built, in viewport lengths before and after it.
+    ///
+    /// See [`widgets::VirtualScroll::with_overscan`] for more details.
+    pub fn overscan(mut self, before: f64, after: f64) -> Self {
+        self.overscan = (before, after);
+        self
+    }
+
     /// Sets the scroll handler.
     ///
     /// A scroll handler enables saving the current index of the scroll view, among others.
@@ -158,11 +214,16 @@ impl<State, Action, ChildrenViews, F, G> VirtualScroll<State, Action, ChildrenVi
             phantom: self.phantom,
             func: self.func,
             anchor_index: self.anchor_index,
+            revealed: self.revealed,
+            middle: self.middle,
             len: self.len,
             start_at: self.start_at,
             end_at: self.end_at,
             direction: self.direction,
             scrolling: self.scrolling,
+            accessible_label: self.accessible_label,
+            focusable: self.focusable,
+            overscan: self.overscan,
             on_scroll,
         }
     }
@@ -229,12 +290,17 @@ where
     fn build(&self, ctx: &mut ViewCtx, _: &mut State) -> (Self::Element, Self::ViewState) {
         // TODO: How does the anchor interact with Xilem?
         // Setting that seems like an imperative action?
-        let pod = Pod::new(
-            widgets::VirtualScroll::new(self.anchor_index.unwrap_or(0), self.len)
-                .with_start_end(self.start_at, self.end_at)
-                .with_direction(self.direction)
-                .with_scrolling(self.scrolling),
-        );
+        let anchor = self.anchor_index.or(self.revealed).unwrap_or(0);
+        let mut widget = widgets::VirtualScroll::new(anchor, self.len)
+            .with_start_end(self.start_at, self.end_at)
+            .with_direction(self.direction)
+            .with_scrolling(self.scrolling)
+            .with_focusable(self.focusable)
+            .with_overscan(self.overscan.0, self.overscan.1);
+        if let Some(label) = &self.accessible_label {
+            widget = widget.with_accessible_label(label.clone());
+        }
+        let pod = Pod::new(widget);
         ctx.record_action_source(pod.new_widget.id());
         (
             pod,
@@ -263,6 +329,16 @@ where
         if len_changed {
             widgets::VirtualScroll::set_len(&mut element, self.len);
         }
+        // After the length, so the item to reveal exists.
+        if self.revealed != prev.revealed
+            && let Some(idx) = self.revealed
+        {
+            if self.middle {
+                widgets::VirtualScroll::scroll_into_middle(&mut element, idx);
+            } else {
+                widgets::VirtualScroll::scroll_into_view(&mut element, idx);
+            }
+        }
 
         let start_at = self.start_at != prev.start_at;
         if start_at {
@@ -282,6 +358,18 @@ where
         let scrolling_changed = self.scrolling != prev.scrolling;
         if scrolling_changed {
             widgets::VirtualScroll::set_scrolling(&mut element, self.scrolling);
+        }
+        if self.accessible_label != prev.accessible_label {
+            widgets::VirtualScroll::set_accessible_label(
+                &mut element,
+                self.accessible_label.clone(),
+            );
+        }
+        if self.focusable != prev.focusable {
+            widgets::VirtualScroll::set_focusable(&mut element, self.focusable);
+        }
+        if self.overscan != prev.overscan {
+            widgets::VirtualScroll::set_overscan(&mut element, self.overscan.0, self.overscan.1);
         }
 
         // TODO: This code should be moved into `Self::message` once it becomes possible to
