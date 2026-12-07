@@ -357,6 +357,14 @@ impl Label {
         this.widget.hint = hint;
         this.ctx.request_paint_only();
     }
+
+    /// Sets whether this label is hidden from the accessibility tree.
+    ///
+    /// See [`Label::accessibility_hidden`] for more details.
+    pub fn set_accessibility_hidden(this: &mut WidgetMut<'_, Self>, hidden: bool) {
+        this.widget.accessibility_hidden = hidden;
+        this.ctx.request_accessibility_update();
+    }
 }
 
 impl Label {

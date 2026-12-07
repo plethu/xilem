@@ -1096,6 +1096,36 @@ mod tests {
     }
 
     #[test]
+    fn fitted_content_fills_a_tall_view_and_keeps_its_basis_in_a_short_one() {
+        use crate::widgets::{FlexBasis, FlexParams};
+        // The theme puts 10 between flex children, so the fitted list gets 300 - 100 - 10.
+        for (fits, height, expected) in [(true, 300, 190.0), (true, 120, 50.0), (false, 300, 400.0)]
+        {
+            let list_tag = WidgetTag::named("list");
+            let fixed = SizedBox::empty().size(100.px(), 100.px()).prepare();
+            let tall = SizedBox::empty().size(100.px(), 400.px()).prepare();
+            let list = NewWidget::new(Portal::new(tall)).with_tag(list_tag);
+            let column = Flex::column()
+                .with_fixed(fixed)
+                .with(list, FlexParams::new(1.0, FlexBasis::Length(50.px()), None))
+                .prepare();
+            let portal = Portal::new(column)
+                .constrain_horizontal(true)
+                .content_fits(fits)
+                .prepare();
+            let mut harness =
+                TestHarness::create_with_size(test_property_set(), portal, (100, height));
+            let _ = harness.render();
+            let bounds = harness
+                .access_node(list_tag)
+                .unwrap()
+                .bounding_box()
+                .unwrap();
+            assert_eq!(bounds.height(), expected, "fits {fits}, view {height}");
+        }
+    }
+
+    #[test]
     fn portal_accessibility_node_exposes_scroll() {
         let portal_tag = WidgetTag::named("portal");
         let content = SizedBox::empty().size(300.px(), 300.px()).prepare();
