@@ -3,6 +3,7 @@
 
 use std::any::TypeId;
 use std::mem::Discriminant;
+use std::num::NonZeroUsize;
 
 use accesskit::{Node, Role};
 use include_doc_path::include_doc_path;
@@ -24,6 +25,10 @@ use crate::theme::default_text_styles;
 use crate::util::debug_panic;
 use crate::{TextAlign, TextAlignOptions, theme};
 
+mod abbreviation;
+
+use abbreviation::{Abbreviation, Abbreviator};
+
 /// A widget displaying non-interactive text.
 ///
 /// This is useful for creating interactive widgets which internally
@@ -31,6 +36,9 @@ use crate::{TextAlign, TextAlignOptions, theme};
 ///
 /// You can customize the look of this label with the
 /// [`LineBreaking`] and [`ContentColor`] properties.
+///
+/// A wrapping label can stop at a number of lines with an ellipsis, through
+/// [`with_max_lines`](Self::with_max_lines). Assistive technology still reads the whole text.
 ///
 #[doc = concat!(
     "![Styled label](",
@@ -61,12 +69,19 @@ pub struct Label {
 
     accessibility_hidden: bool,
     accessibility: LayoutAccessibility,
+
+    /// The most lines to draw before ending in an ellipsis, or `None` for no cap.
+    max_lines: Option<NonZeroUsize>,
+    /// Abbreviation candidates shaped since construction, for cost tests.
+    abbreviation_shapes: usize,
 }
 
 /// Text layout computation inputs and output.
 struct TextLayout {
     /// Computed text layout.
     layout: Layout<BrushIndex>,
+    /// What is drawn instead when the layout runs past the line cap.
+    abbreviation: Option<Abbreviation>,
     /// Max advance value that was used when calculating this layout.
     max_advance: Option<f32>,
     /// Text alignment of this layout.
@@ -85,6 +100,7 @@ impl TextLayout {
     fn new(max_advance: Option<f32>, timestamp: u8) -> Self {
         Self {
             layout: Layout::new(),
+            abbreviation: None,
             max_advance,
             alignment: TextAlign::Start,
             alignment_width: -1., // Not aligned yet
@@ -98,6 +114,14 @@ impl TextLayout {
         self.last_used = 0;
         // Set a fake unlikely-to-be-seen max advance so it won't get any use.
         self.max_advance = Some(-1.);
+        self.abbreviation = None;
+    }
+
+    /// The layout that is measured and drawn: the abbreviation if there is one.
+    fn display(&self) -> &Layout<BrushIndex> {
+        self.abbreviation
+            .as_ref()
+            .map_or(&self.layout, |abbreviation| &abbreviation.layout)
     }
 
     /// Align the text layout.
@@ -111,22 +135,20 @@ impl TextLayout {
         }
         self.alignment = alignment;
         self.alignment_width = alignment_width;
-        // Parley takes the alignment width from line breaking, so we re-break with
-        // the same constraint and override each line's width.
-        let max_advance = self.max_advance.unwrap_or(f32::MAX);
-        let mut breaker = self.layout.break_lines();
-        breaker.state_mut().set_layout_max_advance(max_advance);
-        breaker.state_mut().set_line_max_advance(max_advance);
-        while let Some(yield_data) = breaker.break_next() {
-            debug_assert!(
-                matches!(yield_data, YieldData::LineBreak(_)),
-                "Label layouts have no inline boxes or max height"
+        align_layout(
+            &mut self.layout,
+            self.max_advance,
+            alignment,
+            alignment_width,
+        );
+        if let Some(abbreviation) = &mut self.abbreviation {
+            align_layout(
+                &mut abbreviation.layout,
+                self.max_advance,
+                alignment,
+                alignment_width,
             );
-            breaker.set_prior_line_width(alignment_width);
         }
-        breaker.finish();
-        self.layout
-            .align(self.alignment, TextAlignOptions::default());
     }
 
     /// Returns `true` if this layout would be the result for `max_advance`.
@@ -145,9 +167,9 @@ impl TextLayout {
                 layout_max_advance - max_advance + Self::EPSILON >= 0.
             })
         }) &&
-        // Check if the computed layout fits into the specified constraint.
+        // Check if the drawn layout fits into the specified constraint.
         max_advance.is_none_or(|max_advance| {
-            max_advance - self.layout.width() + Self::EPSILON >= 0.
+            max_advance - self.display().width() + Self::EPSILON >= 0.
         })
     }
 
@@ -184,6 +206,30 @@ impl TextLayout {
     }
 }
 
+/// Aligns `layout`, broken at `max_advance`, within `alignment_width`.
+fn align_layout(
+    layout: &mut Layout<BrushIndex>,
+    max_advance: Option<f32>,
+    alignment: TextAlign,
+    alignment_width: f32,
+) {
+    // Parley takes the alignment width from line breaking, so we re-break with
+    // the same constraint and override each line's width.
+    let max_advance = max_advance.unwrap_or(f32::MAX);
+    let mut breaker = layout.break_lines();
+    breaker.state_mut().set_layout_max_advance(max_advance);
+    breaker.state_mut().set_line_max_advance(max_advance);
+    while let Some(yield_data) = breaker.break_next() {
+        debug_assert!(
+            matches!(yield_data, YieldData::LineBreak(_)),
+            "Label layouts have no inline boxes or max height"
+        );
+        breaker.set_prior_line_width(alignment_width);
+    }
+    breaker.finish();
+    layout.align(alignment, TextAlignOptions::default());
+}
+
 // --- MARK: BUILDERS
 impl Label {
     /// Creates a new label with the given text.
@@ -203,6 +249,8 @@ impl Label {
             hint: true,
             accessibility_hidden: false,
             accessibility: LayoutAccessibility::default(),
+            max_lines: None,
+            abbreviation_shapes: 0,
         }
     }
 
@@ -262,6 +310,18 @@ impl Label {
         self
     }
 
+    /// Caps the label at `max_lines` lines, ending the last in an ellipsis when the text runs on.
+    ///
+    /// Only a label whose [`LineBreaking`] is `WordWrap` has lines to cap; with one line it
+    /// ellipsises text too wide for its space. The cut falls at a character boundary on the
+    /// last line, and assistive technology still reads the whole text.
+    ///
+    /// To modify this on an active label, use [`set_max_lines`](Self::set_max_lines).
+    pub fn with_max_lines(mut self, max_lines: Option<NonZeroUsize>) -> Self {
+        self.max_lines = max_lines;
+        self
+    }
+
     /// Shared logic between `with_style` and `insert_style`
     fn insert_style_inner(&mut self, property: StyleProperty) -> Option<StyleProperty> {
         if let StyleProperty::Brush(idx @ BrushIndex(1..))
@@ -283,6 +343,14 @@ impl Label {
     /// To update the text of an active label, use [`set_text`](Self::set_text).
     pub fn text(&self) -> &ArcStr {
         &self.text
+    }
+
+    /// Returns the text as currently drawn, which ends in an ellipsis when the line cap cut it.
+    pub fn displayed_text(&self) -> &str {
+        self.layouts
+            .get(self.active_layout)
+            .and_then(|layout| layout.abbreviation.as_ref())
+            .map_or(&self.text, |abbreviation| &abbreviation.text)
     }
 }
 
@@ -356,6 +424,13 @@ impl Label {
     pub fn set_hint(this: &mut WidgetMut<'_, Self>, hint: bool) {
         this.widget.hint = hint;
         this.ctx.request_paint_only();
+    }
+
+    /// The runtime equivalent of [`with_max_lines`](Self::with_max_lines).
+    pub fn set_max_lines(this: &mut WidgetMut<'_, Self>, max_lines: Option<NonZeroUsize>) {
+        this.widget.max_lines = max_lines;
+        this.widget.clear_cache();
+        this.ctx.request_layout();
     }
 }
 
@@ -440,12 +515,29 @@ impl Label {
         builder.build_into(&mut layout.layout, &self.text);
 
         layout.layout.break_all_lines(max_advance);
+        layout.abbreviation = self.max_lines.and_then(|lines| {
+            let mut abbreviator = Abbreviator {
+                text: &self.text,
+                styles: &self.styles,
+                max_advance,
+                fonts: font_ctx,
+                layouts: layout_ctx,
+                shapes: 0,
+            };
+            let abbreviation = abbreviator.abbreviate(&layout.layout, lines);
+            self.abbreviation_shapes += abbreviator.shapes;
+            abbreviation
+        });
 
         // Check if the layout result matches an existing cache entry.
         // This happens when slightly increasing max_advance, as we can't then safely pre-identify
         // an existing cache entry because more text might fit inside this new larger constraint.
         // However, if it actually resulted in the same layout as with a slightly lower constraint,
         // then we don't want to have two cache entries with the same identical layout result.
+        // An abbreviation depends on the constraint, so abbreviated layouts are kept apart.
+        if self.layouts[idx].abbreviation.is_some() {
+            return idx;
+        }
         if let Some((equal_idx, _)) = self
             .layouts
             .iter()
@@ -565,9 +657,9 @@ impl Widget for Label {
         let layout = &self.layouts[layout_idx];
 
         let length = if axis == inline {
-            layout.layout.width() // Inline length
+            layout.display().width() // Inline length
         } else {
-            layout.layout.height() // Block length
+            layout.display().height() // Block length
         };
 
         length.px()
@@ -594,10 +686,11 @@ impl Widget for Label {
 
         layout.align(self.text_alignment, inline_space);
 
-        let line_count = layout.layout.len();
+        let display = layout.display();
+        let line_count = display.len();
         if line_count > 0 {
-            let line_first = layout.layout.get(0).unwrap();
-            let line_last = layout.layout.get(line_count - 1).unwrap();
+            let line_first = display.get(0).unwrap();
+            let line_last = display.get(line_count - 1).unwrap();
             let first_baseline = line_first.metrics().baseline as f64;
             let last_baseline = line_last.metrics().baseline as f64;
             ctx.set_baselines(first_baseline, last_baseline);
@@ -605,7 +698,8 @@ impl Widget for Label {
             ctx.clear_baselines();
         }
 
-        if *line_break_mode == LineBreaking::Clip {
+        // An abbreviation that not even the ellipsis fits in is clipped too.
+        if *line_break_mode == LineBreaking::Clip || layout.abbreviation.is_some() {
             let border_box = size.to_rect() + ctx.border_box_insets();
             ctx.set_clip_path(border_box);
         } else {
@@ -627,7 +721,7 @@ impl Widget for Label {
         render_text(
             painter,
             Affine::IDENTITY,
-            &layout.layout,
+            layout.display(),
             &[text_color.color.into()],
             self.hint,
         );
@@ -653,6 +747,7 @@ impl Widget for Label {
         let cache = ctx.property_cache();
         let text_color = props.get::<ContentColor>(cache);
 
+        // The whole text and its own layout, never the abbreviation that is drawn.
         let layout = &self.layouts[self.active_layout];
 
         self.accessibility.build_nodes(
@@ -694,6 +789,87 @@ mod tests {
     use crate::testing::{TestHarness, assert_render_snapshot};
     use crate::theme::{ACCENT_COLOR, test_property_set};
     use crate::widgets::{Flex, SizedBox};
+
+    const PASSAGE: &str = "The lamplighter walked the length of the harbour wall twice each evening, \
+        once to light the lamps and once to count them, and on the night the fog came in \
+        he counted one more than he had lit.";
+
+    fn capped(max_lines: Option<NonZeroUsize>) -> NewWidget<Label> {
+        Label::new(PASSAGE)
+            .with_max_lines(max_lines)
+            .prepare()
+            .with_props(LineBreaking::WordWrap)
+    }
+
+    /// The text of the label's text runs, as assistive technology reads it.
+    fn read_aloud(harness: &TestHarness<Label>) -> String {
+        let node = harness.access_node(harness.root_tag()).unwrap();
+        node.children()
+            .filter(|child| child.role() == Role::TextRun)
+            .filter_map(|run| run.data().value().map(str::to_owned))
+            .collect()
+    }
+
+    #[test]
+    fn a_capped_label_ends_its_last_line_in_an_ellipsis() {
+        let two = NonZeroUsize::new(2);
+        let mut harness =
+            TestHarness::create_with_size(test_property_set(), capped(two), (160, 400));
+        let _ = harness.render();
+        let label = harness.root_widget();
+        let shown = label.displayed_text().to_owned();
+        assert!(shown.ends_with('…'), "{shown}");
+        assert!(PASSAGE.starts_with(shown.trim_end_matches('…')), "{shown}");
+
+        let drawn_lines = |harness: &TestHarness<Label>| {
+            let label = harness.root_widget();
+            label.layouts[label.active_layout].display().len()
+        };
+        assert_eq!(drawn_lines(&harness), 2);
+        let uncapped = TestHarness::create_with_size(test_property_set(), capped(None), (160, 400));
+        assert!(
+            drawn_lines(&uncapped) > 2,
+            "the passage runs past two lines at this width"
+        );
+
+        assert_eq!(
+            read_aloud(&harness),
+            PASSAGE,
+            "assistive technology reads the whole text"
+        );
+    }
+
+    #[test]
+    fn a_label_within_its_cap_is_drawn_whole() {
+        let harness = TestHarness::create_with_size(
+            test_property_set(),
+            capped(NonZeroUsize::new(20)),
+            (400, 400),
+        );
+        assert_eq!(harness.root_widget().displayed_text(), PASSAGE);
+    }
+
+    #[test]
+    fn the_ellipsis_search_shapes_a_bounded_number_of_candidates() {
+        // A one-line cap over a long text: the search is over the clusters of one line, so it
+        // shapes a few candidates beyond log2 of that line's length, however long the text.
+        let long = PASSAGE.repeat(40);
+        let widget = Label::new(long)
+            .with_max_lines(NonZeroUsize::new(1))
+            .prepare()
+            .with_props(LineBreaking::WordWrap);
+        let harness = TestHarness::create_with_size(test_property_set(), widget, (300, 100));
+        let label = harness.root_widget();
+        assert!(label.displayed_text().ends_with('…'));
+        let shaped_layouts = label.layouts.len();
+        // Each abbreviated layout shapes at most 2 + ceil(log2(clusters on a 300 px line + 1)).
+        let per_layout = 2 + 7;
+        assert!(
+            label.abbreviation_shapes <= shaped_layouts * per_layout,
+            "{} candidates for {shaped_layouts} layouts",
+            label.abbreviation_shapes
+        );
+    }
 
     #[test]
     fn simple_label() {

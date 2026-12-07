@@ -10,13 +10,16 @@ use crate::TextAlign;
 use crate::core::{
     AccessCtx, ArcStr, ChildrenIds, EventCtx, LayoutCtx, MeasureCtx, NewWidget, NoAction, PaintCtx,
     PointerButton, PointerButtonEvent, PointerEvent, PrePaintProps, PropertiesMut, PropertiesRef,
-    RegisterCtx, TextEvent, Update, UpdateCtx, UsesProperty, Widget, WidgetId, WidgetMut,
-    WidgetPod, paint_background, paint_border, paint_box_shadow,
+    RegisterCtx, StyleProperty, TextEvent, Update, UpdateCtx, UsesProperty, Widget, WidgetId,
+    WidgetMut, WidgetPod, paint_background, paint_border, paint_box_shadow,
 };
 use crate::imaging::Painter;
 use crate::kurbo::{Axis, Point, Size};
 use crate::layout::{LayoutSize, LenReq, Length};
-use crate::properties::{CaretColor, ContentColor, LineBreaking, PlaceholderColor, SelectionColor};
+use crate::properties::{
+    AccessibilityProperties, CaretColor, ContentColor, LineBreaking, PlaceholderColor,
+    SelectionColor, is_accessibility_property,
+};
 use crate::widgets::{Label, TextArea};
 
 /// The text input widget displays text which can be edited by the user,
@@ -44,6 +47,8 @@ pub struct TextInput {
     // TODO: We want placeholder to clip even when wordwrap is enabled.
     placeholder: WidgetPod<Label>,
     placeholder_text: ArcStr,
+    /// Styles the placeholder takes on top of a label's defaults, such as the text's own font.
+    placeholder_styles: Vec<StyleProperty>,
 
     /// The text alignment for both the text area and placeholder.
     text_alignment: TextAlign,
@@ -71,6 +76,7 @@ impl TextInput {
                 .with_props(LineBreaking::Clip)
                 .to_pod(),
             placeholder_text: "".into(),
+            placeholder_styles: Vec::new(),
             text_alignment: TextAlign::default(),
             clip: false,
         }
@@ -87,7 +93,11 @@ impl TextInput {
     /// To modify this on active text input, use [`set_placeholder`](Self::set_placeholder).
     pub fn with_placeholder(mut self, placeholder_text: impl Into<ArcStr>) -> Self {
         let placeholder_text = placeholder_text.into();
-        let label = Label::new(placeholder_text.clone()).with_text_alignment(self.text_alignment);
+        let mut label =
+            Label::new(placeholder_text.clone()).with_text_alignment(self.text_alignment);
+        for style in &self.placeholder_styles {
+            label = label.with_style(style.clone());
+        }
         self.placeholder = label
             .accessibility_hidden(true)
             .prepare()
@@ -95,6 +105,15 @@ impl TextInput {
             .to_pod();
         self.placeholder_text = placeholder_text;
         self
+    }
+
+    /// Sets a style property for the placeholder, such as the font its text area uses.
+    ///
+    /// To modify this on active text input, use [`placeholder_mut`](Self::placeholder_mut).
+    pub fn with_placeholder_style(mut self, property: impl Into<StyleProperty>) -> Self {
+        self.placeholder_styles.push(property.into());
+        let placeholder_text = self.placeholder_text.clone();
+        self.with_placeholder(placeholder_text)
     }
 
     /// Whether to clip the text to the drawn boundaries.
@@ -121,6 +140,15 @@ impl TextInput {
 
 // --- MARK: WIDGETMUT
 impl TextInput {
+    /// Gives the text area, which assistive technology sees as the field, this input's
+    /// accessible name, description, role and invalid state.
+    ///
+    /// This input's own node is a generic container, which assistive technology skips.
+    fn forward_accessibility_properties(this: &mut WidgetMut<'_, Self>) {
+        let properties = AccessibilityProperties::read(this);
+        properties.write(&mut Self::text_mut(this));
+    }
+
     /// Edits the underlying text area.
     ///
     /// Used to modify most properties of the text.
@@ -213,6 +241,11 @@ impl Widget for TextInput {
     }
 
     fn property_changed(&mut self, ctx: &mut UpdateCtx<'_>, property_type: TypeId) {
+        if is_accessibility_property(property_type) {
+            ctx.mutate_self_later(|mut input| {
+                Self::forward_accessibility_properties(&mut input.downcast::<Self>());
+            });
+        }
         // FIXME - Find more elegant way to propagate property to child.
         if property_type == TypeId::of::<CaretColor>() {
             ctx.mutate_self_later(|mut input| {
@@ -241,6 +274,9 @@ impl Widget for TextInput {
     fn update(&mut self, ctx: &mut UpdateCtx<'_>, _props: &mut PropertiesMut<'_>, event: &Update) {
         match event {
             Update::WidgetAdded => {
+                ctx.mutate_self_later(|mut input| {
+                    Self::forward_accessibility_properties(&mut input.downcast::<Self>());
+                });
                 // FIXME - Find more elegant way to propagate property to child.
                 ctx.mutate_self_later(|mut input| {
                     let mut input = input.downcast::<Self>();
@@ -444,6 +480,34 @@ mod tests {
         let mut harness = TestHarness::create_with(test_property_set(), text_input, HARNESS_PARAMS);
 
         assert_render_snapshot!(harness, "text_input_placeholder");
+    }
+
+    #[test]
+    fn accessibility_properties_name_the_text_area() {
+        use crate::properties::{AccessibleDescription, AccessibleInvalid, AccessibleLabel};
+
+        let text_input = NewWidget::new(TextInput::new("").with_placeholder("Untitled"))
+            .with_props(AccessibleLabel::new("Scene name"));
+        let text_area_id = text_input.widget.area_pod().id();
+        let mut harness = TestHarness::create_with(test_property_set(), text_input, HARNESS_PARAMS);
+        let text_area_tag = harness.make_dyn_tag_for_widget(text_area_id);
+
+        // The text area is the field assistive technology sees, so it carries the name.
+        let node = harness.access_node(text_area_tag).unwrap();
+        assert_eq!(node.label().as_deref(), Some("Scene name"));
+        assert_eq!(node.data().placeholder(), Some("Untitled"));
+
+        harness.edit_root_widget(|mut text_input| {
+            text_input.insert_prop(AccessibleDescription::new("Already used by another scene"));
+            text_input.insert_prop(AccessibleInvalid::new(true));
+        });
+        let _ = harness.redraw();
+        let node = harness.access_node(text_area_tag).unwrap();
+        assert_eq!(
+            node.description().as_deref(),
+            Some("Already used by another scene")
+        );
+        assert_eq!(node.data().invalid(), Some(accesskit::Invalid::True));
     }
 
     #[test]
