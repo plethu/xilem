@@ -130,8 +130,8 @@ impl<W: Widget + ?Sized> Portal<W> {
     }
 
     /// Builder-style method to size the content to the view: exactly along a constrained axis,
-    /// and along one that isn't, at least the view's length, growing past it only as far as
-    /// the content's minimum.
+    /// and along one that isn't, as a fit-content length, which the content may grow past only
+    /// as far as its minimum. A [`Flex`](crate::widgets::Flex) takes that length as a floor.
     ///
     /// By default an unconstrained axis gives the content its natural (max-content) length.
     /// Fitted, a column whose flexible children have a fixed basis fills a tall view, its
@@ -380,7 +380,7 @@ impl<W: Widget + FromDynWidget + ?Sized> Portal<W> {
         this.ctx.request_layout();
     }
 
-    /// Sets whether the content is sized to the view along an unconstrained axis.
+    /// Sets whether the content is sized to the view.
     ///
     /// See [`Portal::content_fits`] for more details.
     pub fn set_content_fits(this: &mut WidgetMut<'_, Self>, fit: bool) {
@@ -1093,6 +1093,129 @@ mod tests {
         harness.mouse_move((150., 50.));
         harness.animate_ms(300);
         assert_render_snapshot!(harness, "portal_scrollbar_shown_on_mouse_jiggle");
+    }
+
+    #[test]
+    fn tabbing_to_a_control_below_the_fold_scrolls_it_into_view() {
+        let last = WidgetTag::named("last");
+        let mut column = Flex::column();
+        for index in 0..8 {
+            let tag = if index == 7 { Some(last) } else { None };
+            column = column.with_fixed(button("go", 0.0, tag));
+        }
+        let portal = Portal::new(column.prepare())
+            .constrain_horizontal(true)
+            .prepare();
+        let mut harness = TestHarness::create_with_size(test_property_set(), portal, (100, 100));
+        let _ = harness.render();
+        let last_id = harness.get_widget(last).id();
+        for _ in 0..12 {
+            harness.press_tab_key(false);
+            if harness.focused_widget_id() == Some(last_id) {
+                break;
+            }
+        }
+        assert_eq!(harness.focused_widget_id(), Some(last_id));
+        let _ = harness.render();
+        let bounds = harness.access_node(last).unwrap().bounding_box().unwrap();
+        assert!(bounds.y0 >= 0.0 && bounds.y1 <= 100.0, "{bounds:?}");
+    }
+
+    /// Eight buttons, 40 tall and 10 apart, in a portal `height` tall.
+    fn column_of_buttons(
+        height: u32,
+        tags: &[(usize, WidgetTag<Button>)],
+    ) -> (TestHarness<Portal<Flex>>, WidgetTag<Portal<Flex>>) {
+        let portal_tag = WidgetTag::named("portal");
+        let mut column = Flex::column();
+        for index in 0..8 {
+            let tag = tags
+                .iter()
+                .find(|(at, _)| *at == index)
+                .map(|(_, tag)| *tag);
+            column = column.with_fixed(button("go", 0.0, tag));
+        }
+        let portal = NewWidget::new(Portal::new(column.prepare()).constrain_horizontal(true))
+            .with_tag(portal_tag);
+        let harness = TestHarness::create_with_size(test_property_set(), portal, (100, height));
+        (harness, portal_tag)
+    }
+
+    #[test]
+    fn pressing_a_control_at_the_fold_takes_focus_without_scrolling() {
+        // Button 2 lies over 100..140, half below the fold of a 120 view.
+        let pressed = WidgetTag::named("pressed");
+        let (mut harness, portal) = column_of_buttons(120, &[(2, pressed)]);
+        let _ = harness.render();
+        harness.mouse_move((35.0, 110.0));
+        harness.mouse_button_press(None);
+        let pressed_id = harness.get_widget(pressed).id();
+        assert_eq!(harness.focused_widget_id(), Some(pressed_id));
+        // The content stays under the held button.
+        assert_eq!(
+            harness.get_widget(portal).inner().get_viewport_pos(),
+            Point::ZERO
+        );
+    }
+
+    #[test]
+    fn focus_from_assistive_technology_brings_a_control_into_view() {
+        let last = WidgetTag::named("last");
+        let (mut harness, portal) = column_of_buttons(100, &[(7, last)]);
+        let _ = harness.render();
+        let last_id = harness.get_widget(last).id();
+        harness.process_access_event(accesskit::ActionRequest {
+            action: accesskit::Action::Focus,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: last_id.into(),
+            data: None,
+        });
+        assert_eq!(harness.focused_widget_id(), Some(last_id));
+        assert!(harness.get_widget(portal).inner().get_viewport_pos().y > 0.0);
+    }
+
+    #[test]
+    fn tabbing_to_a_scroll_view_keeps_where_it_was_scrolled() {
+        let inner_tag = WidgetTag::named("inner");
+        let tall = SizedBox::empty().size(100.px(), 400.px()).prepare();
+        let inner = NewWidget::new(Portal::new(tall)).with_tag(inner_tag);
+        let column = Flex::column()
+            .with_fixed(button("go", 0.0, None))
+            .with_fixed(inner.with_props(Dimensions::fixed(100.px(), 100.px())))
+            .prepare();
+        let mut harness = TestHarness::create_with_size(test_property_set(), column, (100, 300));
+        harness.edit_widget(inner_tag, |mut portal| {
+            Portal::set_viewport_pos(&mut portal, Point::new(0.0, 250.0))
+        });
+        let inner_id = harness.get_widget(inner_tag).id();
+        for _ in 0..4 {
+            harness.press_tab_key(false);
+            if harness.focused_widget_id() == Some(inner_id) {
+                break;
+            }
+        }
+        assert_eq!(harness.focused_widget_id(), Some(inner_id));
+        assert_eq!(
+            harness.get_widget(inner_tag).inner().get_viewport_pos(),
+            Point::new(0.0, 250.0)
+        );
+    }
+
+    #[test]
+    fn fitted_content_takes_exactly_the_width_of_a_constrained_view() {
+        // Wider than its view: fitted along the constrained axis, it is
+        // given the view's width, not its own.
+        let column_tag = WidgetTag::named("column");
+        let wide = SizedBox::empty().size(300.px(), 50.px()).prepare();
+        let column = NewWidget::new(Flex::column().with_fixed(wide)).with_tag(column_tag);
+        let portal = Portal::new(column)
+            .constrain_horizontal(true)
+            .content_fits(true)
+            .prepare();
+        let mut harness = TestHarness::create_with_size(test_property_set(), portal, (100, 100));
+        let _ = harness.render();
+        let column_bounds = harness.access_node(column_tag).unwrap().bounding_box();
+        assert_eq!(column_bounds.map(|bounds| bounds.width()), Some(100.0));
     }
 
     #[test]
