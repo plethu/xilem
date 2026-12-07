@@ -39,8 +39,11 @@ use crate::util::Sanitize;
 /// However, if there are only fixed children and there is extra space,
 /// then that gets distributed according to [`MainAxisAlignment`].
 ///
-/// There is currently no fine-grained support for flex grow or flex shrink.
-/// Instead every child gets their size decided in one shot, as described above.
+/// When the bases don't fit, children given a shrink factor through [`FlexParams::with_shrink`]
+/// give up main-axis length in proportion to their shrink factor times their basis, as CSS's
+/// `flex-shrink` does, but never below their `MinContent` length. Children without a shrink
+/// factor keep their basis and overflow, so shrinking is opt-in. A shrunk child is laid out at its
+/// shrunk length, so wrapping text inside it wraps at what its neighbours leave.
 ///
 #[doc = concat!(
     "![Flex column with multiple labels](",
@@ -72,6 +75,12 @@ pub enum FlexBasis {
     Auto,
     /// Always use a zero basis for the child, regardless of its sizing wishes.
     Zero,
+    /// Use a fixed basis for the child, regardless of its sizing wishes.
+    ///
+    /// The child is ensured this main-axis length before any free space is distributed,
+    /// so a flexible child with a length basis never gets less than that length
+    /// while the container has room for every basis.
+    Length(Length),
 }
 
 /// Optional parameters for an item in a [`Flex`] container (row or column).
@@ -88,6 +97,7 @@ pub enum FlexBasis {
 #[derive(Default, Debug, Copy, Clone, PartialEq)]
 pub struct FlexParams {
     flex: f64,
+    shrink: f64,
     basis: Option<FlexBasis>,
     alignment: Option<CrossAxisAlignment>,
 }
@@ -114,11 +124,16 @@ enum Child {
         widget: WidgetPod<dyn Widget>,
         alignment: Option<CrossAxisAlignment>,
         flex: f64,
+        shrink: f64,
         basis: Option<FlexBasis>,
         /// Ephemeral resolved basis.
         ///
         /// It is a logic error to read this value before writing to it in the same method.
         basis_resolved: Length,
+        /// Ephemeral `MinContent` floor of a child that is still shrinking.
+        ///
+        /// Only [`shrink_bases`] reads and writes it.
+        shrink_floor: Option<Length>,
     },
     Spacer {
         flex: f64,
@@ -583,9 +598,27 @@ impl FlexParams {
         let flex = flex.sanitize("flex factor");
         Self {
             flex,
+            shrink: 0.,
             basis: basis.into(),
             alignment: alignment.into(),
         }
+    }
+
+    /// Lets the child give up main-axis length when the container's children don't fit.
+    ///
+    /// The overflow is shared among shrinking children in proportion to their shrink factor
+    /// times their basis, as CSS's `flex-shrink` does, and no child shrinks below its
+    /// `MinContent` length. The default factor of zero keeps the child at its basis.
+    ///
+    /// The `shrink` factor must be finite and non-negative.
+    /// Non-finite or negative shrink factor will fall back to zero with a logged warning.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `shrink` is non-finite or negative and debug assertions are enabled.
+    pub fn with_shrink(mut self, shrink: f64) -> Self {
+        self.shrink = shrink.sanitize("shrink factor");
+        self
     }
 }
 
@@ -605,6 +638,14 @@ impl From<CrossAxisAlignment> for FlexParams {
 }
 
 impl Child {
+    fn basis_resolved(&self) -> Length {
+        match self {
+            Self::Widget { basis_resolved, .. } | Self::Spacer { basis_resolved, .. } => {
+                *basis_resolved
+            }
+        }
+    }
+
     fn is_widget(&self) -> bool {
         matches!(self, Self::Widget { .. })
     }
@@ -631,8 +672,101 @@ fn new_child(params: impl Into<FlexParams>, child: WidgetPod<dyn Widget>) -> Chi
         widget: child,
         alignment: params.alignment,
         flex: params.flex,
+        shrink: params.shrink,
         basis: params.basis,
         basis_resolved: Length::ZERO,
+        shrink_floor: None,
+    }
+}
+
+/// Takes the amount by which the resolved bases overflow `space` out of shrinking children.
+///
+/// Each shrinking child gives up a share in proportion to its shrink factor times its basis.
+/// A child that would go below its `MinContent` length (or its basis, if that is smaller)
+/// stops there, and the rest is shared again among the others, as CSS resolves `flex-shrink`.
+/// Whatever is left once every shrinking child is at its floor stays as overflow.
+fn shrink_bases(
+    children: &mut [Child],
+    space: Length,
+    mut min_content: impl FnMut(&mut WidgetPod<dyn Widget>) -> Length,
+) {
+    let total: f64 = children
+        .iter()
+        .map(|child| child.basis_resolved().get())
+        .sum();
+    let mut overflow = total - space.get();
+    if overflow <= 0. {
+        return;
+    }
+
+    for child in children.iter_mut() {
+        if let Child::Widget {
+            widget,
+            shrink,
+            basis_resolved,
+            shrink_floor,
+            ..
+        } = child
+        {
+            *shrink_floor = (*shrink > 0.).then(|| min_content(widget).min(*basis_resolved));
+        }
+    }
+
+    loop {
+        let weight: f64 = children
+            .iter()
+            .map(|child| match child {
+                Child::Widget {
+                    shrink,
+                    basis_resolved,
+                    shrink_floor: Some(_),
+                    ..
+                } => *shrink * basis_resolved.get(),
+                _ => 0.,
+            })
+            .sum();
+        if weight <= 0. {
+            return;
+        }
+
+        // Children that would pass their floor stop there; the rest share what remains.
+        let mut stopped_any = false;
+        for child in children.iter_mut() {
+            if let Child::Widget {
+                shrink,
+                basis_resolved,
+                shrink_floor,
+                ..
+            } = child
+                && let Some(floor) = *shrink_floor
+            {
+                let share = overflow * *shrink * basis_resolved.get() / weight;
+                if basis_resolved.get() - share < floor.get() {
+                    overflow -= basis_resolved.get() - floor.get();
+                    *basis_resolved = floor;
+                    *shrink_floor = None;
+                    stopped_any = true;
+                }
+            }
+        }
+        if stopped_any {
+            continue;
+        }
+
+        for child in children.iter_mut() {
+            if let Child::Widget {
+                shrink,
+                basis_resolved,
+                shrink_floor,
+                ..
+            } = child
+                && shrink_floor.take().is_some()
+            {
+                let share = overflow * *shrink * basis_resolved.get() / weight;
+                *basis_resolved = basis_resolved.saturating_sub(share.px());
+            }
+        }
+        return;
     }
 }
 
@@ -761,6 +895,9 @@ impl Widget for Flex {
                             //      then need to account for them here.
                             *basis_resolved = Length::ZERO;
                         }
+                        FlexBasis::Length(length) => {
+                            *basis_resolved = length;
+                        }
                     },
                     Child::Spacer {
                         basis,
@@ -776,6 +913,30 @@ impl Widget for Flex {
         let mut length = Length::ZERO;
         if measure_axis == main {
             // Calculate the main axis length
+
+            // A shrinking child can go down to its MinContent length,
+            // so that is what it contributes to the container's MinContent length.
+            if len_req == LenReq::MinContent {
+                for child in &mut self.children {
+                    if let Child::Widget {
+                        widget,
+                        shrink,
+                        basis_resolved,
+                        ..
+                    } = child
+                        && *shrink > 0.
+                    {
+                        let min_content = ctx.compute_length(
+                            widget,
+                            LenDef::MinContent,
+                            context_size,
+                            main,
+                            cross_space,
+                        );
+                        *basis_resolved = min_content.min(*basis_resolved);
+                    }
+                }
+            }
 
             // Find the largest desired flex fraction
             let mut flex_fraction: f64 = 0.;
@@ -807,6 +968,18 @@ impl Widget for Flex {
                                     // Flexible children with a zero basis want to reach
                                     // their target length purely with flex space.
                                     child_length.get() / *flex
+                                }
+                                FlexBasis::Length(length) => {
+                                    let child_length = ctx.compute_length(
+                                        widget,
+                                        main_auto,
+                                        context_size,
+                                        main,
+                                        cross_space,
+                                    );
+                                    // Flexible children with a length basis want flex space
+                                    // only for the part of their target the basis leaves out.
+                                    child_length.saturating_sub(length).get() / *flex
                                 }
                             }
                         } else {
@@ -852,6 +1025,22 @@ impl Widget for Flex {
             // If we know the main axis space then we can distribute it to children.
             // This is important, because some widgets need it for accurate measurement.
             // For example text uses it to set max advance.
+            let gap_lengths = (gap_count as f64 * gap_length).px();
+            if let Some(main_space) = main_space {
+                shrink_bases(
+                    &mut self.children,
+                    main_space.saturating_sub(gap_lengths),
+                    |widget| {
+                        ctx.compute_length(
+                            widget,
+                            LenDef::MinContent,
+                            context_size,
+                            main,
+                            cross_space,
+                        )
+                    },
+                );
+            }
             let flex_fraction = main_space.map(|mut main_space| {
                 // Sum flex factors and subtract bases from main space.
                 let mut flex_sum = 0.;
@@ -873,9 +1062,7 @@ impl Widget for Flex {
                     }
                 }
 
-                // Subtract gap lengths
-                let gap_lengths = gap_count as f64 * gap_length;
-                main_space = main_space.saturating_sub(gap_lengths.px());
+                main_space = main_space.saturating_sub(gap_lengths);
 
                 // Calculate the flex fraction, i.e. the amount of space per one flex factor
                 if flex_sum > 0. {
@@ -930,7 +1117,7 @@ impl Widget for Flex {
         let cross = main.cross();
         let cross_space = size.get_coord(cross).px();
 
-        let mut main_space = (size.get_coord(main) - gap_count as f64 * gap_length)
+        let main_space_for_children = (size.get_coord(main) - gap_count as f64 * gap_length)
             .max(0.)
             .px();
         let mut flex_sum = 0.;
@@ -959,44 +1146,31 @@ impl Widget for Flex {
                 main.pack_size(child_main_length.get(), child_cross_length.get())
             };
 
-        // Sum flex factors, resolve bases, subtract bases from main space,
-        // and lay out inflexible widgets.
+        // Sum flex factors and resolve bases.
         for child in &mut self.children {
             match child {
                 Child::Widget {
                     widget,
-                    alignment,
                     flex,
                     basis,
                     basis_resolved,
+                    ..
                 } => {
-                    match effective_basis(*basis, *flex) {
-                        FlexBasis::Auto => {
-                            // Basis is always resolved with a MaxContent fallback
-                            let main_auto = LenDef::MaxContent;
-                            *basis_resolved = ctx.compute_length(
-                                widget,
-                                main_auto,
-                                size.into(),
-                                main,
-                                Some(cross_space),
-                            );
-                            main_space = main_space.saturating_sub(*basis_resolved);
-                        }
-                        FlexBasis::Zero => {
-                            // TODO: When min/max constraints become a real thing,
-                            //      then need to account for them here, and also
-                            //      subtract the result for main_space.
-                            *basis_resolved = Length::ZERO;
-                        }
-                    }
-                    if *flex == 0. {
-                        let child_main_length = *basis_resolved;
-                        let child_size =
-                            compute_child_size(ctx, widget, child_main_length, alignment);
-
-                        ctx.run_layout(widget, child_size);
-                    } else {
+                    *basis_resolved = match effective_basis(*basis, *flex) {
+                        // Basis is always resolved with a MaxContent fallback
+                        FlexBasis::Auto => ctx.compute_length(
+                            widget,
+                            LenDef::MaxContent,
+                            size.into(),
+                            main,
+                            Some(cross_space),
+                        ),
+                        // TODO: When min/max constraints become a real thing,
+                        //      then need to account for them here.
+                        FlexBasis::Zero => Length::ZERO,
+                        FlexBasis::Length(length) => length,
+                    };
+                    if *flex > 0. {
                         flex_sum += *flex;
                     }
                 }
@@ -1007,14 +1181,45 @@ impl Widget for Flex {
                     length_resolved,
                 } => {
                     *basis_resolved = *basis;
-                    main_space = main_space.saturating_sub(*basis_resolved);
-
                     if *flex == 0. {
                         *length_resolved = *basis_resolved;
                     } else {
                         flex_sum += *flex;
                     }
                 }
+            }
+        }
+
+        // Shrink children whose bases don't fit, then subtract the bases from main space.
+        shrink_bases(&mut self.children, main_space_for_children, |widget| {
+            ctx.compute_length(
+                widget,
+                LenDef::MinContent,
+                size.into(),
+                main,
+                Some(cross_space),
+            )
+        });
+        let mut main_space = self
+            .children
+            .iter()
+            .fold(main_space_for_children, |space, child| {
+                space.saturating_sub(child.basis_resolved())
+            });
+
+        // Lay out inflexible widgets at their basis.
+        for child in &mut self.children {
+            if let Child::Widget {
+                widget,
+                alignment,
+                flex,
+                basis_resolved,
+                ..
+            } = child
+                && *flex == 0.
+            {
+                let child_size = compute_child_size(ctx, widget, *basis_resolved, alignment);
+                ctx.run_layout(widget, child_size);
             }
         }
 
@@ -1256,10 +1461,48 @@ mod tests {
     use crate::kurbo::{Cap, Line, Rect, Stroke};
     use crate::layout::AsUnit;
     use crate::palette;
-    use crate::properties::{BorderColor, BorderWidth, Dimensions, Padding};
+    use crate::properties::{BorderColor, BorderWidth, Dimensions, LineBreaking, Padding};
     use crate::testing::{ModularWidget, TestHarness, assert_debug_panics, assert_render_snapshot};
     use crate::theme::{ACCENT_COLOR, test_property_set};
     use crate::widgets::{Label, SizedBox};
+
+    #[test]
+    fn a_row_read_as_one_list_item() {
+        use crate::properties::{AccessibleHidden, AccessibleLabel, AccessibleRole};
+
+        let hidden = |text| {
+            Label::new(text)
+                .prepare()
+                .with_props(AccessibleHidden::new(true))
+        };
+        let widget = Flex::row()
+            .with_fixed(hidden("2.00s"))
+            .with_fixed(hidden("the stage"))
+            .prepare()
+            .with_props((
+                AccessibleRole::new(Role::ListItem),
+                AccessibleLabel::new("2.00s, the stage"),
+            ));
+        let mut harness = TestHarness::create_with_size(test_property_set(), widget, (200, 40));
+        let row_tag = harness.root_tag();
+        let _ = harness.render();
+        let row = harness.access_node(row_tag).unwrap();
+        assert_eq!(row.role(), Role::ListItem);
+        assert_eq!(row.label().as_deref(), Some("2.00s, the stage"));
+        assert!(row.children().all(|child| child.is_hidden()));
+
+        harness.edit_root_widget(|mut row| {
+            row.insert_prop(AccessibleLabel::new("3.00s, the stage"));
+            row.remove_prop::<AccessibleRole>();
+            let mut first = Flex::get_mut(&mut row, 0);
+            first.remove_prop::<AccessibleHidden>();
+        });
+        let _ = harness.render();
+        let row = harness.access_node(row_tag).unwrap();
+        assert_eq!(row.role(), Role::GenericContainer);
+        assert_eq!(row.label().as_deref(), Some("3.00s, the stage"));
+        assert_eq!(row.children().filter(|child| child.is_hidden()).count(), 1);
+    }
 
     #[test]
     fn test_main_axis_alignment_spacing() {
@@ -1459,6 +1702,196 @@ mod tests {
         assert_eq!(rect_3, Rect::new(67., 0., 100., 10.));
         assert_eq!(rect_1.x1, rect_2.x0);
         assert_eq!(rect_2.x1, rect_3.x0);
+    }
+
+    #[test]
+    fn length_basis_keeps_a_flexible_child_at_its_minimum() {
+        // The basis is taken first, and the free space is shared by flex factor.
+        for (width, expected_shared, expected_floored) in [(100, 2., 98.), (300, 102., 198.)] {
+            let shared = WidgetTag::unique();
+            let floored = WidgetTag::unique();
+            let widget = Flex::row()
+                .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .with(SizedBox::empty().prepare().with_tag(shared), 1.0)
+                .with(
+                    SizedBox::empty().prepare().with_tag(floored),
+                    FlexParams::new(1.0, FlexBasis::Length(96.px()), None),
+                )
+                .prepare()
+                .with_props(Gap::new(0.px()));
+
+            let harness = TestHarness::create_with_size(test_property_set(), widget, (width, 10));
+            let width_of =
+                |tag: WidgetTag<SizedBox>| harness.get_widget(tag).ctx().border_box().width();
+
+            assert_eq!(width_of(shared), expected_shared);
+            assert_eq!(width_of(floored), expected_floored);
+        }
+    }
+
+    const LONG_NAME: &str = "Bartholomew Fitzgerald-Okonkwo the Younger of Easthaven";
+
+    /// A row of a long label beside a 40 px box, `width` wide, with the label's params.
+    fn label_beside_box(
+        width: u32,
+        label_params: FlexParams,
+    ) -> (TestHarness<Flex>, WidgetTag<Label>, WidgetTag<SizedBox>) {
+        let label = WidgetTag::unique();
+        let chevron = WidgetTag::unique();
+        let widget = Flex::row()
+            .cross_axis_alignment(CrossAxisAlignment::Start)
+            .with(
+                Label::new(LONG_NAME)
+                    .prepare()
+                    .with_tag(label)
+                    .with_props(LineBreaking::WordWrap),
+                label_params,
+            )
+            .with_fixed(
+                SizedBox::empty()
+                    .prepare()
+                    .with_tag(chevron)
+                    .with_props(Dimensions::fixed(40.px(), 10.px())),
+            )
+            .prepare()
+            .with_props(Gap::new(0.px()));
+        let harness = TestHarness::create_with_size(test_property_set(), widget, (width, 200));
+        (harness, label, chevron)
+    }
+
+    fn origin_x<W: Widget>(harness: &TestHarness<Flex>, tag: WidgetTag<W>) -> f64 {
+        harness
+            .get_widget(tag)
+            .ctx()
+            .window_transform()
+            .translation()
+            .x
+    }
+
+    #[test]
+    fn a_shrinking_child_wraps_in_what_its_neighbour_leaves() {
+        let shrinking = FlexParams::new(0., None, None).with_shrink(1.);
+        let (harness, label, chevron) = label_beside_box(200, shrinking);
+        let shrunk = harness.get_widget(label).ctx().border_box();
+        assert_eq!(shrunk.width(), 160.);
+        assert_eq!(origin_x(&harness, chevron), 160.);
+
+        let (natural, natural_label, _) = label_beside_box(1000, shrinking);
+        let one_line = natural.get_widget(natural_label).ctx().border_box();
+        assert!(
+            one_line.width() > 160.,
+            "the name fits on one line when there's room"
+        );
+        assert!(
+            shrunk.height() > one_line.height(),
+            "the shrunk name wraps onto more lines: {} against {}",
+            shrunk.height(),
+            one_line.height()
+        );
+    }
+
+    #[test]
+    fn a_child_without_a_shrink_factor_keeps_its_basis() {
+        let (harness, label, chevron) = label_beside_box(200, FlexParams::new(0., None, None));
+        let width = harness.get_widget(label).ctx().border_box().width();
+        assert!(width > 160., "{width}");
+        assert_eq!(origin_x(&harness, chevron), width);
+    }
+
+    #[test]
+    fn a_shrinking_child_stops_at_its_min_content_length() {
+        let shrinking = FlexParams::new(0., None, None).with_shrink(1.);
+        let label = WidgetTag::unique();
+        let word = "Unbreakable";
+        let row = || {
+            Flex::row()
+                .with(
+                    Label::new(word)
+                        .prepare()
+                        .with_tag(label)
+                        .with_props(LineBreaking::WordWrap),
+                    shrinking,
+                )
+                .with_fixed(
+                    SizedBox::empty()
+                        .prepare()
+                        .with_props(Dimensions::fixed(40.px(), 10.px())),
+                )
+                .prepare()
+                .with_props(Gap::new(0.px()))
+        };
+        let roomy = TestHarness::create_with_size(test_property_set(), row(), (1000, 50));
+        let word_width = roomy.get_widget(label).ctx().border_box().width();
+        let cramped = TestHarness::create_with_size(test_property_set(), row(), (50, 50));
+        assert_eq!(
+            cramped.get_widget(label).ctx().border_box().width(),
+            word_width
+        );
+    }
+
+    #[test]
+    fn overflow_is_shared_by_shrink_factor_times_basis() {
+        // 150 px of bases in 120 px: the 30 px overflow is taken 2:1 from 100 and 50.
+        let wide = WidgetTag::unique();
+        let narrow = WidgetTag::unique();
+        let shrinking =
+            |basis: f64| FlexParams::new(0., FlexBasis::Length(basis.px()), None).with_shrink(1.);
+        let widget = Flex::row()
+            .with(SizedBox::empty().prepare().with_tag(wide), shrinking(100.))
+            .with(SizedBox::empty().prepare().with_tag(narrow), shrinking(50.))
+            .prepare()
+            .with_props(Gap::new(0.px()));
+        let harness = TestHarness::create_with_size(test_property_set(), widget, (120, 10));
+        let width_of =
+            |tag: WidgetTag<SizedBox>| harness.get_widget(tag).ctx().border_box().width();
+        assert_eq!(width_of(wide), 80.);
+        assert_eq!(width_of(narrow), 40.);
+    }
+
+    #[test]
+    fn a_row_with_a_shrunk_child_is_measured_at_its_wrapped_height() {
+        let label = WidgetTag::unique();
+        let below = WidgetTag::unique();
+        let shrinking = FlexParams::new(0., None, None).with_shrink(1.);
+        let row = Flex::row()
+            .cross_axis_alignment(CrossAxisAlignment::Start)
+            .with(
+                Label::new(LONG_NAME)
+                    .prepare()
+                    .with_tag(label)
+                    .with_props(LineBreaking::WordWrap),
+                shrinking,
+            )
+            .with_fixed(
+                SizedBox::empty()
+                    .prepare()
+                    .with_props(Dimensions::fixed(40.px(), 10.px())),
+            )
+            .prepare()
+            .with_props(Gap::new(0.px()));
+        let widget = Flex::column()
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_fixed(row)
+            .with_fixed(
+                SizedBox::empty()
+                    .prepare()
+                    .with_tag(below)
+                    .with_props(Dimensions::height(10.px())),
+            )
+            .prepare()
+            .with_props(Gap::new(0.px()));
+        let harness = TestHarness::create_with_size(test_property_set(), widget, (200, 400));
+        let label_height = harness.get_widget(label).ctx().border_box().height();
+        let below_y = harness
+            .get_widget(below)
+            .ctx()
+            .window_transform()
+            .translation()
+            .y;
+        assert!(
+            below_y >= label_height,
+            "the row is as tall as the wrapped name: {below_y} against {label_height}"
+        );
     }
 
     #[test]
