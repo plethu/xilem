@@ -20,11 +20,16 @@ pub struct VirtualScroll<State, Action, ChildrenViews, F, G> {
     phantom: PhantomData<fn() -> (State, Action, ChildrenViews)>,
     func: F,
     anchor_index: Option<usize>,
+    revealed: Option<usize>,
+    /// Where a newly revealed item is placed in the view.
+    reveal_align: widgets::ScrollAlign,
     len: usize,
     start_at: f64,
     end_at: f64,
     direction: ScrollDirection,
     scrolling: bool,
+    focusable: bool,
+    overscan: (f64, f64),
     on_scroll: G,
 }
 
@@ -74,11 +79,15 @@ where
         phantom: PhantomData,
         func,
         anchor_index: None,
+        revealed: None,
+        reveal_align: widgets::ScrollAlign::Nearest,
         len,
         start_at: 0.,
         end_at: 1.,
         direction: ScrollDirection::TopToBottom,
         scrolling: false,
+        focusable: true,
+        overscan: widgets::VirtualScroll::DEFAULT_OVERSCAN,
         on_scroll: private::do_nothing::<State, Action>,
     }
     .check_impl_widget_view()
@@ -110,11 +119,15 @@ where
         phantom: PhantomData,
         func,
         anchor_index: None,
+        revealed: None,
+        reveal_align: widgets::ScrollAlign::Nearest,
         len: usize::MAX,
         start_at: 0.,
         end_at: 1.,
         direction: ScrollDirection::TopToBottom,
         scrolling: false,
+        focusable: true,
+        overscan: widgets::VirtualScroll::DEFAULT_OVERSCAN,
         on_scroll: private::do_nothing::<State, Action>,
     }
 }
@@ -125,6 +138,26 @@ impl<State, Action, ChildrenViews, F, G> VirtualScroll<State, Action, ChildrenVi
     /// Sets the top of the child to the start position of viewport.
     pub fn jump_to(mut self, anchor_index: Option<usize>) -> Self {
         self.anchor_index = anchor_index;
+        self
+    }
+
+    /// Keeps the child with the specified index in view, such as a list's selected item.
+    ///
+    /// When the index changes, the list scrolls the child into view as
+    /// [`reveal_align`](Self::reveal_align) says (see
+    /// [`widgets::VirtualScroll::scroll_into_view`]); a list built without
+    /// [`jump_to`](Self::jump_to) opens with this child at its start.
+    pub fn reveal(mut self, index: Option<usize>) -> Self {
+        self.revealed = index;
+        self
+    }
+
+    /// Sets where each newly [revealed](Self::reveal) child is placed in the view.
+    ///
+    /// The default, [`ScrollAlign::Nearest`](widgets::ScrollAlign::Nearest), scrolls only as far
+    /// as needed to show the whole child.
+    pub fn reveal_align(mut self, align: widgets::ScrollAlign) -> Self {
+        self.reveal_align = align;
         self
     }
 
@@ -150,6 +183,22 @@ impl<State, Action, ChildrenViews, F, G> VirtualScroll<State, Action, ChildrenVi
         self
     }
 
+    /// Sets whether the list itself can take keyboard focus.
+    ///
+    /// See [`widgets::VirtualScroll::with_focusable`] for more details.
+    pub fn focusable(mut self, focusable: bool) -> Self {
+        self.focusable = focusable;
+        self
+    }
+
+    /// Sets how far past the viewport items stay built, in viewport lengths before and after it.
+    ///
+    /// See [`widgets::VirtualScroll::with_overscan`] for more details.
+    pub fn overscan(mut self, before: f64, after: f64) -> Self {
+        self.overscan = (before, after);
+        self
+    }
+
     /// Sets the scroll handler.
     ///
     /// A scroll handler enables saving the current index of the scroll view, among others.
@@ -158,11 +207,15 @@ impl<State, Action, ChildrenViews, F, G> VirtualScroll<State, Action, ChildrenVi
             phantom: self.phantom,
             func: self.func,
             anchor_index: self.anchor_index,
+            revealed: self.revealed,
+            reveal_align: self.reveal_align,
             len: self.len,
             start_at: self.start_at,
             end_at: self.end_at,
             direction: self.direction,
             scrolling: self.scrolling,
+            focusable: self.focusable,
+            overscan: self.overscan,
             on_scroll,
         }
     }
@@ -229,12 +282,14 @@ where
     fn build(&self, ctx: &mut ViewCtx, _: &mut State) -> (Self::Element, Self::ViewState) {
         // TODO: How does the anchor interact with Xilem?
         // Setting that seems like an imperative action?
-        let pod = Pod::new(
-            widgets::VirtualScroll::new(self.anchor_index.unwrap_or(0), self.len)
-                .with_start_end(self.start_at, self.end_at)
-                .with_direction(self.direction)
-                .with_scrolling(self.scrolling),
-        );
+        let anchor = self.anchor_index.or(self.revealed).unwrap_or(0);
+        let widget = widgets::VirtualScroll::new(anchor, self.len)
+            .with_start_end(self.start_at, self.end_at)
+            .with_direction(self.direction)
+            .with_scrolling(self.scrolling)
+            .with_focusable(self.focusable)
+            .with_overscan(self.overscan.0, self.overscan.1);
+        let pod = Pod::new(widget);
         ctx.record_action_source(pod.new_widget.id());
         (
             pod,
@@ -263,6 +318,12 @@ where
         if len_changed {
             widgets::VirtualScroll::set_len(&mut element, self.len);
         }
+        // After the length, so the item to reveal exists.
+        if self.revealed != prev.revealed
+            && let Some(idx) = self.revealed
+        {
+            widgets::VirtualScroll::scroll_into_view(&mut element, idx, self.reveal_align);
+        }
 
         let start_at = self.start_at != prev.start_at;
         if start_at {
@@ -282,6 +343,12 @@ where
         let scrolling_changed = self.scrolling != prev.scrolling;
         if scrolling_changed {
             widgets::VirtualScroll::set_scrolling(&mut element, self.scrolling);
+        }
+        if self.focusable != prev.focusable {
+            widgets::VirtualScroll::set_focusable(&mut element, self.focusable);
+        }
+        if self.overscan != prev.overscan {
+            widgets::VirtualScroll::set_overscan(&mut element, self.overscan.0, self.overscan.1);
         }
 
         // TODO: This code should be moved into `Self::message` once it becomes possible to
