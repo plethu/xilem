@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use masonry::core::{ArcStr, StyleProperty};
-use masonry::parley::style::FontWeight;
+use masonry::parley::style::{FontWeight, OverflowWrap};
 use masonry::parley::{FontFamily, FontFamilyName, GenericFamily, LineHeight};
 use masonry::widgets;
 
@@ -43,6 +43,7 @@ pub fn label(label: impl Into<ArcStr>) -> Label {
         font: FontFamily::Single(FontFamilyName::Generic(GenericFamily::SystemUi)),
         letter_spacing: 0.0,
         word_spacing: 0.0,
+        overflow_wrap: OverflowWrap::Normal,
     })
 }
 
@@ -60,6 +61,7 @@ pub struct Label {
     font: FontFamily<'static>,
     letter_spacing: f32,
     word_spacing: f32,
+    overflow_wrap: OverflowWrap,
     // TODO: add more attributes of `masonry::widgets::Label`
 }
 
@@ -108,6 +110,16 @@ impl Label {
         self
     }
 
+    /// Sets whether a word too long for its line may break inside it, as CSS
+    /// `overflow-wrap` does. Only a wrapping label, one whose
+    /// [`LineBreaking`](masonry::properties::LineBreaking) is `WordWrap`, has
+    /// lines to break at. The default, [`OverflowWrap::Normal`], breaks only
+    /// between words.
+    pub fn overflow_wrap(mut self, overflow_wrap: OverflowWrap) -> Self {
+        self.overflow_wrap = overflow_wrap;
+        self
+    }
+
     /// Set the [font family](FontFamily) this label will use.
     ///
     /// A font family allows for providing fallbacks. If there is no matching font
@@ -142,6 +154,7 @@ impl<State: 'static, Action> View<State, Action, ViewCtx> for Label {
                 .with_style(StyleProperty::FontFamily(self.font.clone()))
                 .with_style(StyleProperty::WordSpacing(self.word_spacing))
                 .with_style(StyleProperty::LetterSpacing(self.letter_spacing))
+                .with_style(StyleProperty::OverflowWrap(self.overflow_wrap))
                 .with_hint(self.enable_hinting),
         );
         (pod, ())
@@ -180,6 +193,12 @@ impl<State: 'static, Action> View<State, Action, ViewCtx> for Label {
             widgets::Label::insert_style(
                 &mut element,
                 StyleProperty::WordSpacing(self.word_spacing),
+            );
+        }
+        if prev.overflow_wrap != self.overflow_wrap {
+            widgets::Label::insert_style(
+                &mut element,
+                StyleProperty::OverflowWrap(self.overflow_wrap),
             );
         }
         if prev.font != self.font {
