@@ -23,7 +23,10 @@ this note's; squash them when the branch is next rebased; Writer has no slider),
 view's `overflow_wrap`, so a wrapping label can break a word too long for its line. A slider and a
 split set a string value only from text meant to be spoken, since the accesskit fork publishes the
 string as AT-SPI `Value.Text`: a split's width, or a slider's bare number, would otherwise be read as
-floating-point digits. The number is reported as before.
+floating-point digits. The number is reported as before. A `flex` container can carry an
+accessibility role and name, and a label view can hide itself from assistive technology (Masonry's
+label could already), so a row of parts reads as one item: cuebook's lab names each heard entry a
+list item.
 
 Recite previously carried byte-range `Label` styles and a `Label` line cap here. Recite's own
 `ShapedText` widget now provides both (plethu/recite#288), so this branch no longer carries them.

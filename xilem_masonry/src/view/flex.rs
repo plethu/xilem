@@ -3,7 +3,8 @@
 
 use std::marker::PhantomData;
 
-use masonry::core::{CollectionWidget, FromDynWidget, Widget, WidgetMut};
+use masonry::accesskit::Role;
+use masonry::core::{ArcStr, CollectionWidget, FromDynWidget, Widget, WidgetMut};
 use masonry::kurbo::Axis;
 use masonry::layout::Length;
 pub use masonry::properties::types::{CrossAxisAlignment, MainAxisAlignment};
@@ -89,6 +90,8 @@ pub fn flex<State: 'static, Action, Seq: FlexSequence<State, Action>>(
         sequence,
         cross_axis_alignment: CrossAxisAlignment::Center,
         main_axis_alignment: MainAxisAlignment::Start,
+        accessibility_role: Role::GenericContainer,
+        accessible_label: None,
         phantom: PhantomData,
     }
 }
@@ -126,6 +129,8 @@ pub struct Flex<Seq, State, Action = ()> {
     axis: Axis,
     cross_axis_alignment: CrossAxisAlignment,
     main_axis_alignment: MainAxisAlignment,
+    accessibility_role: Role,
+    accessible_label: Option<ArcStr>,
     phantom: PhantomData<fn() -> (State, Action)>,
 }
 
@@ -139,6 +144,19 @@ impl<Seq, State, Action> Flex<Seq, State, Action> {
     /// Set the children's [`CrossAxisAlignment`].
     pub fn cross_axis_alignment(mut self, axis: CrossAxisAlignment) -> Self {
         self.cross_axis_alignment = axis;
+        self
+    }
+
+    /// Sets the container's role in the accessibility tree, such as [`Role::List`] or
+    /// [`Role::ListItem`]. See [`widgets::Flex::with_accessibility_role`].
+    pub fn accessibility_role(mut self, role: Role) -> Self {
+        self.accessibility_role = role;
+        self
+    }
+
+    /// Sets the container's accessible name. See [`widgets::Flex::with_accessible_label`].
+    pub fn accessible_label(mut self, label: impl Into<ArcStr>) -> Self {
+        self.accessible_label = Some(label.into());
         self
     }
 
@@ -206,7 +224,11 @@ where
         let mut elements = AppendVec::default();
         let mut widget = widgets::Flex::for_axis(self.axis)
             .cross_axis_alignment(self.cross_axis_alignment)
-            .main_axis_alignment(self.main_axis_alignment);
+            .main_axis_alignment(self.main_axis_alignment)
+            .with_accessibility_role(self.accessibility_role);
+        if let Some(label) = &self.accessible_label {
+            widget = widget.with_accessible_label(label.clone());
+        }
         let seq_state = self.sequence.seq_build(ctx, &mut elements, app_state);
         for child in elements.drain() {
             widget = match child {
@@ -240,6 +262,12 @@ where
         }
         if prev.main_axis_alignment != self.main_axis_alignment {
             widgets::Flex::set_main_axis_alignment(&mut element, self.main_axis_alignment);
+        }
+        if prev.accessibility_role != self.accessibility_role {
+            widgets::Flex::set_accessibility_role(&mut element, self.accessibility_role);
+        }
+        if prev.accessible_label != self.accessible_label {
+            widgets::Flex::set_accessible_label(&mut element, self.accessible_label.clone());
         }
         let mut splice = FlexSplice::new(element, scratch);
         self.sequence

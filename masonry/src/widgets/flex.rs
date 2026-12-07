@@ -8,8 +8,9 @@ use include_doc_path::include_doc_path;
 use tracing::{Span, trace_span};
 
 use crate::core::{
-    AccessCtx, ChildrenIds, CollectionWidget, LayoutCtx, MeasureCtx, NewWidget, NoAction, PaintCtx,
-    PropertiesRef, RegisterCtx, UpdateCtx, UsesProperty, Widget, WidgetId, WidgetMut, WidgetPod,
+    AccessCtx, ArcStr, ChildrenIds, CollectionWidget, LayoutCtx, MeasureCtx, NewWidget, NoAction,
+    PaintCtx, PropertiesRef, RegisterCtx, UpdateCtx, UsesProperty, Widget, WidgetId, WidgetMut,
+    WidgetPod,
 };
 use crate::imaging::Painter;
 use crate::kurbo::{Axis, Size};
@@ -52,6 +53,8 @@ pub struct Flex {
     cross_alignment: CrossAxisAlignment,
     main_alignment: MainAxisAlignment,
     children: Vec<Child>,
+    accessibility_role: Role,
+    accessible_label: Option<ArcStr>,
 }
 
 /// The initial size of a [`Flex`] child before extra space distribution.
@@ -149,6 +152,8 @@ impl Flex {
             children: Vec::new(),
             cross_alignment: CrossAxisAlignment::Center,
             main_alignment: MainAxisAlignment::Start,
+            accessibility_role: Role::GenericContainer,
+            accessible_label: None,
         }
     }
 
@@ -176,6 +181,21 @@ impl Flex {
     /// Builder-style method for specifying the children's [`MainAxisAlignment`].
     pub fn main_axis_alignment(mut self, alignment: MainAxisAlignment) -> Self {
         self.main_alignment = alignment;
+        self
+    }
+
+    /// Builder-style method for the container's role in the accessibility tree, such as
+    /// [`Role::List`] or [`Role::ListItem`]; [`Role::GenericContainer`] by default.
+    pub fn with_accessibility_role(mut self, role: Role) -> Self {
+        self.accessibility_role = role;
+        self
+    }
+
+    /// Builder-style method for the container's accessible name. A role such as
+    /// [`Role::ListItem`] isn't named from its children, so a row whose parts are hidden from
+    /// assistive technology can be read as one item.
+    pub fn with_accessible_label(mut self, label: impl Into<ArcStr>) -> Self {
+        self.accessible_label = Some(label.into());
         self
     }
 
@@ -246,6 +266,22 @@ impl Flex {
     pub fn set_cross_axis_alignment(this: &mut WidgetMut<'_, Self>, alignment: CrossAxisAlignment) {
         this.widget.cross_alignment = alignment;
         this.ctx.request_layout();
+    }
+
+    /// Sets the container's role in the accessibility tree.
+    ///
+    /// See [`Flex::with_accessibility_role`] for more details.
+    pub fn set_accessibility_role(this: &mut WidgetMut<'_, Self>, role: Role) {
+        this.widget.accessibility_role = role;
+        this.ctx.request_accessibility_update();
+    }
+
+    /// Sets or removes the container's accessible name.
+    ///
+    /// See [`Flex::with_accessible_label`] for more details.
+    pub fn set_accessible_label(this: &mut WidgetMut<'_, Self>, label: Option<impl Into<ArcStr>>) {
+        this.widget.accessible_label = label.map(Into::into);
+        this.ctx.request_accessibility_update();
     }
 
     /// Sets the children's [`MainAxisAlignment`].
@@ -1248,15 +1284,18 @@ impl Widget for Flex {
     }
 
     fn accessibility_role(&self) -> Role {
-        Role::GenericContainer
+        self.accessibility_role
     }
 
     fn accessibility(
         &mut self,
         _ctx: &mut AccessCtx<'_>,
         _props: &PropertiesRef<'_>,
-        _node: &mut Node,
+        node: &mut Node,
     ) {
+        if let Some(label) = &self.accessible_label {
+            node.set_label(&**label);
+        }
     }
 
     fn children_ids(&self) -> ChildrenIds {
@@ -1284,6 +1323,35 @@ mod tests {
     use crate::testing::{ModularWidget, TestHarness, assert_debug_panics, assert_render_snapshot};
     use crate::theme::{ACCENT_COLOR, test_property_set};
     use crate::widgets::{Label, SizedBox};
+
+    #[test]
+    fn a_row_read_as_one_list_item() {
+        let widget = Flex::row()
+            .with_accessibility_role(Role::ListItem)
+            .with_accessible_label("2.00s, the stage")
+            .with_fixed(Label::new("2.00s").accessibility_hidden(true).prepare())
+            .with_fixed(Label::new("the stage").accessibility_hidden(true).prepare())
+            .prepare();
+        let mut harness = TestHarness::create_with_size(test_property_set(), widget, (200, 40));
+        let row_id = harness.root_id();
+        let _ = harness.render();
+        let row = harness.access_node(row_id).unwrap();
+        assert_eq!(row.role(), Role::ListItem);
+        assert_eq!(row.label().as_deref(), Some("2.00s, the stage"));
+        assert!(row.children().all(|child| child.is_hidden()));
+
+        harness.edit_root_widget(|mut row| {
+            Flex::set_accessible_label(&mut row, Some("3.00s, the stage"));
+            Flex::set_accessibility_role(&mut row, Role::GenericContainer);
+            let mut first = Flex::get_mut(&mut row, 0);
+            Label::set_accessibility_hidden(&mut first.downcast(), false);
+        });
+        let _ = harness.render();
+        let row = harness.access_node(row_id).unwrap();
+        assert_eq!(row.role(), Role::GenericContainer);
+        assert_eq!(row.label().as_deref(), Some("3.00s, the stage"));
+        assert_eq!(row.children().filter(|child| child.is_hidden()).count(), 1);
+    }
 
     #[test]
     fn test_main_axis_alignment_spacing() {
