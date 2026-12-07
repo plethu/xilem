@@ -779,18 +779,13 @@ fn status_flag_update_order() {
 
     harness.focus_on(Some(parent1_id));
     let events: Vec<_> = receiver.try_iter().collect();
-    // Taking focus brings the widget into view, so its ancestors are asked
-    // to pan to it after the focus changes.
     assert_eq!(
         events,
         [
             ("ChildFocusChanged(true)".into(), 1),
             ("ChildFocusChanged(true)".into(), 2),
             ("ChildFocusChanged(true)".into(), 3),
-            ("FocusChanged(true)".into(), 1),
-            ("RequestPanToChild(_)".into(), 1),
-            ("RequestPanToChild(_)".into(), 2),
-            ("RequestPanToChild(_)".into(), 3)
+            ("FocusChanged(true)".into(), 1)
         ]
     );
     assert!(harness.get_widget(parent1_tag).ctx().is_focus_target());
