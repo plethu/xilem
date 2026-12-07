@@ -1119,6 +1119,36 @@ mod tests {
     }
 
     #[test]
+    fn tabbing_to_a_control_below_the_fold_scrolls_it_into_view() {
+        let last = WidgetTag::named("last");
+        let mut column = Flex::column();
+        for index in 0..8 {
+            let tag = if index == 7 { Some(last) } else { None };
+            column = column.with_fixed(button("go", 0.0, tag));
+        }
+        let portal = Portal::new(column.prepare())
+            .constrain_horizontal(true)
+            .prepare();
+        let mut harness = TestHarness::create_with_size(test_property_set(), portal, (100, 100));
+        let _ = harness.render();
+        let last_id = harness.get_widget(last).id();
+        for _ in 0..12 {
+            harness.press_tab_key(false);
+            if harness.focused_widget_id() == Some(last_id) {
+                break;
+            }
+        }
+        assert_eq!(harness.focused_widget_id(), Some(last_id));
+        let _ = harness.render();
+        let bounds = harness
+            .access_node(last_id)
+            .unwrap()
+            .bounding_box()
+            .unwrap();
+        assert!(bounds.y0 >= 0.0 && bounds.y1 <= 100.0, "{bounds:?}");
+    }
+
+    #[test]
     fn fitted_content_fills_a_tall_view_and_keeps_its_basis_in_a_short_one() {
         use crate::widgets::{FlexBasis, FlexParams};
         // The theme puts 10 between flex children, so the fitted list gets 300 - 100 - 10.

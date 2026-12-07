@@ -28,7 +28,10 @@ accessibility role and name, and a label view can hide itself from assistive tec
 label could already), so a row of parts reads as one item: cuebook's lab names each heard entry a
 list item. A portal can size its content to the view (`content_fits`), growing past it only to the
 content's minimum, so the lab's page fills a tall window and scrolls in a short one while its heard
-list keeps room for a few lines.
+list keeps room for a few lines. Taking focus brings a widget into view, as an accessibility
+`ScrollIntoView` does: before, a control tabbed to below a scroll view's fold stayed hidden, from
+sight and from assistive technology, which AccessKit gives only what is in view. This one changes
+Writer's behaviour too (for the better, by WCAG 2.4.11), so Writer's checks run with it.
 
 Recite previously carried byte-range `Label` styles and a `Label` line cap here. Recite's own
 `ShapedText` widget now provides both (plethu/recite#288), so this branch no longer carries them.

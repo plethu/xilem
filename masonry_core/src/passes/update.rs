@@ -767,9 +767,18 @@ pub(crate) fn run_update_focus_pass(root: &mut RenderRoot) {
 
         if let Some(next_focused) = next_focused {
             let widget_state = root.widget_arena.get_state(next_focused);
+            let accepts_text_input = widget_state.accepts_text_input;
+            // Whatever takes focus is brought into view, as an accessibility
+            // `ScrollIntoView` brings it: a control tabbed to below a scroll
+            // view's fold would otherwise stay hidden, from sight and from
+            // assistive technology, which is given what is in view.
+            let rect = widget_state.border_box();
+            root.global_state
+                .scroll_request_targets
+                .push((next_focused, rect));
 
-            root.global_state.is_ime_active = widget_state.accepts_text_input;
-            if widget_state.accepts_text_input {
+            root.global_state.is_ime_active = accepts_text_input;
+            if accepts_text_input {
                 root.global_state.emit_signal(RenderRootSignal::StartIme);
             }
         } else {
