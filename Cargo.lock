@@ -780,13 +780,13 @@ dependencies = [
 [[package]]
 name = "copypasta"
 version = "0.10.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3e6811e17f81fe246ef2bc553f76b6ee6ab41a694845df1d37e52a92b7bbd38a"
+source = "git+https://github.com/plethu/copypasta?rev=22ef41470f69c178d93b3372aa369d828ad2fa46#22ef41470f69c178d93b3372aa369d828ad2fa46"
 dependencies = [
  "clipboard-win",
  "objc2 0.5.2",
  "objc2-app-kit",
  "objc2-foundation 0.2.2",
+ "raw-window-handle",
  "smithay-clipboard",
  "x11-clipboard",
 ]

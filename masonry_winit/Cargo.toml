@@ -36,7 +36,8 @@ ui-events-winit.workspace = true
 pollster = "0.4.0"
 accesskit_winit.workspace = true
 wgpu.workspace = true
-copypasta = "0.10.2"
+# plethu/copypasta adds a Wayland constructor that owns the event loop's display.
+copypasta = { version = "0.10.2", git = "https://github.com/plethu/copypasta", rev = "22ef41470f69c178d93b3372aa369d828ad2fa46" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # We need Metal to interact with CoreAnimation during window resizing.
