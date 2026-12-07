@@ -132,8 +132,9 @@ impl<W: Widget + ?Sized> Portal<W> {
         self
     }
 
-    /// Builder-style method to size the content to the view along each axis that isn't
-    /// constrained, letting it grow past the view only as far as its minimum.
+    /// Builder-style method to size the content to the view: exactly along a constrained axis,
+    /// and along one that isn't, at least the view's length, growing past it only as far as
+    /// the content's minimum.
     ///
     /// By default an unconstrained axis gives the content its natural (max-content) length.
     /// Fitted, a column whose flexible children have a fixed basis fills a tall view, its
@@ -823,15 +824,16 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
     }
 
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, _props: &PropertiesRef<'_>, size: Size) {
+        // Fitted, a constrained axis is exactly the view's, as a window's root is, and an
+        // unconstrained one at least the view's, up to the content's minimum.
+        let fitted = |constrained: bool, length: f64| match (constrained, self.fit_content) {
+            (true, true) => LenDef::Fixed(length.px()),
+            (true, false) | (false, true) => LenDef::FitContent(length.px()),
+            (false, false) => LenDef::MaxContent,
+        };
         let auto_size = SizeDef::new(
-            match self.constrain_horizontal || self.fit_content {
-                true => LenDef::FitContent(size.width.px()),
-                false => LenDef::MaxContent,
-            },
-            match self.constrain_vertical || self.fit_content {
-                true => LenDef::FitContent(size.height.px()),
-                false => LenDef::MaxContent,
-            },
+            fitted(self.constrain_horizontal, size.width),
+            fitted(self.constrain_vertical, size.height),
         );
         let content_size = {
             let child_size = ctx.compute_size(&mut self.child, auto_size, size.into());
