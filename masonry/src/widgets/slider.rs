@@ -65,9 +65,11 @@ impl Slider {
     /// Sets the value as assistive technology says it, such as "2.5 seconds of 8", in place of
     /// the bare number. The numeric value, range and step are still reported.
     ///
-    /// AccessKit gives the text to UI Automation and to macOS's accessibility API; its AT-SPI
-    /// adapter publishes only the numeric value, so on Linux a screen reader speaks the number.
-    /// Choose a range whose numbers mean something on their own where that matters.
+    /// AccessKit gives the text to UI Automation and to macOS's accessibility API. Upstream's
+    /// AT-SPI adapter publishes only the numeric value; Allie's accesskit fork, which Recite and
+    /// cuebook pin, publishes the text as `Value.Text`, which Orca reads from Orca 46. Without
+    /// text only the number is published, so choose a range whose numbers mean something on their
+    /// own where that matters.
     ///
     /// The text isn't updated when the slider moves itself, by pointer, keys or an
     /// accessibility action: its owner sets it again from the new value.
@@ -499,9 +501,10 @@ impl Widget for Slider {
         if let Some(label) = &self.accessible_label {
             node.set_label(&**label);
         }
-        match &self.accessible_value_text {
-            Some(text) => node.set_value(&**text),
-            None => node.set_value(self.value.to_string()),
+        // A value's string is what assistive technology says for it, so it
+        // is set only from text meant to be spoken; the number is set below.
+        if let Some(text) = &self.accessible_value_text {
+            node.set_value(&**text);
         }
         node.set_numeric_value(self.value);
         node.set_min_numeric_value(self.min);
@@ -617,8 +620,10 @@ mod tests {
             Slider::set_accessible_value_text(&mut slider, None::<ArcStr>);
         });
         let _ = harness.render();
+        // Without text, only the number: its digits aren't meant to be spoken.
         let node = harness.access_node(slider_id).unwrap();
-        assert_eq!(node.value().as_deref(), Some("2.5"));
+        assert_eq!(node.value(), None);
+        assert_eq!(node.numeric_value(), Some(2.5));
 
         harness.edit_root_widget(|mut slider| {
             Slider::set_accessible_value_text(&mut slider, Some("2.5 seconds of 8"));

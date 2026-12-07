@@ -20,7 +20,10 @@ Remove these overrides when equivalent upstream behavior is verified.
 Commits are carried for [cuebook](https://github.com/plethu/cuebook)'s lab, which pins this
 branch at Recite's revisions: a slider's accessible name and spoken value text (two commits, and
 this note's; squash them when the branch is next rebased; Writer has no slider), and a label
-view's `overflow_wrap`, so a wrapping label can break a word too long for its line.
+view's `overflow_wrap`, so a wrapping label can break a word too long for its line. A slider and a
+split set a string value only from text meant to be spoken, since the accesskit fork publishes the
+string as AT-SPI `Value.Text`: a split's width, or a slider's bare number, would otherwise be read as
+floating-point digits. The number is reported as before.
 
 Recite previously carried byte-range `Label` styles and a `Label` line cap here. Recite's own
 `ShapedText` widget now provides both (plethu/recite#288), so this branch no longer carries them.
