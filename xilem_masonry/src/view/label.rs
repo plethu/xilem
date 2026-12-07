@@ -1,8 +1,10 @@
 // Copyright 2024 the Xilem Authors
 // SPDX-License-Identifier: Apache-2.0
 
+use std::num::NonZeroUsize;
+
 use masonry::core::{ArcStr, StyleProperty};
-use masonry::parley::style::FontWeight;
+use masonry::parley::style::{FontWeight, OverflowWrap};
 use masonry::parley::{FontFamily, FontFamilyName, GenericFamily, LineHeight};
 use masonry::widgets;
 
@@ -43,6 +45,8 @@ pub fn label(label: impl Into<ArcStr>) -> Label {
         font: FontFamily::Single(FontFamilyName::Generic(GenericFamily::SystemUi)),
         letter_spacing: 0.0,
         word_spacing: 0.0,
+        overflow_wrap: OverflowWrap::Normal,
+        max_lines: None,
     })
 }
 
@@ -60,6 +64,8 @@ pub struct Label {
     font: FontFamily<'static>,
     letter_spacing: f32,
     word_spacing: f32,
+    overflow_wrap: OverflowWrap,
+    max_lines: Option<NonZeroUsize>,
     // TODO: add more attributes of `masonry::widgets::Label`
 }
 
@@ -108,6 +114,26 @@ impl Label {
         self
     }
 
+    /// Sets whether a word too long for its line may break inside it, as CSS
+    /// `overflow-wrap` does. Only a wrapping label, one whose
+    /// [`LineBreaking`](masonry::properties::LineBreaking) is `WordWrap`, has
+    /// lines to break at. The default, [`OverflowWrap::Normal`], breaks only
+    /// between words.
+    pub fn overflow_wrap(mut self, overflow_wrap: OverflowWrap) -> Self {
+        self.overflow_wrap = overflow_wrap;
+        self
+    }
+
+    /// Stops the label at `max_lines` lines, ending the last in an ellipsis when the text runs on.
+    ///
+    /// Only a wrapping label, one whose
+    /// [`LineBreaking`](masonry::properties::LineBreaking) is `WordWrap`, has lines to cap.
+    /// Assistive technology still reads the whole text. The default, `None`, draws every line.
+    pub fn max_lines(mut self, max_lines: Option<NonZeroUsize>) -> Self {
+        self.max_lines = max_lines;
+        self
+    }
+
     /// Set the [font family](FontFamily) this label will use.
     ///
     /// A font family allows for providing fallbacks. If there is no matching font
@@ -142,7 +168,9 @@ impl<State: 'static, Action> View<State, Action, ViewCtx> for Label {
                 .with_style(StyleProperty::FontFamily(self.font.clone()))
                 .with_style(StyleProperty::WordSpacing(self.word_spacing))
                 .with_style(StyleProperty::LetterSpacing(self.letter_spacing))
-                .with_hint(self.enable_hinting),
+                .with_style(StyleProperty::OverflowWrap(self.overflow_wrap))
+                .with_hint(self.enable_hinting)
+                .with_max_lines(self.max_lines),
         );
         (pod, ())
     }
@@ -182,6 +210,12 @@ impl<State: 'static, Action> View<State, Action, ViewCtx> for Label {
                 StyleProperty::WordSpacing(self.word_spacing),
             );
         }
+        if prev.overflow_wrap != self.overflow_wrap {
+            widgets::Label::insert_style(
+                &mut element,
+                StyleProperty::OverflowWrap(self.overflow_wrap),
+            );
+        }
         if prev.font != self.font {
             widgets::Label::insert_style(
                 &mut element,
@@ -190,6 +224,9 @@ impl<State: 'static, Action> View<State, Action, ViewCtx> for Label {
         }
         if prev.enable_hinting != self.enable_hinting {
             widgets::Label::set_hint(&mut element, self.enable_hinting);
+        }
+        if prev.max_lines != self.max_lines {
+            widgets::Label::set_max_lines(&mut element, self.max_lines);
         }
     }
 
@@ -207,5 +244,61 @@ impl<State: 'static, Action> View<State, Action, ViewCtx> for Label {
             "Message arrived in Label::message, but Label doesn't consume any messages, this is a bug"
         );
         MessageResult::Stale
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroUsize;
+
+    use masonry::core::NewWidget;
+    use masonry::properties::LineBreaking;
+    use masonry::properties::types::CrossAxisAlignment;
+    use masonry::testing::TestHarness;
+    use masonry::theme::default_property_set;
+    use masonry::widgets::{self, Flex};
+
+    use super::label;
+    use crate::core::View;
+    use crate::test_util::view_ctx;
+
+    const PASSAGE: &str = "The lamplighter walked the length of the harbour wall twice each evening, \
+        once to light the lamps and once to count them.";
+
+    #[test]
+    fn the_line_cap_applies_on_build_and_lifts_on_rebuild() {
+        let capped = label(PASSAGE).max_lines(NonZeroUsize::new(1));
+        let mut ctx = view_ctx();
+        let (pod, ()) = View::<(), (), _>::build(&capped, &mut ctx, &mut ());
+        let label_id = pod.new_widget.id();
+        let root = NewWidget::new(
+            Flex::column()
+                .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .with_fixed(pod.new_widget.with_props(LineBreaking::WordWrap)),
+        );
+        let mut harness = TestHarness::create_with_size(default_property_set(), root, (160, 200));
+        let shown = |harness: &TestHarness<Flex>| {
+            let widget = harness.get_widget_with_id(label_id);
+            widget
+                .downcast::<widgets::Label>()
+                .unwrap()
+                .inner()
+                .displayed_text()
+                .to_owned()
+        };
+        assert!(shown(&harness).ends_with('…'), "{}", shown(&harness));
+
+        let uncapped = label(PASSAGE);
+        harness.edit_widget_with_id(label_id, |mut element| {
+            View::<(), (), _>::rebuild(
+                &uncapped,
+                &capped,
+                &mut (),
+                &mut ctx,
+                element.downcast::<widgets::Label>(),
+                &mut (),
+            );
+        });
+        assert_eq!(shown(&harness), PASSAGE);
     }
 }
