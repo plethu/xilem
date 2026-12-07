@@ -7,7 +7,7 @@ use std::mem::Discriminant;
 use accesskit::{Node, Role};
 use tracing::{Span, trace_span};
 
-use crate::core::keyboard::{Key, KeyState, NamedKey};
+use crate::core::keyboard::{Key, KeyState, Modifiers, NamedKey};
 use crate::core::{
     AccessCtx, AccessEvent, ArcStr, BrushIndex, ChildrenIds, CursorIcon, EventCtx, Ime, LayoutCtx,
     MeasureCtx, PaintCtx, PointerButton, PointerButtonEvent, PointerEvent, PointerUpdate,
@@ -18,12 +18,15 @@ use crate::imaging::Painter;
 use crate::kurbo::{Affine, Axis, Point, Rect, Size};
 use crate::layout::{AsUnit, LenReq, Length};
 use crate::parley::PlainEditor;
+
+mod history;
 use crate::parley::editing::{Generation, SplitString};
-use crate::properties::{CaretColor, ContentColor, SelectionColor};
+use crate::properties::{CaretColor, ContentColor, SelectionColor, TextAreaLabel};
 use crate::theme::default_text_styles;
 use crate::util::bounding_box_to_rect;
 use crate::util::debug_panic;
 use crate::{TextAlign, theme};
+use history::{History, Snapshot};
 
 /// `TextArea` implements the core of interactive text.
 ///
@@ -47,6 +50,8 @@ use crate::{TextAlign, theme};
 pub struct TextArea<const USER_EDITABLE: bool> {
     /// The underlying `PlainEditor`, which provides a high-level interface for us to dispatch into.
     editor: PlainEditor<BrushIndex>,
+    history: History,
+    composition_start: Option<Snapshot>,
     /// Placeholder text exposed to accessibility APIs by an editable text area.
     placeholder: ArcStr,
     /// The generation of `editor` which we have rendered.
@@ -119,6 +124,8 @@ impl<const EDITABLE: bool> TextArea<EDITABLE> {
         editor.set_text(text);
         Self {
             editor,
+            history: History::default(),
+            composition_start: None,
             placeholder: "".into(),
             rendered_generation: Generation::default(),
             word_wrap: true,
@@ -336,6 +343,8 @@ impl<const EDITABLE: bool> TextArea<EDITABLE> {
             let (fctx, lctx) = this.ctx.text_contexts();
             this.widget.editor.driver(fctx, lctx).clear_compose();
         }
+        this.widget.history = History::default();
+        this.widget.composition_start = None;
         this.widget.editor.set_text(new_text);
 
         let (fctx, lctx) = this.ctx.text_contexts();
@@ -431,6 +440,39 @@ pub enum TextAction {
 }
 
 // --- MARK: IMPL WIDGET
+impl<const EDITABLE: bool> TextArea<EDITABLE> {
+    fn history_snapshot(&self) -> Snapshot {
+        Snapshot {
+            text: self.editor.raw_text().to_owned(),
+            selection: self.history_selection(),
+        }
+    }
+
+    fn history_selection(&self) -> [usize; 2] {
+        let selection = self.editor.raw_selection();
+        [selection.anchor().index(), selection.focus().index()]
+    }
+
+    fn replay_history(&mut self, ctx: &mut EventCtx<'_>, redo: bool) {
+        let replay = if redo {
+            self.history.redo()
+        } else {
+            self.history.undo()
+        };
+        let Some(replay) = replay else {
+            return;
+        };
+        let (fctx, lctx) = ctx.text_contexts();
+        let mut driver = self.editor.driver(fctx, lctx);
+        driver.select_byte_range(replay.range.start, replay.range.end);
+        driver.insert_or_replace_selection(&replay.text);
+        driver.select_byte_range(replay.selection[0], replay.selection[1]);
+        self.rendered_generation = self.editor.generation();
+        ctx.submit_action::<TextAction>(TextAction::Changed(self.editor.raw_text().to_owned()));
+        ctx.request_layout();
+    }
+}
+
 impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
     type Action = TextAction;
 
@@ -552,6 +594,48 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
         self.anim_elapsed = 0;
         ctx.request_anim_frame();
 
+        // Store only committed changes. A composition is one transaction, regardless of preedit updates.
+        let before = if EDITABLE {
+            match event {
+                TextEvent::Keyboard(key)
+                    if key.state == KeyState::Down && !self.editor.is_composing() =>
+                {
+                    let action_mod = !key.modifiers.contains(Modifiers::ALT_GRAPH)
+                        && if cfg!(target_os = "macos") {
+                            key.modifiers.meta()
+                        } else {
+                            key.modifiers.ctrl()
+                        };
+                    if let Key::Character(character) = &key.key {
+                        let undo = action_mod && character.eq_ignore_ascii_case("z");
+                        let redo = action_mod && character.eq_ignore_ascii_case("y");
+                        if undo || redo {
+                            self.replay_history(ctx, redo || key.modifiers.shift());
+                            ctx.set_handled();
+                            return;
+                        }
+                    }
+                    self.composition_start = None;
+                    Some(self.history_snapshot())
+                }
+                TextEvent::Ime(Ime::Preedit(text, _)) => {
+                    if !text.is_empty() && !self.editor.is_composing() {
+                        self.composition_start = Some(self.history_snapshot());
+                    }
+                    None
+                }
+                TextEvent::Ime(Ime::Disabled) => None,
+                TextEvent::Ime(Ime::Commit(_)) | TextEvent::ClipboardPaste(_) => Some(
+                    self.composition_start
+                        .take()
+                        .unwrap_or_else(|| self.history_snapshot()),
+                ),
+                _ => None,
+            }
+        } else {
+            None
+        };
+
         match event {
             TextEvent::Keyboard(key_event) => {
                 if key_event.state != KeyState::Down || self.editor.is_composing() {
@@ -559,12 +643,17 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
                 }
                 let (shift, action_mod) = (
                     key_event.modifiers.shift(),
-                    if cfg!(target_os = "macos") {
-                        key_event.modifiers.meta()
-                    } else {
-                        key_event.modifiers.ctrl()
-                    },
+                    !key_event.modifiers.contains(Modifiers::ALT_GRAPH)
+                        && if cfg!(target_os = "macos") {
+                            key_event.modifiers.meta()
+                        } else {
+                            key_event.modifiers.ctrl()
+                        },
                 );
+                // Unhandled command chords must not fall through to literal text.
+                // Option text and explicit AltGraph remain text-producing input.
+                let inserts_text = key_event.modifiers.contains(Modifiers::ALT_GRAPH)
+                    || !(key_event.modifiers.ctrl() || key_event.modifiers.meta());
                 let (fctx, lctx) = ctx.text_contexts();
                 // Whether the text was changed.
                 let mut edited = false;
@@ -693,7 +782,7 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
 
                         edited = true;
                     }
-                    Key::Character(sp) if EDITABLE && sp.as_str() == " " => {
+                    Key::Character(sp) if EDITABLE && inserts_text && sp.as_str() == " " => {
                         self.editor
                             .driver(fctx, lctx)
                             .insert_or_replace_selection(" ");
@@ -726,7 +815,7 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
                     Key::Named(NamedKey::Escape) => {
                         ctx.submit_action::<Self::Action>(TextAction::Cancelled);
                     }
-                    Key::Character(text) if EDITABLE => {
+                    Key::Character(text) if EDITABLE && inserts_text => {
                         self.editor
                             .driver(fctx, lctx)
                             .insert_or_replace_selection(text);
@@ -768,16 +857,31 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
                 match e {
                     Ime::Disabled => {
                         self.editor.driver(fctx, lctx).clear_compose();
+                        if let Some(start) = self.composition_start.take() {
+                            self.editor.set_text(&start.text);
+                            self.editor
+                                .driver(fctx, lctx)
+                                .select_byte_range(start.selection[0], start.selection[1]);
+                            edited = true;
+                        }
                     }
                     Ime::Preedit(text, cursor) => {
                         if text.is_empty() {
                             self.editor.driver(fctx, lctx).clear_compose();
+                            if let Some(start) = self.composition_start.as_ref() {
+                                self.editor.set_text(&start.text);
+                                self.editor
+                                    .driver(fctx, lctx)
+                                    .select_byte_range(start.selection[0], start.selection[1]);
+                                edited = true;
+                            }
                         } else {
                             self.editor.driver(fctx, lctx).set_compose(text, *cursor);
                             edited = true;
                         }
                     }
                     Ime::Commit(text) => {
+                        self.editor.driver(fctx, lctx).clear_compose();
                         self.editor
                             .driver(fctx, lctx)
                             .insert_or_replace_selection(text);
@@ -817,6 +921,11 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
                     }
                 }
             }
+        }
+        if let Some(before) = before {
+            let selection = self.history_selection();
+            self.history
+                .record(before, self.editor.raw_text(), selection);
         }
     }
 
@@ -860,6 +969,9 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
         CaretColor::prop_changed(ctx, property_type);
         ContentColor::prop_changed(ctx, property_type);
         SelectionColor::prop_changed(ctx, property_type);
+        if property_type == TypeId::of::<TextAreaLabel>() {
+            ctx.request_accessibility_update();
+        }
     }
 
     fn update(&mut self, ctx: &mut UpdateCtx<'_>, _props: &mut PropertiesMut<'_>, event: &Update) {
@@ -1072,6 +1184,17 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
         }
         if !self.placeholder.is_empty() {
             node.set_placeholder(self.placeholder.to_string());
+        }
+
+        let label = props.get::<TextAreaLabel>(ctx.property_cache());
+        if !label.label.is_empty() {
+            node.set_label(label.label.to_string());
+        }
+        if !label.description.is_empty() {
+            node.set_description(label.description.to_string());
+        }
+        if label.invalid {
+            node.set_invalid(accesskit::Invalid::True);
         }
 
         let cache = ctx.property_cache();

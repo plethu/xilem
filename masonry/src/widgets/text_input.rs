@@ -10,13 +10,16 @@ use crate::TextAlign;
 use crate::core::{
     AccessCtx, ArcStr, ChildrenIds, EventCtx, LayoutCtx, MeasureCtx, NewWidget, NoAction, PaintCtx,
     PointerButton, PointerButtonEvent, PointerEvent, PrePaintProps, PropertiesMut, PropertiesRef,
-    RegisterCtx, TextEvent, Update, UpdateCtx, UsesProperty, Widget, WidgetId, WidgetMut,
-    WidgetPod, paint_background, paint_border, paint_box_shadow,
+    RegisterCtx, StyleProperty, TextEvent, Update, UpdateCtx, UsesProperty, Widget, WidgetId,
+    WidgetMut, WidgetPod, paint_background, paint_border, paint_box_shadow,
 };
 use crate::imaging::Painter;
 use crate::kurbo::{Axis, Point, Size};
 use crate::layout::{LayoutSize, LenReq, Length};
-use crate::properties::{CaretColor, ContentColor, LineBreaking, PlaceholderColor, SelectionColor};
+use crate::properties::{
+    CaretColor, ContentColor, LineBreaking, PlaceholderColor, PlaceholderTextSize, SelectionColor,
+    TextAreaLabel,
+};
 use crate::widgets::{Label, TextArea};
 
 /// The text input widget displays text which can be edited by the user,
@@ -44,6 +47,8 @@ pub struct TextInput {
     // TODO: We want placeholder to clip even when wordwrap is enabled.
     placeholder: WidgetPod<Label>,
     placeholder_text: ArcStr,
+    /// Styles the placeholder takes on top of a label's defaults, such as the text's own font.
+    placeholder_styles: Vec<StyleProperty>,
 
     /// The text alignment for both the text area and placeholder.
     text_alignment: TextAlign,
@@ -71,6 +76,7 @@ impl TextInput {
                 .with_props(LineBreaking::Clip)
                 .to_pod(),
             placeholder_text: "".into(),
+            placeholder_styles: Vec::new(),
             text_alignment: TextAlign::default(),
             clip: false,
         }
@@ -87,7 +93,11 @@ impl TextInput {
     /// To modify this on active text input, use [`set_placeholder`](Self::set_placeholder).
     pub fn with_placeholder(mut self, placeholder_text: impl Into<ArcStr>) -> Self {
         let placeholder_text = placeholder_text.into();
-        let label = Label::new(placeholder_text.clone()).with_text_alignment(self.text_alignment);
+        let mut label =
+            Label::new(placeholder_text.clone()).with_text_alignment(self.text_alignment);
+        for style in &self.placeholder_styles {
+            label = label.with_style(style.clone());
+        }
         self.placeholder = label
             .accessibility_hidden(true)
             .prepare()
@@ -95,6 +105,15 @@ impl TextInput {
             .to_pod();
         self.placeholder_text = placeholder_text;
         self
+    }
+
+    /// Sets a style property for the placeholder, such as the font its text area uses.
+    ///
+    /// To modify this on active text input, use [`placeholder_mut`](Self::placeholder_mut).
+    pub fn with_placeholder_style(mut self, property: impl Into<StyleProperty>) -> Self {
+        self.placeholder_styles.push(property.into());
+        let placeholder_text = self.placeholder_text.clone();
+        self.with_placeholder(placeholder_text)
     }
 
     /// Whether to clip the text to the drawn boundaries.
@@ -164,7 +183,9 @@ impl TextInput {
 
 impl UsesProperty<CaretColor> for TextInput {}
 impl UsesProperty<PlaceholderColor> for TextInput {}
+impl UsesProperty<PlaceholderTextSize> for TextInput {}
 impl UsesProperty<SelectionColor> for TextInput {}
+impl UsesProperty<TextAreaLabel> for TextInput {}
 
 // --- MARK: IMPL WIDGET
 impl Widget for TextInput {
@@ -213,6 +234,23 @@ impl Widget for TextInput {
     }
 
     fn property_changed(&mut self, ctx: &mut UpdateCtx<'_>, property_type: TypeId) {
+        if property_type == TypeId::of::<PlaceholderTextSize>() {
+            ctx.mutate_self_later(|mut input| {
+                let mut input = input.downcast::<Self>();
+                let size = input.get_prop::<PlaceholderTextSize>().size;
+                Label::insert_style(
+                    &mut Self::placeholder_mut(&mut input),
+                    StyleProperty::FontSize(size),
+                );
+            });
+        }
+        if property_type == TypeId::of::<TextAreaLabel>() {
+            ctx.mutate_self_later(|mut input| {
+                let mut input = input.downcast::<Self>();
+                let label = input.get_prop::<TextAreaLabel>().clone();
+                Self::text_mut(&mut input).insert_prop(label);
+            });
+        }
         // FIXME - Find more elegant way to propagate property to child.
         if property_type == TypeId::of::<CaretColor>() {
             ctx.mutate_self_later(|mut input| {
@@ -241,6 +279,19 @@ impl Widget for TextInput {
     fn update(&mut self, ctx: &mut UpdateCtx<'_>, _props: &mut PropertiesMut<'_>, event: &Update) {
         match event {
             Update::WidgetAdded => {
+                ctx.mutate_self_later(|mut input| {
+                    let mut input = input.downcast::<Self>();
+                    let size = input.get_prop::<PlaceholderTextSize>().size;
+                    Label::insert_style(
+                        &mut Self::placeholder_mut(&mut input),
+                        StyleProperty::FontSize(size),
+                    );
+                });
+                ctx.mutate_self_later(|mut input| {
+                    let mut input = input.downcast::<Self>();
+                    let label = input.get_prop::<TextAreaLabel>().clone();
+                    Self::text_mut(&mut input).insert_prop(label);
+                });
                 // FIXME - Find more elegant way to propagate property to child.
                 ctx.mutate_self_later(|mut input| {
                     let mut input = input.downcast::<Self>();
