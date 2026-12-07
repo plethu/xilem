@@ -7,7 +7,7 @@ use accesskit::{Node, Role};
 use tracing::{Span, trace_span};
 
 use crate::core::{
-    AccessCtx, AccessEvent, ChildrenIds, ComposeCtx, EventCtx, FromDynWidget, LayoutCtx,
+    AccessCtx, AccessEvent, ArcStr, ChildrenIds, ComposeCtx, EventCtx, FromDynWidget, LayoutCtx,
     MeasureCtx, NewWidget, NoAction, PaintCtx, PointerEvent, PointerScrollEvent, PropertiesMut,
     PropertiesRef, Property, RegisterCtx, TextEvent, Update, UpdateCtx, UsesProperty, Widget,
     WidgetId, WidgetMut, WidgetPod,
@@ -36,8 +36,11 @@ const SCROLLBAR_ANIM_OVER_MILLIS: f32 = 300.;
 ///   and their ranges.
 /// - Handles `accesskit` scroll actions (`ScrollUp`/`ScrollDown`/`ScrollLeft`/`ScrollRight`) by
 ///   scrolling the viewport.
-/// - When this widget is focused, it handles basic keyboard scrolling (arrow keys, PageUp/Down,
-///   Home/End) *if the event wasn't already handled by a child*.
+/// - When this widget or one of its descendants is focused, it handles basic keyboard scrolling
+///   (arrow keys, PageUp/Down, Home/End) *if the event wasn't already handled by a child*.
+/// - [`accessible_label`](Self::accessible_label) names the scroll view for assistive technology.
+/// - [`focusable`](Self::focusable) removes the portal itself from the focus chain, leaving
+///   keyboard scrolling to focused descendants.
 ///
 /// When nested inside another scrolling container, child scroll widgets should call
 /// [`EventCtx::set_handled`](crate::core::EventCtx::set_handled) after scrolling to prevent
@@ -54,11 +57,14 @@ pub struct Portal<W: Widget + ?Sized> {
     constrain_horizontal: bool,
     constrain_vertical: bool,
     must_fill: bool,
+    fit_content: bool,
     scrollbar_horizontal: WidgetPod<ScrollBar>,
     scrollbar_horizontal_visible: bool,
     scrollbar_vertical: WidgetPod<ScrollBar>,
     scrollbar_vertical_visible: bool,
     nanos_since_last_pointer_move: Option<u64>,
+    accessible_label: Option<ArcStr>,
+    focusable: bool,
 }
 
 // --- MARK: BUILDERS
@@ -72,12 +78,15 @@ impl<W: Widget + ?Sized> Portal<W> {
             constrain_horizontal: false,
             constrain_vertical: false,
             must_fill: false,
+            fit_content: false,
             // TODO - remove (TODO: why?)
             scrollbar_horizontal: WidgetPod::new(ScrollBar::new(Axis::Horizontal, 0.0, 0.0)),
             scrollbar_horizontal_visible: false,
             scrollbar_vertical: WidgetPod::new(ScrollBar::new(Axis::Vertical, 0.0, 0.0)),
             scrollbar_vertical_visible: false,
             nanos_since_last_pointer_move: None,
+            accessible_label: None,
+            focusable: true,
         }
     }
 
@@ -122,6 +131,39 @@ impl<W: Widget + ?Sized> Portal<W> {
         self.must_fill = must_fill;
         self
     }
+
+    /// Builder-style method to size the content to the view: exactly along a constrained axis,
+    /// and along one that isn't, at least the view's length, growing past it only as far as
+    /// the content's minimum.
+    ///
+    /// By default an unconstrained axis gives the content its natural (max-content) length.
+    /// Fitted, a column whose flexible children have a fixed basis fills a tall view, its
+    /// children sharing the space, and in a short view takes the sum of its minimums and
+    /// scrolls: a flexible child that scrolls on its own keeps its basis rather than growing
+    /// to its whole content.
+    pub fn content_fits(mut self, fit: bool) -> Self {
+        self.fit_content = fit;
+        self
+    }
+
+    /// Builder-style method to set the name assistive technology announces for this scroll view.
+    ///
+    /// The default is no name.
+    pub fn accessible_label(mut self, label: impl Into<ArcStr>) -> Self {
+        self.accessible_label = Some(label.into());
+        self
+    }
+
+    /// Builder-style method to set whether the portal itself can take keyboard focus.
+    ///
+    /// The default is `true`. A portal constrained on both axes never takes focus.
+    ///
+    /// When `false`, Tab skips the portal and its keyboard scrolling only runs for key events
+    /// that bubble up from a focused descendant and that the descendant left unhandled.
+    pub fn focusable(mut self, focusable: bool) -> Self {
+        self.focusable = focusable;
+        self
+    }
 }
 
 pub(crate) fn compute_pan_range(mut viewport: Range<f64>, target: Range<f64>) -> Range<f64> {
@@ -151,6 +193,14 @@ pub(crate) fn compute_pan_range(mut viewport: Range<f64>, target: Range<f64>) ->
 }
 
 // --- MARK: METHODS
+fn scroll_progress(offset: f64, range: f64) -> f64 {
+    if range > 1e-12 {
+        (offset / range).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
 impl<W: Widget + ?Sized> Portal<W> {
     fn update_scrollbars_from_viewport(
         &mut self,
@@ -160,16 +210,8 @@ impl<W: Widget + ?Sized> Portal<W> {
     ) {
         let scroll_range = (content_size - portal_size).max(Size::ZERO);
 
-        let progress_x = if scroll_range.width > 1e-12 {
-            (self.viewport_pos.x / scroll_range.width).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let progress_y = if scroll_range.height > 1e-12 {
-            (self.viewport_pos.y / scroll_range.height).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let progress_x = scroll_progress(self.viewport_pos.x, scroll_range.width);
+        let progress_y = scroll_progress(self.viewport_pos.y, scroll_range.height);
 
         {
             let (scrollbar, mut scrollbar_ctx) = ctx.get_raw_mut(&mut self.scrollbar_horizontal);
@@ -193,6 +235,8 @@ impl<W: Widget + ?Sized> Portal<W> {
         let changed = self.set_viewport_pos_raw(portal_size, content_size, pos);
         if changed {
             ctx.request_compose();
+            // The viewport position is part of this widget's accessibility node.
+            ctx.request_accessibility_update();
             self.update_scrollbars_from_viewport(ctx, portal_size, content_size);
         }
         changed
@@ -253,6 +297,7 @@ impl<W: Widget + ?Sized> Portal<W> {
 
         if changed {
             ctx.request_compose();
+            ctx.request_accessibility_update();
             self.update_scrollbars_from_viewport(ctx, portal_size, content_size);
         }
 
@@ -333,6 +378,7 @@ impl<W: Widget + FromDynWidget + ?Sized> Portal<W> {
     /// See [`Portal::constrain_horizontal`] for more details.
     pub fn set_constrain_horizontal(this: &mut WidgetMut<'_, Self>, constrain: bool) {
         this.widget.constrain_horizontal = constrain;
+        this.ctx.accepts_focus_changed();
         this.ctx.request_layout();
     }
 
@@ -341,6 +387,15 @@ impl<W: Widget + FromDynWidget + ?Sized> Portal<W> {
     /// See [`Portal::constrain_vertical`] for more details.
     pub fn set_constrain_vertical(this: &mut WidgetMut<'_, Self>, constrain: bool) {
         this.widget.constrain_vertical = constrain;
+        this.ctx.accepts_focus_changed();
+        this.ctx.request_layout();
+    }
+
+    /// Sets whether the content is sized to the view along an unconstrained axis.
+    ///
+    /// See [`Portal::content_fits`] for more details.
+    pub fn set_content_fits(this: &mut WidgetMut<'_, Self>, fit: bool) {
+        this.widget.fit_content = fit;
         this.ctx.request_layout();
     }
 
@@ -353,6 +408,25 @@ impl<W: Widget + FromDynWidget + ?Sized> Portal<W> {
     pub fn set_content_must_fill(this: &mut WidgetMut<'_, Self>, must_fill: bool) {
         this.widget.must_fill = must_fill;
         this.ctx.request_layout();
+    }
+
+    /// Sets the name assistive technology announces for this scroll view.
+    ///
+    /// See [`Portal::accessible_label`] for more details.
+    pub fn set_accessible_label(this: &mut WidgetMut<'_, Self>, label: Option<impl Into<ArcStr>>) {
+        this.widget.accessible_label = label.map(Into::into);
+        this.ctx.request_accessibility_update();
+    }
+
+    /// Sets whether the portal itself can take keyboard focus.
+    ///
+    /// See [`Portal::focusable`] for more details.
+    /// If the portal holds focus when this turns it off, it keeps focus until focus moves.
+    pub fn set_focusable(this: &mut WidgetMut<'_, Self>, focusable: bool) {
+        if this.widget.focusable != focusable {
+            this.widget.focusable = focusable;
+            this.ctx.accepts_focus_changed();
+        }
     }
 
     /// Sets the scrolling "position" of the container.
@@ -373,6 +447,7 @@ impl<W: Widget + FromDynWidget + ?Sized> Portal<W> {
             Self::vertical_scrollbar_mut(this).widget.cursor_progress = progress_y;
             Self::vertical_scrollbar_mut(this).ctx.request_render();
             this.ctx.request_compose();
+            this.ctx.request_accessibility_update();
         }
         pos_changed
     }
@@ -687,6 +762,7 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
 
                 self.pan_viewport_to_raw(portal_size, content_size, *target);
                 ctx.request_compose();
+                ctx.request_accessibility_update();
 
                 // TODO - There's a lot of code here that's duplicated from the `MouseWheel`
                 // event in `on_pointer_event`.
@@ -748,15 +824,16 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
     }
 
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, _props: &PropertiesRef<'_>, size: Size) {
+        // Fitted, a constrained axis is exactly the view's, as a window's root is, and an
+        // unconstrained one at least the view's, up to the content's minimum.
+        let fitted = |constrained: bool, length: f64| match (constrained, self.fit_content) {
+            (true, true) => LenDef::Fixed(length.px()),
+            (true, false) | (false, true) => LenDef::FitContent(length.px()),
+            (false, false) => LenDef::MaxContent,
+        };
         let auto_size = SizeDef::new(
-            match self.constrain_horizontal {
-                true => LenDef::FitContent(size.width.px()),
-                false => LenDef::MaxContent,
-            },
-            match self.constrain_vertical {
-                true => LenDef::FitContent(size.height.px()),
-                false => LenDef::MaxContent,
-            },
+            fitted(self.constrain_horizontal, size.width),
+            fitted(self.constrain_vertical, size.height),
         );
         let content_size = {
             let child_size = ctx.compute_size(&mut self.child, auto_size, size.into());
@@ -772,7 +849,6 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
         // TODO - document better
         // Recompute the portal offset for the new layout
         self.set_viewport_pos_raw(size, content_size, self.viewport_pos);
-        // TODO - recompute portal progress
 
         ctx.set_clip_path(size.to_rect());
 
@@ -783,17 +859,19 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
         self.scrollbar_vertical_visible =
             !self.constrain_vertical && size.height < content_size.height;
 
+        {
+            let (scrollbar, mut sb_ctx) = ctx.get_raw_mut(&mut self.scrollbar_horizontal);
+            scrollbar.portal_size = size.width;
+            scrollbar.content_size = content_size.width;
+            scrollbar.cursor_progress =
+                scroll_progress(self.viewport_pos.x, content_size.width - size.width);
+            sb_ctx.request_render();
+        }
         ctx.set_stashed(
             &mut self.scrollbar_horizontal,
             !self.scrollbar_horizontal_visible,
         );
         if self.scrollbar_horizontal_visible {
-            let (scrollbar, mut sb_ctx) = ctx.get_raw_mut(&mut self.scrollbar_horizontal);
-            scrollbar.portal_size = size.width;
-            scrollbar.content_size = content_size.width;
-            sb_ctx.request_render();
-            drop(sb_ctx);
-
             let scrollbar_size = ctx.compute_size(
                 &mut self.scrollbar_horizontal,
                 SizeDef::fit(size),
@@ -806,17 +884,19 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
             );
         }
 
+        {
+            let (scrollbar, mut sb_ctx) = ctx.get_raw_mut(&mut self.scrollbar_vertical);
+            scrollbar.portal_size = size.height;
+            scrollbar.content_size = content_size.height;
+            scrollbar.cursor_progress =
+                scroll_progress(self.viewport_pos.y, content_size.height - size.height);
+            sb_ctx.request_render();
+        }
         ctx.set_stashed(
             &mut self.scrollbar_vertical,
             !self.scrollbar_vertical_visible,
         );
         if self.scrollbar_vertical_visible {
-            let (scrollbar, mut sb_ctx) = ctx.get_raw_mut(&mut self.scrollbar_vertical);
-            scrollbar.portal_size = size.height;
-            scrollbar.content_size = content_size.height;
-            sb_ctx.request_render();
-            drop(sb_ctx);
-
             let scrollbar_size = ctx.compute_size(
                 &mut self.scrollbar_vertical,
                 SizeDef::fit(size),
@@ -856,6 +936,9 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
         node: &mut Node,
     ) {
         node.set_clips_children();
+        if let Some(label) = &self.accessible_label {
+            node.set_label(&**label);
+        }
 
         let portal_size = ctx.content_box().size();
         let content_size = self.content_size;
@@ -910,7 +993,7 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
     }
 
     fn accepts_focus(&self) -> bool {
-        !(self.constrain_horizontal && self.constrain_vertical)
+        self.focusable && !(self.constrain_horizontal && self.constrain_vertical)
     }
 }
 
@@ -1036,6 +1119,37 @@ mod tests {
     }
 
     #[test]
+    fn fitted_content_fills_a_tall_view_and_keeps_its_basis_in_a_short_one() {
+        use crate::widgets::{FlexBasis, FlexParams};
+        // The theme puts 10 between flex children, so the fitted list gets 300 - 100 - 10.
+        for (fits, height, expected) in [(true, 300, 190.0), (true, 120, 50.0), (false, 300, 400.0)]
+        {
+            let list_tag = WidgetTag::named("list");
+            let fixed = SizedBox::empty().size(100.px(), 100.px()).prepare();
+            let tall = SizedBox::empty().size(100.px(), 400.px()).prepare();
+            let list = NewWidget::new(Portal::new(tall)).with_tag(list_tag);
+            let column = Flex::column()
+                .with_fixed(fixed)
+                .with(list, FlexParams::new(1.0, FlexBasis::Length(50.px()), None))
+                .prepare();
+            let portal = Portal::new(column)
+                .constrain_horizontal(true)
+                .content_fits(fits)
+                .prepare();
+            let mut harness =
+                TestHarness::create_with_size(test_property_set(), portal, (100, height));
+            let _ = harness.render();
+            let list_id = harness.get_widget(list_tag).id();
+            let bounds = harness
+                .access_node(list_id)
+                .unwrap()
+                .bounding_box()
+                .unwrap();
+            assert_eq!(bounds.height(), expected, "fits {fits}, view {height}");
+        }
+    }
+
+    #[test]
     fn portal_accessibility_node_exposes_scroll() {
         let portal_tag = WidgetTag::named("portal");
         let content = SizedBox::empty().size(300.px(), 300.px()).prepare();
@@ -1085,6 +1199,70 @@ mod tests {
 
         let node = harness.access_node(portal_id).unwrap();
         assert!(node.data().scroll_y().unwrap_or(0.0) > 0.0);
+    }
+
+    #[test]
+    fn portal_accessible_label() {
+        let portal_tag = WidgetTag::named("portal");
+        let content = SizedBox::empty().size(300.px(), 300.px()).prepare();
+        let portal = NewWidget::new(Portal::new(content).accessible_label("Manuscript"))
+            .with_tag(portal_tag);
+
+        let mut harness = TestHarness::create_with_size(test_property_set(), portal, (100, 100));
+        let _ = harness.render();
+
+        let portal_id = harness.get_widget(portal_tag).id();
+        let node = harness.access_node(portal_id).unwrap();
+        assert_eq!(node.data().label(), Some("Manuscript"));
+
+        harness.edit_widget(portal_tag, |mut portal| {
+            Portal::set_accessible_label(&mut portal, None::<ArcStr>);
+        });
+        let _ = harness.render();
+
+        let node = harness.access_node(portal_id).unwrap();
+        assert_eq!(node.data().label(), None);
+    }
+
+    #[test]
+    fn unfocusable_portal_scrolls_from_focused_descendant() {
+        let portal_tag = WidgetTag::named("portal");
+        let button_tag = WidgetTag::named("button");
+        let content = Flex::column()
+            .with_fixed(NewWidget::new(Button::with_text("Inside")).with_tag(button_tag))
+            .with_fixed_spacer(500.px())
+            .prepare();
+        let portal = NewWidget::new(Portal::new(content).focusable(false)).with_tag(portal_tag);
+
+        let mut harness = TestHarness::create_with_size(test_property_set(), portal, (100, 100));
+        let _ = harness.render();
+
+        let portal_id = harness.get_widget(portal_tag).id();
+        let button_id = harness.get_widget(button_tag).id();
+        let node = harness.access_node(portal_id).unwrap();
+        assert!(!node.data().supports_action(accesskit::Action::Focus));
+
+        // Tab skips the portal and lands on its first focusable descendant.
+        harness.press_tab_key(false);
+        assert_eq!(harness.focused_widget_id(), Some(button_id));
+
+        // Keys the button leaves unhandled bubble up and scroll the portal.
+        harness.process_text_event(TextEvent::key_down(Key::Named(NamedKey::PageDown)));
+        let _ = harness.render();
+        let node = harness.access_node(portal_id).unwrap();
+        assert!(node.data().scroll_y().unwrap_or(0.0) > 0.0);
+
+        // Turning focus back on puts the portal before the button in the focus chain.
+        harness.edit_widget(portal_tag, |mut portal| {
+            Portal::set_focusable(&mut portal, true);
+        });
+        let _ = harness.render();
+        let node = harness.access_node(portal_id).unwrap();
+        assert!(node.data().supports_action(accesskit::Action::Focus));
+
+        harness.focus_on(Some(button_id));
+        harness.press_tab_key(true);
+        assert_eq!(harness.focused_widget_id(), Some(portal_id));
     }
 
     // Helper function for panning tests
