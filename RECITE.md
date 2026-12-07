@@ -7,7 +7,7 @@ proposing them, so each stays until equivalent upstream behaviour lands. Recite 
 branch by pinned revision; this file is the only change beyond those commits.
 
 The commits on this branch add: bounded text undo/redo, an explicit accessible text
-field name, an accessible name and spoken value text for sliders (which cuebook's lab also uses), placeholder font scaling on mount and live property changes, shared checkbox/radio
+field name, placeholder font scaling on mount and live property changes, shared checkbox/radio
 indicator sizing on mount and live property changes, clean exit after accessibility
 actions, rejection of unhandled Control/Meta text chords, scrollbar normalization after dynamic content
 resizing, and safe display-owned clipboard construction. The clipboard change requires the
@@ -16,6 +16,10 @@ so redraw and accessibility updates complete without another input event. Explic
 Option text remain supported by the text-input guard. These are
 local corrections, not verified upstream backports. No unsafe-code lint exception is added to Masonry.
 Remove these overrides when equivalent upstream behavior is verified.
+
+One commit is carried for [cuebook](https://github.com/plethu/cuebook)'s lab, which pins this
+branch at Recite's revisions: a slider's accessible name and spoken value text. Writer has no
+slider.
 
 Recite previously carried byte-range `Label` styles and a `Label` line cap here. Recite's own
 `ShapedText` widget now provides both (plethu/recite#288), so this branch no longer carries them.

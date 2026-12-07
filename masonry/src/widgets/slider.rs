@@ -36,7 +36,7 @@ pub struct Slider {
     value: f64,
     step: Option<f64>,
     accessible_label: Option<ArcStr>,
-    value_text: Option<ArcStr>,
+    accessible_value_text: Option<ArcStr>,
 }
 
 // --- MARK: BUILDERS
@@ -49,7 +49,7 @@ impl Slider {
             value: value.clamp(min, max),
             step: None,
             accessible_label: None,
-            value_text: None,
+            accessible_value_text: None,
         }
     }
 
@@ -62,10 +62,17 @@ impl Slider {
         self
     }
 
-    /// Sets the value as assistive technology says it, such as "2.5 s of 8 s", in place of
+    /// Sets the value as assistive technology says it, such as "2.5 seconds of 8", in place of
     /// the bare number. The numeric value, range and step are still reported.
-    pub fn with_value_text(mut self, text: impl Into<ArcStr>) -> Self {
-        self.value_text = Some(text.into());
+    ///
+    /// AccessKit gives the text to UI Automation and to macOS's accessibility API; its AT-SPI
+    /// adapter publishes only the numeric value, so on Linux a screen reader speaks the number.
+    /// Choose a range whose numbers mean something on their own where that matters.
+    ///
+    /// The text isn't updated when the slider moves itself, by pointer, keys or an
+    /// accessibility action: its owner sets it again from the new value.
+    pub fn with_accessible_value_text(mut self, text: impl Into<ArcStr>) -> Self {
+        self.accessible_value_text = Some(text.into());
         self
     }
 
@@ -141,9 +148,12 @@ impl Slider {
 
     /// Sets or removes the value as assistive technology says it.
     ///
-    /// See [`Slider::with_value_text`] for more details.
-    pub fn set_value_text(this: &mut WidgetMut<'_, Self>, text: Option<impl Into<ArcStr>>) {
-        this.widget.value_text = text.map(Into::into);
+    /// See [`Slider::with_accessible_value_text`] for more details.
+    pub fn set_accessible_value_text(
+        this: &mut WidgetMut<'_, Self>,
+        text: Option<impl Into<ArcStr>>,
+    ) {
+        this.widget.accessible_value_text = text.map(Into::into);
         this.ctx.request_accessibility_update();
     }
 
@@ -489,7 +499,7 @@ impl Widget for Slider {
         if let Some(label) = &self.accessible_label {
             node.set_label(&**label);
         }
-        match &self.value_text {
+        match &self.accessible_value_text {
             Some(text) => node.set_value(&**text),
             None => node.set_value(self.value.to_string()),
         }
@@ -580,10 +590,10 @@ mod tests {
     }
 
     #[test]
-    fn slider_accessible_label_and_value_text() {
+    fn slider_accessible_label_and_accessible_value_text() {
         let widget = Slider::new(0.0, 8.0, 2.5)
             .with_accessible_label("Position")
-            .with_value_text("2.5 s of 8 s")
+            .with_accessible_value_text("2.5 s of 8 s")
             .prepare();
         let mut harness = TestHarness::create_with_size(test_property_set(), widget, (200, 32));
         let slider_id = harness.root_id();
@@ -597,12 +607,25 @@ mod tests {
 
         harness.edit_root_widget(|mut slider| {
             Slider::set_accessible_label(&mut slider, Some("Time"));
-            Slider::set_value_text(&mut slider, None::<ArcStr>);
         });
         let _ = harness.render();
         let node = harness.access_node(slider_id).unwrap();
         assert_eq!(node.label().as_deref(), Some("Time"));
+        assert_eq!(node.value().as_deref(), Some("2.5 s of 8 s"));
+
+        harness.edit_root_widget(|mut slider| {
+            Slider::set_accessible_value_text(&mut slider, None::<ArcStr>);
+        });
+        let _ = harness.render();
+        let node = harness.access_node(slider_id).unwrap();
         assert_eq!(node.value().as_deref(), Some("2.5"));
+
+        harness.edit_root_widget(|mut slider| {
+            Slider::set_accessible_value_text(&mut slider, Some("2.5 seconds of 8"));
+        });
+        let _ = harness.render();
+        let node = harness.access_node(slider_id).unwrap();
+        assert_eq!(node.value().as_deref(), Some("2.5 seconds of 8"));
     }
 
     #[test]
