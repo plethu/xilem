@@ -153,3 +153,11 @@ any Enter or Space release, so Enter pressed in a field that opens a dialog focu
 button also confirmed the dialog: Writer's inline rename could stage a project-wide rename from the
 one keystroke meant to review it. `a_key_released_without_its_press_does_not_activate` covers it.
 Remove this when upstream buttons pair a key's press and release.
+
+`Grid` sizes its columns first and then measures each child's height at the width of the columns
+it spans. Upstream measured every child at the grid's full width, both in layout and when a parent
+measured the grid's height, so text that wraps in a column narrower than the grid got a row sized
+for fewer lines and ran into the row below. Writer's sheet heads put a wrapping caption under the
+title in a fractional column beside the sheet's actions (plethu/recite#453).
+`wrapped_text_sets_its_row_at_its_columns_width` covers both paths. Remove this when upstream grid
+rows are sized at their children's column widths.

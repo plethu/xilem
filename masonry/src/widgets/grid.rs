@@ -321,7 +321,7 @@ impl Grid {
         &mut self,
         axis: Axis,
         len_req: LenReq,
-        cross_length: Option<Length>,
+        cross: CrossLength<'_>,
         gap: Length,
         context_length: Option<Length>,
         is_measuring_only: bool,
@@ -379,6 +379,7 @@ impl Grid {
 
         // step 2: initialize track lengths
         for child in &mut self.children {
+            let cross_length = cross.of(child, axis, gap);
             if child.span(axis) == 1 {
                 // if a child spans only a single track, the tracks size accommodates
                 // the child if the track size s not fixed.
@@ -566,6 +567,31 @@ impl Grid {
                 extract_bases_with_fr(track_lengths, fr_unit)
             } else {
                 track_lengths
+            }
+        }
+    }
+}
+
+/// The length a child is measured at across the axis whose tracks are being resolved.
+#[derive(Clone, Copy)]
+enum CrossLength<'a> {
+    /// The same for every child, when the cross tracks are not yet known.
+    Uniform(Option<Length>),
+    /// The resolved cross tracks: each child gets the tracks it spans and the gaps between them.
+    Tracks(&'a [f64]),
+}
+
+impl CrossLength<'_> {
+    fn of(self, child: &Child, axis: Axis, gap: Length) -> Option<Length> {
+        match self {
+            Self::Uniform(length) => length,
+            Self::Tracks(tracks) => {
+                let cross = axis.cross();
+                let start = (child.pos(cross) as usize).min(tracks.len());
+                let end = (start + child.span(cross) as usize).min(tracks.len());
+                let spanned = &tracks[start..end];
+                let gaps = gap.get() * spanned.len().saturating_sub(1) as f64;
+                Length::try_px(spanned.iter().sum::<f64>() + gaps)
             }
         }
     }
@@ -867,10 +893,31 @@ impl Widget for Grid {
 
         self.assign_cell_to_auto_placed_children();
 
+        // Rows are measured at the widths layout will give their columns, as layout sizes them,
+        // so a child that wraps in a narrow column is measured wrapped.
+        let columns = match (axis, cross_length) {
+            (Axis::Vertical, Some(width)) => Some(self.resolve_track_lengths(
+                Axis::Horizontal,
+                LenReq::FitContent(width),
+                CrossLength::Uniform(None),
+                gap.gap,
+                Some(width),
+                false,
+                |child, auto_length, context_size, axis, cross_length| {
+                    ctx.compute_length(child, auto_length, context_size, axis, cross_length)
+                },
+            )),
+            _ => None,
+        };
+        let cross = match &columns {
+            Some(columns) => CrossLength::Tracks(columns),
+            None => CrossLength::Uniform(cross_length),
+        };
+
         let track_lengths = self.resolve_track_lengths(
             axis,
             len_req,
-            cross_length,
+            cross,
             gap.gap,
             ctx.context_size().length(axis),
             true,
@@ -901,11 +948,11 @@ impl Widget for Grid {
 
         self.assign_cell_to_auto_placed_children();
 
-        let mut resolve_track = |grid: &mut Self, axis: Axis| {
+        let mut resolve_track = |grid: &mut Self, axis: Axis, cross: CrossLength<'_>| {
             grid.resolve_track_lengths(
                 axis,
                 LenReq::FitContent(size.get_coord(axis).px()),
-                Some(size.get_coord(axis.cross()).px()),
+                cross,
                 gap.gap,
                 Some(size.get_coord(axis).px()),
                 false,
@@ -913,15 +960,26 @@ impl Widget for Grid {
                     ctx.compute_length(child, auto_length, context_size, axis, cross_length)
                 },
             )
-            .into_iter()
-            .scan(0., |offset, length| {
-                Some(mem::replace(offset, *offset + length + gap_length))
-            })
-            .collect::<Vec<_>>()
+        };
+        let offsets = |lengths: &[f64]| {
+            lengths
+                .iter()
+                .scan(0., |offset, length| {
+                    Some(mem::replace(offset, *offset + length + gap_length))
+                })
+                .collect::<Vec<_>>()
         };
 
-        let col_offsets = resolve_track(self, Axis::Horizontal);
-        let row_offsets = resolve_track(self, Axis::Vertical);
+        // Columns first, then each row's children at their columns' widths, so text that wraps
+        // in a column narrower than the grid gets the height it wraps to.
+        let col_lengths = resolve_track(
+            self,
+            Axis::Horizontal,
+            CrossLength::Uniform(Some(size.height.px())),
+        );
+        let row_lengths = resolve_track(self, Axis::Vertical, CrossLength::Tracks(&col_lengths));
+        let col_offsets = offsets(&col_lengths);
+        let row_offsets = offsets(&row_lengths);
 
         let mut baselines = None::<(u16, u16, f64, u16, u16, f64)>;
 
@@ -1019,13 +1077,16 @@ impl Widget for Grid {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::WidgetTag;
+    use crate::kurbo::Rect;
     use crate::layout::AsUnit;
     use crate::palette;
+    use crate::properties::LineBreaking;
     use crate::properties::types::CrossAxisAlignment;
     use crate::properties::{Background, Dimensions, Padding};
     use crate::testing::{TestHarness, assert_render_snapshot};
     use crate::theme::test_property_set;
-    use crate::widgets::{Button, Flex, Label};
+    use crate::widgets::{Button, Flex, Label, SizedBox};
 
     #[test]
     fn test_grid_basics() {
@@ -1296,6 +1357,103 @@ mod tests {
 
         let mut harness = TestHarness::create_with_size(test_property_set(), widget, (300, 300));
         assert_render_snapshot!(harness, "grid_nonuniform");
+    }
+
+    /// Text that wraps in a column narrower than the grid sets its row at the height it wraps
+    /// to, both when the grid fills its window and when a parent measures it.
+    #[test]
+    fn wrapped_text_sets_its_row_at_its_columns_width() {
+        const TEXT: &str = "A caption long enough to wrap onto several lines in a narrow column";
+
+        let wrapped_height = {
+            let label = WidgetTag::unique();
+            let widget = Flex::column()
+                .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .with_fixed(
+                    Label::new(TEXT)
+                        .prepare()
+                        .with_tag(label)
+                        .with_props(LineBreaking::WordWrap),
+                )
+                .prepare();
+            let harness = TestHarness::create_with_size(test_property_set(), widget, (100, 300));
+            harness.get_widget(label).ctx().border_box().height()
+        };
+
+        let rows = |root_in_flex: bool| {
+            let label = WidgetTag::unique();
+            let below = WidgetTag::unique();
+            let tag = WidgetTag::unique();
+            let grid = Grid::new()
+                .with_columns([GridTrackSize::FRACTION, GridTrackSize::Fixed(100.px())])
+                .with_rows([GridTrackSize::Auto, GridTrackSize::FRACTION])
+                .with(
+                    Label::new(TEXT)
+                        .prepare()
+                        .with_tag(label)
+                        .with_props(LineBreaking::WordWrap),
+                    GridParams::pos(0, 0),
+                )
+                .with(
+                    SizedBox::empty()
+                        .prepare()
+                        .with_props(Dimensions::fixed(100.px(), 10.px())),
+                    GridParams::pos(1, 0),
+                )
+                .with(
+                    SizedBox::empty()
+                        .prepare()
+                        .with_tag(below)
+                        .with_props(Dimensions::fixed(10.px(), 10.px())),
+                    GridParams::pos(0, 1),
+                )
+                .prepare()
+                .with_tag(tag)
+                .with_props(Gap::new(0.px()));
+            fn rect<W: Widget, C: Widget>(harness: &TestHarness<W>, tag: WidgetTag<C>) -> Rect {
+                let widget = harness.get_widget(tag);
+                let ctx = widget.ctx();
+                ctx.window_transform().transform_rect_bbox(ctx.border_box())
+            }
+            if root_in_flex {
+                let root = Flex::column()
+                    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                    .with_fixed(grid)
+                    .prepare();
+                let harness = TestHarness::create_with_size(test_property_set(), root, (200, 300));
+                [
+                    rect(&harness, label),
+                    rect(&harness, below),
+                    rect(&harness, tag),
+                ]
+            } else {
+                let grid = grid.with_props(Dimensions::STRETCH);
+                let harness = TestHarness::create_with_size(test_property_set(), grid, (200, 300));
+                [
+                    rect(&harness, label),
+                    rect(&harness, below),
+                    rect(&harness, tag),
+                ]
+            }
+        };
+
+        for root_in_flex in [false, true] {
+            let [label, below, grid] = rows(root_in_flex);
+            assert_eq!(label.width(), 100., "the label takes its column's width");
+            assert_eq!(
+                label.height(),
+                wrapped_height,
+                "the label's row holds its wrapped lines (in flex: {root_in_flex})",
+            );
+            assert!(
+                below.y0 >= label.y1,
+                "the next row starts below the wrapped label (in flex: {root_in_flex})",
+            );
+            assert!(
+                grid.y1 >= below.y1,
+                "the grid is measured tall enough for its rows (in flex: {root_in_flex})",
+            );
+        }
     }
 
     #[test]
