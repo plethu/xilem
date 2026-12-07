@@ -893,20 +893,22 @@ impl Widget for Grid {
 
         self.assign_cell_to_auto_placed_children();
 
-        // Rows are measured at the widths layout will give their columns, as layout sizes them,
-        // so a child that wraps in a narrow column is measured wrapped.
+        // Rows are measured at the column widths layout would give them without knowing the
+        // grid's height, so a child that wraps in a narrow column is measured wrapped.
         let columns = match (axis, cross_length) {
-            (Axis::Vertical, Some(width)) => Some(self.resolve_track_lengths(
-                Axis::Horizontal,
-                LenReq::FitContent(width),
-                CrossLength::Uniform(None),
-                gap.gap,
-                Some(width),
-                false,
-                |child, auto_length, context_size, axis, cross_length| {
-                    ctx.compute_length(child, auto_length, context_size, axis, cross_length)
-                },
-            )),
+            (Axis::Vertical, Some(width)) if !self.columns.is_empty() => {
+                Some(self.resolve_track_lengths(
+                    Axis::Horizontal,
+                    LenReq::FitContent(width),
+                    CrossLength::Uniform(None),
+                    gap.gap,
+                    Some(width),
+                    false,
+                    |child, auto_length, context_size, axis, cross_length| {
+                        ctx.compute_length(child, auto_length, context_size, axis, cross_length)
+                    },
+                ))
+            }
             _ => None,
         };
         let cross = match &columns {
@@ -977,7 +979,13 @@ impl Widget for Grid {
             Axis::Horizontal,
             CrossLength::Uniform(Some(size.height.px())),
         );
-        let row_lengths = resolve_track(self, Axis::Vertical, CrossLength::Tracks(&col_lengths));
+        // A grid with rows but no columns places no child; its rows keep the grid's width.
+        let row_cross = if col_lengths.is_empty() {
+            CrossLength::Uniform(Some(size.width.px()))
+        } else {
+            CrossLength::Tracks(&col_lengths)
+        };
+        let row_lengths = resolve_track(self, Axis::Vertical, row_cross);
         let col_offsets = offsets(&col_lengths);
         let row_offsets = offsets(&row_lengths);
 
@@ -1445,14 +1453,17 @@ mod tests {
                 wrapped_height,
                 "the label's row holds its wrapped lines (in flex: {root_in_flex})",
             );
-            assert!(
-                below.y0 >= label.y1,
-                "the next row starts below the wrapped label (in flex: {root_in_flex})",
+            assert_eq!(
+                below.y0, label.y1,
+                "the next row starts below the wrapped label"
             );
-            assert!(
-                grid.y1 >= below.y1,
-                "the grid is measured tall enough for its rows (in flex: {root_in_flex})",
-            );
+            if root_in_flex {
+                assert_eq!(
+                    grid.height(),
+                    wrapped_height + 10.,
+                    "the grid is measured at its rows' height"
+                );
+            }
         }
     }
 
