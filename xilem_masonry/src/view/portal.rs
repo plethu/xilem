@@ -77,8 +77,9 @@ impl<V, State, Action> Portal<V, State, Action> {
         self
     }
 
-    /// Sizes the content to the view along an unconstrained axis, growing past it only as
-    /// far as its minimum. See [`widgets::Portal::content_fits`].
+    /// Sizes the content to the view: exactly along a constrained axis, and along one that
+    /// isn't, fitting it, past it only as far as the content's minimum. See
+    /// [`widgets::Portal::content_fits`].
     pub fn content_fits(mut self, fit: bool) -> Self {
         self.content_fits = fit;
         self

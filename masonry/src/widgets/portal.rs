@@ -133,8 +133,8 @@ impl<W: Widget + ?Sized> Portal<W> {
     }
 
     /// Builder-style method to size the content to the view: exactly along a constrained axis,
-    /// and along one that isn't, at least the view's length, growing past it only as far as
-    /// the content's minimum.
+    /// and along one that isn't, as a fit-content length, which the content may grow past only
+    /// as far as its minimum. A [`Flex`](crate::widgets::Flex) takes that length as a floor.
     ///
     /// By default an unconstrained axis gives the content its natural (max-content) length.
     /// Fitted, a column whose flexible children have a fixed basis fills a tall view, its
@@ -391,7 +391,7 @@ impl<W: Widget + FromDynWidget + ?Sized> Portal<W> {
         this.ctx.request_layout();
     }
 
-    /// Sets whether the content is sized to the view along an unconstrained axis.
+    /// Sets whether the content is sized to the view.
     ///
     /// See [`Portal::content_fits`] for more details.
     pub fn set_content_fits(this: &mut WidgetMut<'_, Self>, fit: bool) {
