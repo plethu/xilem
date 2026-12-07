@@ -8,7 +8,9 @@ use std::sync::{Arc, mpsc};
 
 use accesskit_winit::Adapter;
 use copypasta::nop_clipboard::NopClipboardContext;
-use copypasta::{ClipboardContext, ClipboardProvider};
+#[cfg(not(target_os = "linux"))]
+use copypasta::ClipboardContext;
+use copypasta::ClipboardProvider;
 use masonry_core::app::{
     RenderRoot, RenderRootOptions, RenderRootSignal, VisualLayerKind, WindowSizePolicy,
 };
@@ -401,15 +403,11 @@ impl MasonryState {
 
         let (signal_sender, signal_receiver) = mpsc::channel::<(WindowId, RenderRootSignal)>();
 
-        let clipboard_cx =
-            ClipboardContext::new().map(|cx| -> Box<dyn ClipboardProvider> { Box::new(cx) });
-        let clipboard_cx = if cfg!(target_os = "linux") {
-            // If we're running on Linux, we might fail to get the clipboard context because
-            // we're using Wayland, so we fall back to NopClipboardContext to be safe.
-            clipboard_cx.unwrap_or_else(|_| Box::new(NopClipboardContext))
-        } else {
-            clipboard_cx.unwrap()
-        };
+        // Wayland needs the event loop's owned display, available when resuming.
+        #[cfg(target_os = "linux")]
+        let clipboard_cx: Box<dyn ClipboardProvider> = Box::new(NopClipboardContext);
+        #[cfg(not(target_os = "linux"))]
+        let clipboard_cx: Box<dyn ClipboardProvider> = Box::new(ClipboardContext::new().unwrap());
 
         Self {
             is_suspended: true,
@@ -487,6 +485,11 @@ impl MasonryState {
         }
 
         self.is_suspended = false;
+        #[cfg(target_os = "linux")]
+        match crate::clipboard::connect(event_loop.owned_display_handle()) {
+            Ok(clipboard) => self.clipboard_cx = clipboard,
+            Err(error) => tracing::warn!(?error, "Unable to initialize clipboard"),
+        }
 
         // Surfaces for existing windows will be recreated on-demand in the redraw method
 
@@ -1007,6 +1010,9 @@ impl MasonryState {
         }
 
         self.handle_signals(event_loop, app_driver);
+        if self.exit {
+            event_loop.exit();
+        }
     }
 
     // --- MARK: EMPTY WINIT HANDLERS
@@ -1023,6 +1029,17 @@ impl MasonryState {
     pub fn handle_memory_warning(&mut self, _: &ActiveEventLoop) {}
 
     // --- MARK: SIGNALS
+    /// Deliver signals queued by direct [`RenderRoot`] mutations from an embedding host.
+    ///
+    /// Call after host-side focus or scrolling changes, before the event loop sleeps. This
+    /// uses the same platform, accessibility and exit handling as ordinary input dispatch.
+    pub fn flush_signals(&mut self, event_loop: &ActiveEventLoop, app_driver: &mut dyn AppDriver) {
+        self.handle_signals(event_loop, app_driver);
+        if self.exit {
+            event_loop.exit();
+        }
+    }
+
     fn handle_signals(&mut self, event_loop: &ActiveEventLoop, app_driver: &mut dyn AppDriver) {
         if self.is_suspended {
             tracing::warn!("Tried to handle a signal whilst suspended");
@@ -1069,7 +1086,9 @@ impl MasonryState {
                     handle.set_ime_cursor_area(position, size);
                 }
                 RenderRootSignal::ClipboardStore(text) => {
-                    self.clipboard_cx.set_contents(text).unwrap();
+                    if let Err(error) = self.clipboard_cx.set_contents(text) {
+                        tracing::warn!(?error, "Unable to write clipboard contents");
+                    }
                 }
                 RenderRootSignal::RequestRedraw => {
                     need_redraw.insert(*handle_id);
