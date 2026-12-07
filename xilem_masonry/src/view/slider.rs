@@ -3,6 +3,7 @@
 
 use std::marker::PhantomData;
 
+use masonry::core::ArcStr;
 use masonry::widgets::{self, SliderMoved};
 
 use crate::core::{MessageCtx, MessageResult, Mut, View, ViewMarker};
@@ -16,6 +17,7 @@ pub struct Slider<State, Action, F> {
     on_change: F,
     step: Option<f64>,
     disabled: bool,
+    accessible_value_text: Option<ArcStr>,
     phantom: PhantomData<fn(State) -> Action>,
 }
 
@@ -36,6 +38,7 @@ where
         on_change,
         step: None,
         disabled: false,
+        accessible_value_text: None,
         phantom: PhantomData,
     }
     .check_impl_widget_view()
@@ -52,6 +55,14 @@ impl<State, Action, F> Slider<State, Action, F> {
     /// Sets whether the slider is disabled.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Sets the value as assistive technology says it, such as "2.5 seconds of 8", in place of
+    /// the bare number. See [`widgets::Slider::with_accessible_value_text`] for the platforms
+    /// that speak it.
+    pub fn accessible_value_text(mut self, text: impl Into<ArcStr>) -> Self {
+        self.accessible_value_text = Some(text.into());
         self
     }
 }
@@ -72,6 +83,9 @@ where
                 let mut widget = widgets::Slider::new(self.min, self.max, self.value);
                 if let Some(step) = self.step {
                     widget = widget.with_step(step);
+                }
+                if let Some(text) = &self.accessible_value_text {
+                    widget = widget.with_accessible_value_text(text.clone());
                 }
                 let mut pod = ctx.create_pod(widget);
                 pod.new_widget.options.disabled = self.disabled;
@@ -100,6 +114,12 @@ where
         }
         if prev.step != self.step {
             widgets::Slider::set_step(&mut element, self.step);
+        }
+        if prev.accessible_value_text != self.accessible_value_text {
+            widgets::Slider::set_accessible_value_text(
+                &mut element,
+                self.accessible_value_text.clone(),
+            );
         }
     }
 
