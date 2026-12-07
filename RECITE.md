@@ -17,9 +17,9 @@ Option text remain supported by the text-input guard. These are
 local corrections, not verified upstream backports. No unsafe-code lint exception is added to Masonry.
 Remove these overrides when equivalent upstream behavior is verified.
 
-One commit is carried for [cuebook](https://github.com/plethu/cuebook)'s lab, which pins this
-branch at Recite's revisions: a slider's accessible name and spoken value text. Writer has no
-slider.
+Two commits are carried for [cuebook](https://github.com/plethu/cuebook)'s lab, which pins this
+branch at Recite's revisions: a slider's accessible name and spoken value text, and their naming
+and platform notes. Writer has no slider. Squash them when the branch is next rebased.
 
 Recite previously carried byte-range `Label` styles and a `Label` line cap here. Recite's own
 `ShapedText` widget now provides both (plethu/recite#288), so this branch no longer carries them.
