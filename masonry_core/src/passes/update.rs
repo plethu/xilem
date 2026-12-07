@@ -644,6 +644,7 @@ pub(crate) fn run_update_focus_pass(root: &mut RenderRoot) {
     }
 
     let prev_focused = root.global_state.focused_widget;
+    let into_view = std::mem::take(&mut root.global_state.focus_into_view);
     let was_ime_active = root.global_state.is_ime_active;
 
     if was_ime_active && prev_focused != root.global_state.next_focused_widget {
@@ -767,9 +768,23 @@ pub(crate) fn run_update_focus_pass(root: &mut RenderRoot) {
 
         if let Some(next_focused) = next_focused {
             let widget_state = root.widget_arena.get_state(next_focused);
+            let accepts_text_input = widget_state.accepts_text_input;
+            // Focus moved by the keyboard or assistive technology brings its
+            // widget into view, as an accessibility `ScrollIntoView` does: a
+            // control tabbed to below a scroll view's fold would otherwise
+            // stay hidden, from sight and from assistive technology, which is
+            // given what is in view. A pointer press doesn't: the content
+            // would move under the held button and turn the press into a
+            // drag selection.
+            if into_view {
+                let rect = widget_state.border_box();
+                root.global_state
+                    .scroll_request_targets
+                    .push((next_focused, rect));
+            }
 
-            root.global_state.is_ime_active = widget_state.accepts_text_input;
-            if widget_state.accepts_text_input {
+            root.global_state.is_ime_active = accepts_text_input;
+            if accepts_text_input {
                 root.global_state.emit_signal(RenderRootSignal::StartIme);
             }
         } else {
@@ -802,13 +817,18 @@ pub(crate) fn run_update_scroll_pass(root: &mut RenderRoot) {
         // We start with target_rect being in the target's border-box coordinate space.
         let mut target_rect = rect;
 
-        // We run the update pass on the target itself and then its ancestors.
+        // We run the update pass on the target's ancestors. The target
+        // itself only converts the rect: a scroll view brought into view
+        // would otherwise read its own box as a rect in its child's space
+        // and scroll its content back to the top.
         run_targeted_update_pass(root, Some(target), |widget, ctx, props| {
             // Convert the target_rect from border-box space to content-box space.
             let local_rect = target_rect - ctx.widget_state.border_box_translation();
 
-            let event = Update::RequestPanToChild(local_rect);
-            widget.update(ctx, props, &event);
+            if ctx.widget_id() != target {
+                let event = Update::RequestPanToChild(local_rect);
+                widget.update(ctx, props, &event);
+            }
 
             // TODO - We should run the compose method after this, so
             // translations are updated and the rect passed to parents
