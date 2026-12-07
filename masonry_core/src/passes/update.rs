@@ -488,6 +488,11 @@ fn update_focusable_for_widget(
         return;
     }
 
+    if state.accepts_focus_changed {
+        state.accepts_focus = widget.accepts_focus();
+        state.accepts_focus_changed = false;
+    }
+
     // Collect all candidates in tree order. The caller picks the first one whose
     // subtree contains a focusable widget. This is only known after all children have
     // been visited.
