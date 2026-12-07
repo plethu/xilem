@@ -4,7 +4,7 @@
 use std::any::TypeId;
 use std::sync::Arc;
 
-use accesskit::{Node, Role};
+use accesskit::{Node, Role, Toggled};
 use include_doc_path::include_doc_path;
 use tracing::{Span, trace, trace_span};
 
@@ -35,6 +35,28 @@ use crate::widgets::Label;
 pub struct Button {
     child: WidgetPod<dyn Widget>,
     tooltip_text: Option<ArcStr>,
+    access_state: ButtonAccessState,
+    focusable: bool,
+    /// Whether this button saw the press of the key now being released. A key pressed elsewhere
+    /// (Enter in a field that then opens a dialog focused on this button) must not activate it.
+    key_armed: bool,
+}
+
+/// Accessibility states a [`Button`] reports on its node.
+///
+/// A `None` field leaves that state off the node, so assistive technology doesn't announce it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ButtonAccessState {
+    /// Whether the content this button controls is expanded (`true`) or collapsed (`false`).
+    ///
+    /// Use this for disclosure buttons instead of putting arrows in the button's name.
+    pub expanded: Option<bool>,
+    /// Whether this button is the selected item, for example in a picker, list or tab row.
+    pub selected: Option<bool>,
+    /// Whether this toggle button is pressed.
+    ///
+    /// Any value makes platforms expose the button as a toggle button.
+    pub toggled: Option<Toggled>,
 }
 
 // --- MARK: BUILDERS
@@ -56,6 +78,9 @@ impl Button {
         Self {
             child: child.erased().to_pod(),
             tooltip_text: None,
+            access_state: ButtonAccessState::default(),
+            focusable: true,
+            key_armed: false,
         }
     }
 
@@ -78,6 +103,32 @@ impl Button {
     /// See also [`set_tooltip`](Self::set_tooltip).
     pub fn with_tooltip(mut self, text: impl Into<Arc<str>>) -> Self {
         self.tooltip_text = Some(text.into());
+        self
+    }
+
+    /// Builder-style method to set the expanded, selected and toggled states
+    /// this button reports to assistive technology.
+    ///
+    /// The default reports none of them.
+    pub fn with_access_state(mut self, access_state: ButtonAccessState) -> Self {
+        self.access_state = access_state;
+        self
+    }
+
+    /// Returns the expanded, selected and toggled states this button reports.
+    pub fn access_state(&self) -> ButtonAccessState {
+        self.access_state
+    }
+
+    /// Builder-style method to set whether Tab and Shift+Tab can focus this button.
+    ///
+    /// The default is `true`. A button that isn't focusable behaves like an HTML element with
+    /// `tabindex="-1"`: Tab skips it, but pointer presses, [`EventCtx::request_focus`],
+    /// [`EventCtx::set_focus`] and the AccessKit `Focus` action can still focus it, and it
+    /// still activates from pointer clicks, keys while focused and the AccessKit `Click` action.
+    /// This supports roving focus, where only the selected tab of a tab list is a Tab stop.
+    pub fn with_focusable(mut self, focusable: bool) -> Self {
+        self.focusable = focusable;
         self
     }
 }
@@ -103,6 +154,28 @@ impl Button {
     pub fn set_tooltip(this: &mut WidgetMut<'_, Self>, text: Option<impl Into<Arc<str>>>) {
         // This doesn't require dirtying flags.
         this.widget.tooltip_text = text.map(Into::into);
+    }
+
+    /// Sets the expanded, selected and toggled states this button reports.
+    ///
+    /// See [`Button::with_access_state`] for more details.
+    pub fn set_access_state(this: &mut WidgetMut<'_, Self>, access_state: ButtonAccessState) {
+        if this.widget.access_state != access_state {
+            this.widget.access_state = access_state;
+            this.ctx.request_accessibility_update();
+        }
+    }
+
+    /// Sets whether Tab and Shift+Tab can focus this button.
+    ///
+    /// See [`Button::with_focusable`] for more details. A focused button keeps focus when
+    /// this turns off, so a roving-focus tab list can make the newly focused tab focusable
+    /// and the previous one unfocusable in any order.
+    pub fn set_focusable(this: &mut WidgetMut<'_, Self>, focusable: bool) {
+        if this.widget.focusable != focusable {
+            this.widget.focusable = focusable;
+            this.ctx.accepts_focus_changed();
+        }
     }
 }
 
@@ -153,11 +226,14 @@ impl Widget for Button {
     ) {
         match event {
             TextEvent::Keyboard(event)
-                if event.state.is_up()
-                    && (matches!(&event.key, Key::Character(c) if c == " ")
-                        || event.key == Key::Named(NamedKey::Enter)) =>
+                if matches!(&event.key, Key::Character(c) if c == " ")
+                    || event.key == Key::Named(NamedKey::Enter) =>
             {
-                ctx.submit_action::<Self::Action>(ButtonPress { button: None });
+                if event.state.is_down() {
+                    self.key_armed = true;
+                } else if std::mem::take(&mut self.key_armed) {
+                    ctx.submit_action::<Self::Action>(ButtonPress { button: None });
+                }
             }
             _ => (),
         }
@@ -190,6 +266,9 @@ impl Widget for Button {
                     tooltip_widget,
                     pos,
                 );
+            }
+            Update::FocusChanged(false) => {
+                self.key_armed = false;
             }
             _ => {}
         }
@@ -255,11 +334,30 @@ impl Widget for Button {
 
     fn accessibility(
         &mut self,
-        _ctx: &mut AccessCtx<'_>,
+        ctx: &mut AccessCtx<'_>,
         _props: &PropertiesRef<'_>,
         node: &mut Node,
     ) {
         node.add_action(accesskit::Action::Click);
+        // Masonry only advertises `Focus` for widgets in the Tab order, but a button that
+        // isn't a Tab stop still takes focus, like `tabindex="-1"`.
+        if !self.focusable && !ctx.is_disabled() {
+            node.add_action(accesskit::Action::Focus);
+        }
+        let ButtonAccessState {
+            expanded,
+            selected,
+            toggled,
+        } = self.access_state;
+        if let Some(expanded) = expanded {
+            node.set_expanded(expanded);
+        }
+        if let Some(selected) = selected {
+            node.set_selected(selected);
+        }
+        if let Some(toggled) = toggled {
+            node.set_toggled(toggled);
+        }
     }
 
     fn children_ids(&self) -> ChildrenIds {
@@ -275,8 +373,8 @@ impl Widget for Button {
     }
 
     fn accepts_focus(&self) -> bool {
-        // Buttons can be tab-focused...
-        true
+        // Buttons can be tab-focused, unless they opted out.
+        self.focusable
     }
 
     fn accepts_text_input(&self) -> bool {
@@ -345,6 +443,33 @@ mod tests {
     }
 
     #[test]
+    fn a_key_released_without_its_press_does_not_activate() {
+        let widget = NewWidget::new(Button::with_text("Rename"));
+        let mut harness = TestHarness::create(test_property_set(), widget);
+        let button_tag = harness.root_tag();
+        let button_id = harness.root_id();
+        harness.focus_on(button_tag);
+
+        // Enter pressed in a field that then focused this button: only its release arrives.
+        harness.process_text_event(TextEvent::key_up(Key::Named(NamedKey::Enter)));
+        assert_eq!(harness.pop_action::<ButtonPress>(), None);
+
+        harness.process_text_event(TextEvent::key_down(Key::Named(NamedKey::Enter)));
+        harness.process_text_event(TextEvent::key_up(Key::Named(NamedKey::Enter)));
+        assert_eq!(
+            harness.pop_action(),
+            Some((ButtonPress { button: None }, button_id))
+        );
+
+        // Focus leaving between press and release disarms it.
+        harness.process_text_event(TextEvent::key_down(Key::Character(" ".into())));
+        harness.clear_focus();
+        harness.focus_on(button_tag);
+        harness.process_text_event(TextEvent::key_up(Key::Character(" ".into())));
+        assert_eq!(harness.pop_action::<ButtonPress>(), None);
+    }
+
+    #[test]
     fn mouse_down_requests_focus() {
         let widget = NewWidget::new(Button::with_text("Hello"));
         let mut harness = TestHarness::create(test_property_set(), widget);
@@ -356,6 +481,184 @@ mod tests {
         harness.mouse_button_press(None);
 
         assert_eq!(harness.focused_widget_id(), Some(button_id));
+    }
+
+    #[test]
+    fn access_state() {
+        let widget = NewWidget::new(Button::with_text("Pin reference"));
+        let mut harness = TestHarness::create(test_property_set(), widget);
+        let button_tag = harness.root_tag();
+        let _ = harness.render();
+
+        let node = harness.access_node(button_tag).unwrap();
+        assert_eq!(node.data().is_expanded(), None);
+        assert_eq!(node.data().is_selected(), None);
+        assert_eq!(node.data().toggled(), None);
+
+        harness.edit_root_widget(|mut button| {
+            Button::set_access_state(
+                &mut button,
+                ButtonAccessState {
+                    expanded: Some(false),
+                    selected: Some(true),
+                    toggled: Some(Toggled::True),
+                },
+            );
+        });
+        let _ = harness.render();
+
+        let node = harness.access_node(button_tag).unwrap();
+        assert_eq!(node.data().is_expanded(), Some(false));
+        assert_eq!(node.data().is_selected(), Some(true));
+        assert_eq!(node.data().toggled(), Some(Toggled::True));
+
+        harness.edit_root_widget(|mut button| {
+            Button::set_access_state(&mut button, ButtonAccessState::default());
+        });
+        let _ = harness.render();
+
+        let node = harness.access_node(button_tag).unwrap();
+        assert_eq!(node.data().is_expanded(), None);
+        assert_eq!(node.data().is_selected(), None);
+        assert_eq!(node.data().toggled(), None);
+    }
+
+    #[test]
+    fn access_state_on_mount() {
+        let state = ButtonAccessState {
+            expanded: Some(true),
+            ..ButtonAccessState::default()
+        };
+        let widget = NewWidget::new(Button::with_text("Details").with_access_state(state));
+        let mut harness = TestHarness::create(test_property_set(), widget);
+        let button_tag = harness.root_tag();
+        let _ = harness.render();
+
+        let node = harness.access_node(button_tag).unwrap();
+        assert_eq!(node.data().is_expanded(), Some(true));
+        assert_eq!(node.data().is_selected(), None);
+    }
+
+    #[test]
+    fn a_tab_reports_its_selected_state() {
+        use crate::properties::{AccessibleLabel, AccessibleRole};
+
+        let state = ButtonAccessState {
+            selected: Some(true),
+            ..ButtonAccessState::default()
+        };
+        let widget = NewWidget::new(Button::with_text("Outline").with_access_state(state))
+            .with_props(AccessibleRole::new(Role::Tab));
+        let mut harness = TestHarness::create(test_property_set(), widget);
+        let button_tag = harness.root_tag();
+        let _ = harness.render();
+
+        let node = harness.access_node(button_tag).unwrap();
+        assert_eq!(node.role(), Role::Tab);
+        assert_eq!(node.data().is_selected(), Some(true));
+        // AccessKit names buttons, but not tabs, from their descendant labels.
+        assert_eq!(node.label(), None);
+
+        harness.edit_root_widget(|mut button| {
+            button.insert_prop(AccessibleLabel::new("Outline"));
+            Button::set_access_state(&mut button, ButtonAccessState::default());
+        });
+        let _ = harness.render();
+        let node = harness.access_node(button_tag).unwrap();
+        assert_eq!(node.label().as_deref(), Some("Outline"));
+        assert_eq!(node.data().is_selected(), None);
+    }
+
+    #[test]
+    fn unfocusable_buttons_support_roving_focus() {
+        let tags = [
+            WidgetTag::named("first"),
+            WidgetTag::named("selected"),
+            WidgetTag::named("third"),
+        ];
+        let after_tag = WidgetTag::named("after");
+        let tab = |text: &str, tag, focusable| {
+            NewWidget::new(Button::with_text(text).with_focusable(focusable)).with_tag(tag)
+        };
+        let widget = Flex::row()
+            .with_fixed(tab("First", tags[0], false))
+            .with_fixed(tab("Selected", tags[1], true))
+            .with_fixed(tab("Third", tags[2], false))
+            .with_fixed(NewWidget::new(Button::with_text("After")).with_tag(after_tag))
+            .prepare();
+        let mut harness = TestHarness::create(test_property_set(), widget);
+        let [first, selected, third] = tags.map(|tag| harness.get_widget(tag).id());
+        let after = harness.get_widget(after_tag).id();
+        let _ = harness.render();
+
+        // Only the focusable tab is a Tab stop, but every tab advertises `Focus`.
+        harness.press_tab_key(false);
+        assert_eq!(harness.focused_widget_id(), Some(selected));
+        harness.press_tab_key(false);
+        assert_eq!(harness.focused_widget_id(), Some(after));
+        for tag in tags {
+            let node = harness.access_node(tag).unwrap();
+            assert!(node.data().supports_action(accesskit::Action::Focus));
+        }
+
+        // Programmatic and AccessKit focus reach a tab that isn't a Tab stop.
+        harness.focus_on(tags[0]);
+        assert_eq!(harness.focused_widget_id(), Some(first));
+        harness.process_access_event(accesskit::ActionRequest {
+            action: accesskit::Action::Focus,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: third.to_raw().into(),
+            data: None,
+        });
+        assert_eq!(harness.focused_widget_id(), Some(third));
+
+        // Keys, pointer clicks and AccessKit clicks still activate it.
+        harness.process_text_event(TextEvent::key_down(Key::Named(NamedKey::Enter)));
+        harness.process_text_event(TextEvent::key_up(Key::Named(NamedKey::Enter)));
+        assert_eq!(
+            harness.pop_action(),
+            Some((ButtonPress { button: None }, third))
+        );
+        harness.mouse_click_on(tags[0], Some(PointerButton::Primary));
+        assert_eq!(
+            harness.pop_action(),
+            Some((
+                ButtonPress {
+                    button: Some(PointerButton::Primary)
+                },
+                first
+            ))
+        );
+        assert_eq!(harness.focused_widget_id(), Some(first));
+        // `accessibility_click_on` doesn't flush actions, so send the request directly.
+        harness.process_access_event(accesskit::ActionRequest {
+            action: accesskit::Action::Click,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: third.to_raw().into(),
+            data: None,
+        });
+        assert_eq!(
+            harness.pop_action(),
+            Some((ButtonPress { button: None }, third))
+        );
+
+        // Rove: make the new tab a Tab stop, focus it, then drop the old one.
+        harness.edit_widget(tags[2], |mut button| {
+            Button::set_focusable(&mut button, true);
+        });
+        harness.focus_on(tags[2]);
+        harness.edit_widget(tags[1], |mut button| {
+            Button::set_focusable(&mut button, false);
+        });
+        assert_eq!(harness.focused_widget_id(), Some(third));
+
+        harness.focus_on(after_tag);
+        harness.press_tab_key(true);
+        assert_eq!(harness.focused_widget_id(), Some(third));
+        // The other tabs are skipped, so Shift+Tab wraps around to the last Tab stop.
+        harness.press_tab_key(true);
+        assert_eq!(harness.focused_widget_id(), Some(after));
+        assert_ne!(harness.focused_widget_id(), Some(selected));
     }
 
     #[test]
