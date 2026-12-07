@@ -10,7 +10,7 @@ use tracing::{Span, trace_span};
 use crate::core::keyboard::{Key, NamedKey};
 use crate::core::pointer::PointerButton;
 use crate::core::{
-    AccessCtx, AccessEvent, ChildrenIds, EventCtx, LayoutCtx, MeasureCtx, PaintCtx,
+    AccessCtx, AccessEvent, ArcStr, ChildrenIds, EventCtx, LayoutCtx, MeasureCtx, PaintCtx,
     PointerButtonEvent, PointerEvent, PointerUpdate, PrePaintProps, PropertiesMut, PropertiesRef,
     Property, RegisterCtx, TextEvent, Update, UpdateCtx, UsesProperty, Widget, WidgetId, WidgetMut,
     paint_background, paint_box_shadow,
@@ -35,6 +35,8 @@ pub struct Slider {
     max: f64,
     value: f64,
     step: Option<f64>,
+    accessible_label: Option<ArcStr>,
+    accessible_value_text: Option<ArcStr>,
 }
 
 // --- MARK: BUILDERS
@@ -46,7 +48,34 @@ impl Slider {
             max,
             value: value.clamp(min, max),
             step: None,
+            accessible_label: None,
+            accessible_value_text: None,
         }
+    }
+
+    /// Sets the name assistive technology announces for the slider, such as what it chooses.
+    ///
+    /// A slider has no contents to take a name from, so without one it is announced by its
+    /// value alone.
+    pub fn with_accessible_label(mut self, label: impl Into<ArcStr>) -> Self {
+        self.accessible_label = Some(label.into());
+        self
+    }
+
+    /// Sets the value as assistive technology says it, such as "2.5 seconds of 8", in place of
+    /// the bare number. The numeric value, range and step are still reported.
+    ///
+    /// AccessKit gives the text to UI Automation and to macOS's accessibility API. Upstream's
+    /// AT-SPI adapter publishes only the numeric value; Allie's accesskit fork, which Recite and
+    /// cuebook pin, publishes the text as `Value.Text`, which Orca reads from Orca 46. Without
+    /// text only the number is published, so choose a range whose numbers mean something on their
+    /// own where that matters.
+    ///
+    /// The text isn't updated when the slider moves itself, by pointer, keys or an
+    /// accessibility action: its owner sets it again from the new value.
+    pub fn with_accessible_value_text(mut self, text: impl Into<ArcStr>) -> Self {
+        self.accessible_value_text = Some(text.into());
+        self
     }
 
     /// Configures the stepping interval of the slider.
@@ -109,6 +138,25 @@ impl Slider {
             this.widget.set_step_internal(filtered_step);
             this.ctx.request_render();
         }
+    }
+
+    /// Sets or removes the name assistive technology announces for the slider.
+    ///
+    /// See [`Slider::with_accessible_label`] for more details.
+    pub fn set_accessible_label(this: &mut WidgetMut<'_, Self>, label: Option<impl Into<ArcStr>>) {
+        this.widget.accessible_label = label.map(Into::into);
+        this.ctx.request_accessibility_update();
+    }
+
+    /// Sets or removes the value as assistive technology says it.
+    ///
+    /// See [`Slider::with_accessible_value_text`] for more details.
+    pub fn set_accessible_value_text(
+        this: &mut WidgetMut<'_, Self>,
+        text: Option<impl Into<ArcStr>>,
+    ) {
+        this.widget.accessible_value_text = text.map(Into::into);
+        this.ctx.request_accessibility_update();
     }
 
     /// Sets the range (min and max) of the slider.
@@ -450,7 +498,14 @@ impl Widget for Slider {
         node: &mut Node,
     ) {
         node.set_orientation(Orientation::Horizontal);
-        node.set_value(self.value.to_string());
+        if let Some(label) = &self.accessible_label {
+            node.set_label(&**label);
+        }
+        // A value's string is what assistive technology says for it, so it
+        // is set only from text meant to be spoken; the number is set below.
+        if let Some(text) = &self.accessible_value_text {
+            node.set_value(&**text);
+        }
         node.set_numeric_value(self.value);
         node.set_min_numeric_value(self.min);
         node.set_max_numeric_value(self.max);
@@ -535,6 +590,47 @@ mod tests {
             Some((SliderMoved { value: 60.0 }, slider_id))
         );
         assert_render_snapshot!(harness, "slider_keyboard_moved");
+    }
+
+    #[test]
+    fn slider_accessible_label_and_accessible_value_text() {
+        let widget = Slider::new(0.0, 8.0, 2.5)
+            .with_accessible_label("Position")
+            .with_accessible_value_text("2.5 s of 8 s")
+            .prepare();
+        let mut harness = TestHarness::create_with_size(test_property_set(), widget, (200, 32));
+        let slider_id = harness.root_id();
+        let _ = harness.render();
+
+        let node = harness.access_node(slider_id).unwrap();
+        assert_eq!(node.role(), Role::Slider);
+        assert_eq!(node.label().as_deref(), Some("Position"));
+        assert_eq!(node.value().as_deref(), Some("2.5 s of 8 s"));
+        assert_eq!(node.numeric_value(), Some(2.5));
+
+        harness.edit_root_widget(|mut slider| {
+            Slider::set_accessible_label(&mut slider, Some("Time"));
+        });
+        let _ = harness.render();
+        let node = harness.access_node(slider_id).unwrap();
+        assert_eq!(node.label().as_deref(), Some("Time"));
+        assert_eq!(node.value().as_deref(), Some("2.5 s of 8 s"));
+
+        harness.edit_root_widget(|mut slider| {
+            Slider::set_accessible_value_text(&mut slider, None::<ArcStr>);
+        });
+        let _ = harness.render();
+        // Without text, only the number: its digits aren't meant to be spoken.
+        let node = harness.access_node(slider_id).unwrap();
+        assert_eq!(node.value(), None);
+        assert_eq!(node.numeric_value(), Some(2.5));
+
+        harness.edit_root_widget(|mut slider| {
+            Slider::set_accessible_value_text(&mut slider, Some("2.5 seconds of 8"));
+        });
+        let _ = harness.render();
+        let node = harness.access_node(slider_id).unwrap();
+        assert_eq!(node.value().as_deref(), Some("2.5 seconds of 8"));
     }
 
     #[test]

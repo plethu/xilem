@@ -750,7 +750,8 @@ where
             Axis::Horizontal => accesskit::Orientation::Horizontal,
             Axis::Vertical => accesskit::Orientation::Vertical,
         });
-        node.set_value(child1_len.to_string());
+        // No string value: one is spoken in place of the number, and a
+        // width in floating-point digits says nothing more.
         node.set_numeric_value(child1_len);
         node.set_min_numeric_value(min_limit);
         node.set_max_numeric_value(max_limit);
@@ -794,6 +795,22 @@ mod tests {
         let mut harness = TestHarness::create_with_size(test_property_set(), widget, (150, 150));
 
         assert_render_snapshot!(harness, "split_columns");
+    }
+
+    #[test]
+    fn a_split_reports_its_position_as_a_number_only() {
+        #[rustfmt::skip]
+        let widget = Split::new(
+            Label::new("Hello").prepare(),
+            Label::new("World").prepare(),
+        ).split_axis(Axis::Horizontal).prepare();
+
+        let mut harness = TestHarness::create_with_size(test_property_set(), widget, (150, 150));
+        let split_id = harness.root_id();
+        let _ = harness.render();
+        let node = harness.access_node(split_id).unwrap();
+        assert!(node.numeric_value().is_some());
+        assert_eq!(node.value(), None);
     }
 
     #[test]
