@@ -102,6 +102,11 @@ pub(crate) struct RenderRootState {
     /// Widget that will be focused once the `update_focus` pass is run.
     pub(crate) next_focused_widget: Option<WidgetId>,
 
+    /// Whether that widget is brought into view when it takes focus: it is
+    /// when the keyboard or assistive technology moves focus, not when a
+    /// pointer press or the app does.
+    pub(crate) focus_into_view: bool,
+
     /// Most recently clicked/focused widget.
     ///
     /// This is used to pick the focused widget on Tab events.
@@ -393,6 +398,7 @@ impl RenderRoot {
                 focused_widget: None,
                 focused_path: Vec::new(),
                 next_focused_widget: None,
+                focus_into_view: false,
                 focus_anchor: None,
                 focus_fallback: None,
                 window_focused: true,
