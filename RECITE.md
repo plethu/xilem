@@ -7,7 +7,7 @@ proposing them, so each stays until equivalent upstream behaviour lands. Recite 
 branch by pinned revision; this file is the only change beyond those commits.
 
 The commits on this branch add: bounded text undo/redo, an explicit accessible text
-field name, placeholder font scaling on mount and live property changes, shared checkbox/radio
+field name, an accessible name and spoken value text for sliders (which cuebook's lab also uses), placeholder font scaling on mount and live property changes, shared checkbox/radio
 indicator sizing on mount and live property changes, clean exit after accessibility
 actions, rejection of unhandled Control/Meta text chords, scrollbar normalization after dynamic content
 resizing, and safe display-owned clipboard construction. The clipboard change requires the

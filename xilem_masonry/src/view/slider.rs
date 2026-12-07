@@ -3,9 +3,11 @@
 
 use std::marker::PhantomData;
 
+use masonry::core::ArcStr;
 use masonry::widgets::{self, SliderMoved};
 
 use crate::core::{MessageCtx, MessageResult, Mut, View, ViewMarker};
+
 use crate::{Pod, ViewCtx, WidgetView};
 
 /// A view that displays a [`Slider`] widget.
@@ -16,6 +18,8 @@ pub struct Slider<State, Action, F> {
     on_change: F,
     step: Option<f64>,
     disabled: bool,
+    accessible_label: Option<ArcStr>,
+    value_text: Option<ArcStr>,
     phantom: PhantomData<fn(State) -> Action>,
 }
 
@@ -36,6 +40,8 @@ where
         on_change,
         step: None,
         disabled: false,
+        accessible_label: None,
+        value_text: None,
         phantom: PhantomData,
     }
 }
@@ -51,6 +57,19 @@ impl<State, Action, F> Slider<State, Action, F> {
     /// Sets whether the slider is disabled.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Sets the name assistive technology announces for the slider, such as what it chooses.
+    pub fn accessible_label(mut self, label: impl Into<ArcStr>) -> Self {
+        self.accessible_label = Some(label.into());
+        self
+    }
+
+    /// Sets the value as assistive technology says it, such as "2.5 s of 8 s", in place of
+    /// the bare number.
+    pub fn value_text(mut self, text: impl Into<ArcStr>) -> Self {
+        self.value_text = Some(text.into());
         self
     }
 }
@@ -71,6 +90,12 @@ where
                 let mut widget = widgets::Slider::new(self.min, self.max, self.value);
                 if let Some(step) = self.step {
                     widget = widget.with_step(step);
+                }
+                if let Some(label) = &self.accessible_label {
+                    widget = widget.with_accessible_label(label.clone());
+                }
+                if let Some(text) = &self.value_text {
+                    widget = widget.with_value_text(text.clone());
                 }
                 let mut pod = ctx.create_pod(widget);
                 pod.new_widget.options.disabled = self.disabled;
@@ -99,6 +124,12 @@ where
         }
         if prev.step != self.step {
             widgets::Slider::set_step(&mut element, self.step);
+        }
+        if prev.accessible_label != self.accessible_label {
+            widgets::Slider::set_accessible_label(&mut element, self.accessible_label.clone());
+        }
+        if prev.value_text != self.value_text {
+            widgets::Slider::set_value_text(&mut element, self.value_text.clone());
         }
     }
 
