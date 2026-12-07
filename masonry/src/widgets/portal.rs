@@ -193,6 +193,8 @@ impl<W: Widget + ?Sized> Portal<W> {
         let changed = self.set_viewport_pos_raw(portal_size, content_size, pos);
         if changed {
             ctx.request_compose();
+            // The viewport position is part of this widget's accessibility node.
+            ctx.request_accessibility_update();
             self.update_scrollbars_from_viewport(ctx, portal_size, content_size);
         }
         changed
@@ -253,6 +255,7 @@ impl<W: Widget + ?Sized> Portal<W> {
 
         if changed {
             ctx.request_compose();
+            ctx.request_accessibility_update();
             self.update_scrollbars_from_viewport(ctx, portal_size, content_size);
         }
 
@@ -373,6 +376,7 @@ impl<W: Widget + FromDynWidget + ?Sized> Portal<W> {
             Self::vertical_scrollbar_mut(this).widget.cursor_progress = progress_y;
             Self::vertical_scrollbar_mut(this).ctx.request_render();
             this.ctx.request_compose();
+            this.ctx.request_accessibility_update();
         }
         pos_changed
     }
@@ -687,6 +691,7 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
 
                 self.pan_viewport_to_raw(portal_size, content_size, *target);
                 ctx.request_compose();
+                ctx.request_accessibility_update();
 
                 // TODO - There's a lot of code here that's duplicated from the `MouseWheel`
                 // event in `on_pointer_event`.
