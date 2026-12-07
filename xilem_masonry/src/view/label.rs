@@ -44,6 +44,7 @@ pub fn label(label: impl Into<ArcStr>) -> Label {
         letter_spacing: 0.0,
         word_spacing: 0.0,
         overflow_wrap: OverflowWrap::Normal,
+        accessibility_hidden: false,
     }
 }
 
@@ -62,6 +63,7 @@ pub struct Label {
     letter_spacing: f32,
     word_spacing: f32,
     overflow_wrap: OverflowWrap,
+    accessibility_hidden: bool,
     // TODO: add more attributes of `masonry::widgets::Label`
 }
 
@@ -120,6 +122,13 @@ impl Label {
         self
     }
 
+    /// Hides the label from assistive technology, as when its container carries the name
+    /// that reads it.
+    pub fn accessibility_hidden(mut self, hidden: bool) -> Self {
+        self.accessibility_hidden = hidden;
+        self
+    }
+
     /// Set the [font family](FontFamily) this label will use.
     ///
     /// A font family allows for providing fallbacks. If there is no matching font
@@ -155,7 +164,8 @@ impl<State: 'static, Action> View<State, Action, ViewCtx> for Label {
                 .with_style(StyleProperty::WordSpacing(self.word_spacing))
                 .with_style(StyleProperty::LetterSpacing(self.letter_spacing))
                 .with_style(StyleProperty::OverflowWrap(self.overflow_wrap))
-                .with_hint(self.enable_hinting),
+                .with_hint(self.enable_hinting)
+                .accessibility_hidden(self.accessibility_hidden),
         );
         (pod, ())
     }
@@ -194,6 +204,9 @@ impl<State: 'static, Action> View<State, Action, ViewCtx> for Label {
                 &mut element,
                 StyleProperty::WordSpacing(self.word_spacing),
             );
+        }
+        if prev.accessibility_hidden != self.accessibility_hidden {
+            widgets::Label::set_accessibility_hidden(&mut element, self.accessibility_hidden);
         }
         if prev.overflow_wrap != self.overflow_wrap {
             widgets::Label::insert_style(
