@@ -57,6 +57,7 @@ pub struct Portal<W: Widget + ?Sized> {
     constrain_horizontal: bool,
     constrain_vertical: bool,
     must_fill: bool,
+    fit_content: bool,
     scrollbar_horizontal: WidgetPod<ScrollBar>,
     scrollbar_horizontal_visible: bool,
     scrollbar_vertical: WidgetPod<ScrollBar>,
@@ -77,6 +78,7 @@ impl<W: Widget + ?Sized> Portal<W> {
             constrain_horizontal: false,
             constrain_vertical: false,
             must_fill: false,
+            fit_content: false,
             // TODO - remove (TODO: why?)
             scrollbar_horizontal: WidgetPod::new(ScrollBar::new(Axis::Horizontal, 0.0, 0.0)),
             scrollbar_horizontal_visible: false,
@@ -127,6 +129,19 @@ impl<W: Widget + ?Sized> Portal<W> {
     /// If `true`, the child size is guaranteed to be at least the size of the portal.
     pub fn content_must_fill(mut self, must_fill: bool) -> Self {
         self.must_fill = must_fill;
+        self
+    }
+
+    /// Builder-style method to size the content to the view along each axis that isn't
+    /// constrained, letting it grow past the view only as far as its minimum.
+    ///
+    /// By default an unconstrained axis gives the content its natural (max-content) length.
+    /// Fitted, a column whose flexible children have a fixed basis fills a tall view, its
+    /// children sharing the space, and in a short view takes the sum of its minimums and
+    /// scrolls: a flexible child that scrolls on its own keeps its basis rather than growing
+    /// to its whole content.
+    pub fn content_fits(mut self, fit: bool) -> Self {
+        self.fit_content = fit;
         self
     }
 
@@ -372,6 +387,14 @@ impl<W: Widget + FromDynWidget + ?Sized> Portal<W> {
     pub fn set_constrain_vertical(this: &mut WidgetMut<'_, Self>, constrain: bool) {
         this.widget.constrain_vertical = constrain;
         this.ctx.accepts_focus_changed();
+        this.ctx.request_layout();
+    }
+
+    /// Sets whether the content is sized to the view along an unconstrained axis.
+    ///
+    /// See [`Portal::content_fits`] for more details.
+    pub fn set_content_fits(this: &mut WidgetMut<'_, Self>, fit: bool) {
+        this.widget.fit_content = fit;
         this.ctx.request_layout();
     }
 
@@ -801,11 +824,11 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
 
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, _props: &PropertiesRef<'_>, size: Size) {
         let auto_size = SizeDef::new(
-            match self.constrain_horizontal {
+            match self.constrain_horizontal || self.fit_content {
                 true => LenDef::FitContent(size.width.px()),
                 false => LenDef::MaxContent,
             },
-            match self.constrain_vertical {
+            match self.constrain_vertical || self.fit_content {
                 true => LenDef::FitContent(size.height.px()),
                 false => LenDef::MaxContent,
             },
@@ -1091,6 +1114,37 @@ mod tests {
         harness.mouse_move((150., 50.));
         harness.animate_ms(300);
         assert_render_snapshot!(harness, "portal_scrollbar_shown_on_mouse_jiggle");
+    }
+
+    #[test]
+    fn fitted_content_fills_a_tall_view_and_keeps_its_basis_in_a_short_one() {
+        use crate::widgets::{FlexBasis, FlexParams};
+        // The theme puts 10 between flex children, so the fitted list gets 300 - 100 - 10.
+        for (fits, height, expected) in [(true, 300, 190.0), (true, 120, 50.0), (false, 300, 400.0)]
+        {
+            let list_tag = WidgetTag::named("list");
+            let fixed = SizedBox::empty().size(100.px(), 100.px()).prepare();
+            let tall = SizedBox::empty().size(100.px(), 400.px()).prepare();
+            let list = NewWidget::new(Portal::new(tall)).with_tag(list_tag);
+            let column = Flex::column()
+                .with_fixed(fixed)
+                .with(list, FlexParams::new(1.0, FlexBasis::Length(50.px()), None))
+                .prepare();
+            let portal = Portal::new(column)
+                .constrain_horizontal(true)
+                .content_fits(fits)
+                .prepare();
+            let mut harness =
+                TestHarness::create_with_size(test_property_set(), portal, (100, height));
+            let _ = harness.render();
+            let list_id = harness.get_widget(list_tag).id();
+            let bounds = harness
+                .access_node(list_id)
+                .unwrap()
+                .bounding_box()
+                .unwrap();
+            assert_eq!(bounds.height(), expected, "fits {fits}, view {height}");
+        }
     }
 
     #[test]

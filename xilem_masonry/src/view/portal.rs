@@ -22,6 +22,7 @@ where
         constrain_horizontal: false,
         constrain_vertical: false,
         must_fill: false,
+        content_fits: false,
         accessible_label: None,
         focusable: true,
         phantom: PhantomData,
@@ -35,6 +36,7 @@ pub struct Portal<V, State, Action> {
     constrain_horizontal: bool,
     constrain_vertical: bool,
     must_fill: bool,
+    content_fits: bool,
     accessible_label: Option<ArcStr>,
     focusable: bool,
     phantom: PhantomData<fn(State) -> Action>,
@@ -75,6 +77,13 @@ impl<V, State, Action> Portal<V, State, Action> {
         self
     }
 
+    /// Sizes the content to the view along an unconstrained axis, growing past it only as
+    /// far as its minimum. See [`widgets::Portal::content_fits`].
+    pub fn content_fits(mut self, fit: bool) -> Self {
+        self.content_fits = fit;
+        self
+    }
+
     /// Sets the name assistive technology announces for this scroll view.
     ///
     /// The default is no name.
@@ -111,6 +120,7 @@ where
             .constrain_horizontal(self.constrain_horizontal)
             .constrain_vertical(self.constrain_vertical)
             .content_must_fill(self.must_fill)
+            .content_fits(self.content_fits)
             .focusable(self.focusable);
         if let Some(label) = &self.accessible_label {
             widget = widget.accessible_label(label.clone());
@@ -135,6 +145,9 @@ where
         }
         if self.must_fill != prev.must_fill {
             widgets::Portal::set_content_must_fill(&mut element, self.must_fill);
+        }
+        if self.content_fits != prev.content_fits {
+            widgets::Portal::set_content_fits(&mut element, self.content_fits);
         }
         if self.accessible_label != prev.accessible_label {
             widgets::Portal::set_accessible_label(&mut element, self.accessible_label.clone());

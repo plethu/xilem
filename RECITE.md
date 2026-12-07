@@ -26,7 +26,9 @@ string as AT-SPI `Value.Text`: a split's width, or a slider's bare number, would
 floating-point digits. The number is reported as before. A `flex` container can carry an
 accessibility role and name, and a label view can hide itself from assistive technology (Masonry's
 label could already), so a row of parts reads as one item: cuebook's lab names each heard entry a
-list item.
+list item. A portal can size its content to the view (`content_fits`), growing past it only to the
+content's minimum, so the lab's page fills a tall window and scrolls in a short one while its heard
+list keeps room for a few lines.
 
 Recite previously carried byte-range `Label` styles and a `Label` line cap here. Recite's own
 `ShapedText` widget now provides both (plethu/recite#288), so this branch no longer carries them.
