@@ -4,9 +4,10 @@
 use std::any::type_name;
 use std::marker::PhantomData;
 
+use masonry::accesskit::{Role, Toggled};
 use masonry::core::ArcStr;
 pub use masonry::core::PointerButton;
-use masonry::widgets::{self, ButtonPress};
+use masonry::widgets::{self, ButtonAccessState, ButtonPress};
 
 use crate::core::{MessageCtx, MessageResult, Mut, View, ViewId, ViewMarker, ViewPathTracker};
 use crate::view::{Label, label};
@@ -89,6 +90,11 @@ pub fn button<
             _ => MessageResult::Nop,
         },
         disabled: false,
+        access_state: ButtonAccessState::default(),
+        role: Role::Button,
+        accessible_label: None,
+        accessible_description: None,
+        focusable: true,
         phantom: PhantomData,
     }
 }
@@ -133,6 +139,11 @@ pub fn button_any_pointer<State: 'static, Action, V: WidgetView<State, Action>>(
         child,
         callback: move |state: &mut State, button| MessageResult::Action(callback(state, button)),
         disabled: false,
+        access_state: ButtonAccessState::default(),
+        role: Role::Button,
+        accessible_label: None,
+        accessible_description: None,
+        focusable: true,
         phantom: PhantomData,
     }
 }
@@ -145,6 +156,11 @@ pub struct Button<State, Action, F, V> {
     child: V,
     callback: F,
     disabled: bool,
+    access_state: ButtonAccessState,
+    role: Role,
+    accessible_label: Option<ArcStr>,
+    accessible_description: Option<ArcStr>,
+    focusable: bool,
     phantom: PhantomData<fn(State) -> Action>,
 }
 
@@ -152,6 +168,64 @@ impl<State, Action, F, V> Button<State, Action, F, V> {
     /// Set the disabled state of the widget.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Reports whether the content this button controls is expanded or collapsed.
+    ///
+    /// Screen readers announce this state, so a disclosure button's name doesn't need arrows.
+    /// Without this call the button reports no expanded state.
+    pub fn expanded(mut self, expanded: bool) -> Self {
+        self.access_state.expanded = Some(expanded);
+        self
+    }
+
+    /// Reports whether this button is the selected item, for example in a picker, list or tab row.
+    ///
+    /// Without this call the button reports no selected state.
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.access_state.selected = Some(selected);
+        self
+    }
+
+    /// Reports this button as a toggle button that is pressed or not.
+    ///
+    /// Takes a `bool` or a [`Toggled`], whose `Mixed` value reports a partly pressed state.
+    /// Without this call the button is a plain button.
+    pub fn toggled(mut self, toggled: impl Into<Toggled>) -> Self {
+        self.access_state.toggled = Some(toggled.into());
+        self
+    }
+
+    /// Sets the accessibility role the button reports, [`Role::Button`] by default.
+    ///
+    /// Use [`Role::Tab`] with [`selected`](Self::selected) for a tab in a [`Role::TabList`].
+    /// AccessKit doesn't name tabs from their contents, so also set an
+    /// [`accessible_label`](Self::accessible_label).
+    pub fn role(mut self, role: Role) -> Self {
+        self.role = role;
+        self
+    }
+
+    /// Sets the name assistive technology announces, replacing the name taken from the contents.
+    pub fn accessible_label(mut self, label: impl Into<ArcStr>) -> Self {
+        self.accessible_label = Some(label.into());
+        self
+    }
+
+    /// Sets the description assistive technology reads after the name, such as why the button
+    /// is unavailable.
+    pub fn accessible_description(mut self, description: impl Into<ArcStr>) -> Self {
+        self.accessible_description = Some(description.into());
+        self
+    }
+
+    /// Sets whether Tab and Shift+Tab can focus the button. The default is `true`.
+    ///
+    /// A button that isn't focusable can still be focused by pointer presses, by code and by
+    /// assistive technology, and still activates, like an HTML `tabindex="-1"` element.
+    pub fn focusable(mut self, focusable: bool) -> Self {
+        self.focusable = focusable;
         self
     }
 }
@@ -178,7 +252,17 @@ where
         });
         (
             ctx.with_action_widget(|ctx| {
-                let mut pod = ctx.create_pod(widgets::Button::new(child.new_widget));
+                let mut button = widgets::Button::new(child.new_widget)
+                    .with_access_state(self.access_state)
+                    .with_role(self.role)
+                    .with_focusable(self.focusable);
+                if let Some(label) = &self.accessible_label {
+                    button = button.with_accessible_label(label.clone());
+                }
+                if let Some(description) = &self.accessible_description {
+                    button = button.with_accessible_description(description.clone());
+                }
+                let mut pod = ctx.create_pod(button);
                 pod.new_widget.options.disabled = self.disabled;
                 pod
             }),
@@ -196,6 +280,24 @@ where
     ) {
         if prev.disabled != self.disabled {
             element.ctx.set_disabled(self.disabled);
+        }
+        if prev.access_state != self.access_state {
+            widgets::Button::set_access_state(&mut element, self.access_state);
+        }
+        if prev.role != self.role {
+            widgets::Button::set_role(&mut element, self.role);
+        }
+        if prev.accessible_label != self.accessible_label {
+            widgets::Button::set_accessible_label(&mut element, self.accessible_label.clone());
+        }
+        if prev.accessible_description != self.accessible_description {
+            widgets::Button::set_accessible_description(
+                &mut element,
+                self.accessible_description.clone(),
+            );
+        }
+        if prev.focusable != self.focusable {
+            widgets::Button::set_focusable(&mut element, self.focusable);
         }
         ctx.with_id(BUTTON_CONTENT_VIEW_ID, |ctx| {
             View::<State, Action, _>::rebuild(
