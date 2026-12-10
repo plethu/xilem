@@ -17,6 +17,8 @@ targets = []
 
 [features]
 default = ["masonry/default"]
+# Mounts views without a window, for tests and offscreen rendering.
+testing = ["masonry/testing"]
 
 [dependencies]
 xilem_core.workspace = true

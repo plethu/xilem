@@ -807,7 +807,7 @@ impl<W: Widget> TestHarness<W> {
         tag: WidgetTag<W2>,
     ) {
         let id = self.get_widget(tag).id();
-        self.render_root.handle_access_event(ActionRequest {
+        self.process_access_event(ActionRequest {
             action: Action::Click,
             target_tree: TreeId::ROOT,
             target_node: id.to_raw().into(),
