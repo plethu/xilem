@@ -43,6 +43,27 @@ Agent decisions under that direction, 2026-12-10:
 - The "Vello CPU through wgpu" path is dropped rather than moved out: the softbuffer presenter
   already takes every host whose adapters are all CPU implementations, which is where that path
   applied. A host with a GPU keeps GPU Vello.
+- CPU rendering is two themes, so each can go upstream or be dropped alone: damage reporting in
+  `masonry_core` and the softbuffer presenter in `masonry_winit`.
+- Damage is reported once per window, not per layer as first written. Widget window transforms
+  already include where each subwindow sits, so the tracker needs no layer bookkeeping, and the
+  presenter composites one framebuffer. A compositing host could intersect it with layer bounds.
+- The draw-bounds rules live once, in `masonry_core::app::damage`, shared by the scene diff and a
+  public `CullingSink` that hosts use to skip draws outside a damaged region before rendering.
+- The presenter is chosen by Cargo feature, as 0.5.0's default `imaging_vello` feature chooses
+  the GPU renderer, rather than by a new constructor parameter: `softbuffer_fallback` (which apps
+  already used) and `vello_cpu_multithreading`, forwarded by `xilem`. The presenter holds a
+  `Box<dyn ImageRenderer>`; only its constructor names Vello CPU. `MASONRY_PRESENTER=softbuffer|wgpu`
+  overrides the choice, replacing `MASONRY_IMAGING_BACKEND`.
+- `imaging_vello_cpu` 0.0.3 rebuilds its render context, worker pool included, whenever the
+  target size changes, so each damaged region renders into a full-size target clipped to the
+  region, as the previous series did, and is copied into the framebuffer. A strided or
+  sub-rectangle `ImageBufferTarget` in `imaging` would remove the copy.
+- The old event-loop flags tracking unrequested redraws are gone. Only Wayland keeps window
+  contents, and there damage, frame size and buffer age decide what to present; elsewhere every
+  frame presents the whole framebuffer, a copy, while rasterising stays limited to the damage.
+- `MasonryState` gains `software: Option<SoftwarePresenter>` beside `device` rather than an enum
+  over both, to keep the diff against upstream's device code small. At most one is set.
 - `PlaceholderTextSize` is replaced by the `text_input` view giving the placeholder its field's
   size as well as its font, weight and line height, which upstream's own TODO in `text_input.rs`
   asks for. Writer drops its placeholder size settings. `TextInput::with_placeholder_style` stays:
@@ -107,4 +128,12 @@ Agent decisions under that direction, 2026-12-10:
   and `scroll_into_middle` are gone. Every commit passes clippy with all features; at the tip,
   rustfmt, default-feature clippy, nextest (389 of 389) and doc tests pass with Rust 1.100.
   `PLETHU.md` is rewritten when slice 3 lands.
-- Next: slice 3, the CPU presenter.
+- Slice 3: done locally. `Report the window region each paint pass changed` (core) and `Present
+  through softbuffer on hosts without a hardware GPU` (winit). The 12 ported damage tests pass;
+  at scale 1.0 and 1.5, every frame rendered only within its damage matches a full render pixel
+  for pixel through typing, caret blink, scrolling, hover, recolouring, stashing, subwindows and
+  resizing. Clippy passes for all features, default features and `softbuffer_fallback` alone;
+  nextest 416 of 416. The `calc` example under `MASONRY_PRESENTER=softbuffer` on Wayland logs the
+  softbuffer presenter and its screenshot matches the wgpu one. Not yet measured: Writer's
+  edit-to-paint and CPU figures against plethu/recite#283, which needs Writer on these pins.
+- Next: rewrite `PLETHU.md`, then slice 4.
