@@ -1,0 +1,464 @@
+// Copyright 2026 the Xilem Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Window damage: which parts of the window changed between two painted frames.
+//!
+//! The paint pass records, for every widget, where its retained scenes land in the window. Each
+//! frame it compares that record with the new one and damages:
+//!
+//! - the old and new rectangles of widgets that moved, resized, changed clip, or were stashed or
+//!   unstashed;
+//! - the rectangles of draws that changed between a repainted widget's old and new scenes;
+//! - the old rectangles of removed widgets, reported as they are removed, and the new rectangles
+//!   of added ones;
+//! - the old and new subtree rectangles of widgets whose children were reordered.
+//!
+//! Rectangles are conservative bounds of what was drawn, intersected with the window-space bounds
+//! of ancestor clips. They cover what widgets actually paint, including paint outside their
+//! layout boxes, so widgets do not need accurate paint insets for damage to be correct.
+//!
+//! Widgets in subwindows are tracked through their window transforms, which include where the
+//! subwindow sits, so damage needs no knowledge of how a host composites the layers.
+
+mod bounds;
+mod culling;
+mod scene_diff;
+
+use kurbo::{Affine, Rect};
+
+use crate::core::WidgetId;
+use crate::dpi::PhysicalSize;
+use crate::imaging::record::Scene;
+
+pub use culling::CullingSink;
+pub(crate) use scene_diff::scene_bounds;
+
+/// The region of the window that changed since the previous frame.
+///
+/// Returned with every [`VisualLayerPlan`](crate::app::VisualLayerPlan). A host that keeps the
+/// previous frame's pixels only needs to re-rasterise and present this region. Pixels outside it
+/// are identical to the previous frame, as long as the host also repaints everything after
+/// discarding or failing to present a frame.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Damage {
+    /// The whole window must be repainted.
+    ///
+    /// Reported on the first frame, after resizes, scale factor and default property changes,
+    /// when subwindows are reordered, while debug painting or the inspector overlay is active,
+    /// and when the damaged region covers most of the window.
+    Full,
+    /// Only these window-space rectangles, in logical pixels, changed.
+    ///
+    /// The rectangles don't overlap. The list is empty when nothing visible changed.
+    Region(Vec<Rect>),
+}
+
+impl Damage {
+    /// Whether the whole window must be repainted.
+    pub fn is_full(&self) -> bool {
+        matches!(self, Self::Full)
+    }
+
+    /// Whether nothing visible changed.
+    pub fn is_empty(&self) -> bool {
+        matches!(self, Self::Region(rects) if rects.is_empty())
+    }
+
+    /// The damaged rectangles, or `None` for full damage.
+    pub fn rects(&self) -> Option<&[Rect]> {
+        match self {
+            Self::Full => None,
+            Self::Region(rects) => Some(rects),
+        }
+    }
+
+    /// The smallest rectangle containing all damage, clipped to `window`.
+    ///
+    /// Returns `None` when nothing changed.
+    pub fn bounds(&self, window: Rect) -> Option<Rect> {
+        match self {
+            Self::Full => Some(window),
+            Self::Region(rects) => rects
+                .iter()
+                .filter_map(|rect| clip_to(*rect, window))
+                .reduce(|a, b| a.union(b)),
+        }
+    }
+}
+
+/// Damage covering more than this fraction of the window is reported as [`Damage::Full`].
+const FULL_DAMAGE_FRACTION: f64 = 0.6;
+
+/// At most this many damage rectangles are reported; more are merged.
+const MAX_DAMAGE_RECTS: usize = 16;
+
+/// Intersects two rectangles, returning `None` if the result has no area.
+pub(crate) fn clip_to(rect: Rect, clip: Rect) -> Option<Rect> {
+    let rect = rect.intersect(clip);
+    (rect.width() > 0.0 && rect.height() > 0.0).then_some(rect)
+}
+
+fn union(a: Option<Rect>, b: Option<Rect>) -> Option<Rect> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.union(b)),
+        (a, None) => a,
+        (None, b) => b,
+    }
+}
+
+// --- MARK: TRACKER
+
+/// The paint slots of a widget, in the order of `scene_cache` entries.
+pub(crate) const SLOTS: usize = 3;
+/// Index of the slot clipped by the widget's own clip path.
+const PAINT_SLOT: usize = 1;
+
+/// What the paint pass recorded about a widget in the previous frame.
+///
+/// Stored in the widget's state, so a removed widget takes its record with it; removal reports
+/// the record's rectangle through [`DamageTracker::removed`].
+#[derive(Clone, Debug)]
+pub(crate) struct PaintRecord {
+    /// Content-box to window transform.
+    transform: Affine,
+    /// Window-space bounds of ancestor clips; clips pre-paint and post-paint.
+    outer_clip: Rect,
+    /// `outer_clip` intersected with the widget's own clip; clips paint and children.
+    inner_clip: Rect,
+    /// Whether the widget's scenes were painted (it was not stashed).
+    painted: bool,
+    /// Content-box bounds of each slot's scene, `None` when empty.
+    bounds: [Option<Rect>; SLOTS],
+    /// Window-space rectangle covered by this widget's own content.
+    rect: Option<Rect>,
+    /// Window-space rectangle covered by this widget and its descendants.
+    subtree: Option<Rect>,
+    /// Hash of the child id sequence, `None` until the children are first recorded.
+    children_hash: Option<u64>,
+    /// Child ids in paint order.
+    children: Vec<WidgetId>,
+}
+
+/// The paint pass's view of a widget in the current frame.
+pub(crate) struct PaintGeometry {
+    /// Content-box to window transform.
+    pub(crate) transform: Affine,
+    /// Window-space ancestor clip bounds.
+    pub(crate) outer_clip: Rect,
+    /// `outer_clip` intersected with the widget's own clip bounds.
+    pub(crate) inner_clip: Rect,
+    /// Whether the widget's scenes are painted.
+    pub(crate) painted: bool,
+}
+
+impl PaintGeometry {
+    fn slot_clip(&self, slot: usize) -> Rect {
+        if slot == PAINT_SLOT {
+            self.inner_clip
+        } else {
+            self.outer_clip
+        }
+    }
+
+    /// Window-space rectangle of content-box `local` bounds painted in `slot`.
+    fn window_rect(&self, slot: usize, local: Option<Rect>) -> Option<Rect> {
+        clip_to(
+            self.transform.transform_rect_bbox(local?),
+            self.slot_clip(slot),
+        )
+    }
+}
+
+/// How a repainted slot's scene changed.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SlotChange {
+    /// Content-box bounds of the new scene.
+    bounds: Option<Rect>,
+    /// Content-box bounds of the draws that differ, `None` if the scenes are equivalent.
+    changed: Option<Rect>,
+}
+
+/// Damage bookkeeping carried between paint passes.
+#[derive(Default)]
+pub(crate) struct DamageTracker {
+    /// Spare scene that receives a slot's previous contents while it repaints.
+    scratch: Scene,
+    window: Rect,
+    full: bool,
+    rects: Vec<Rect>,
+    /// Rectangles of widgets removed since the previous frame.
+    removed: Vec<Rect>,
+    /// Size and scale factor of the previous frame, `None` before the first frame.
+    last_frame: Option<(PhysicalSize<u32>, f64)>,
+    last_subwindows: Vec<WidgetId>,
+    /// Whether the previous frame was forced to full damage by overlays outside widget scenes.
+    last_always_full: bool,
+    /// Set when something outside the widget tree changes every widget's appearance.
+    force_full: bool,
+}
+
+impl std::fmt::Debug for DamageTracker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DamageTracker")
+            .field("full", &self.full)
+            .field("rects", &self.rects)
+            .finish_non_exhaustive()
+    }
+}
+
+impl DamageTracker {
+    /// Reports full damage on the next frame, for changes outside the widget tree that can
+    /// change any widget's appearance.
+    pub(crate) fn invalidate(&mut self) {
+        self.force_full = true;
+    }
+
+    /// Starts a frame for a window of the given physical size, scale factor and logical bounds.
+    ///
+    /// `subwindows` lists the subwindow roots in painter order; reordering them changes what
+    /// covers what, so it damages everything. `always_full` forces full damage for this frame
+    /// and the next, for overlays that are painted outside widget scenes and must be erased once
+    /// they are gone.
+    pub(crate) fn begin_frame(
+        &mut self,
+        size: PhysicalSize<u32>,
+        scale_factor: f64,
+        window: Rect,
+        subwindows: &[WidgetId],
+        always_full: bool,
+    ) {
+        self.window = window;
+        self.rects.clear();
+        self.full = std::mem::take(&mut self.force_full)
+            || always_full
+            || std::mem::replace(&mut self.last_always_full, always_full)
+            || self.last_frame != Some((size, scale_factor))
+            || reordered(&self.last_subwindows, subwindows);
+        self.last_frame = Some((size, scale_factor));
+        self.last_subwindows.clear();
+        self.last_subwindows.extend_from_slice(subwindows);
+        for rect in std::mem::take(&mut self.removed) {
+            self.add(Some(rect));
+        }
+    }
+
+    /// Damages the rectangle of a widget removed from the tree.
+    pub(crate) fn removed(&mut self, record: Option<&PaintRecord>) {
+        if let Some(rect) = record.and_then(|record| record.rect) {
+            self.removed.push(rect);
+        }
+    }
+
+    /// Damages a window-space rectangle.
+    fn add(&mut self, rect: Option<Rect>) {
+        if self.full {
+            return;
+        }
+        if let Some(rect) = rect.and_then(|rect| clip_to(rect, self.window)) {
+            push_rect(&mut self.rects, rect, MAX_DAMAGE_RECTS);
+        }
+    }
+
+    /// Repaints one scene slot with `paint`, comparing its old and new contents.
+    pub(crate) fn repaint_slot(
+        &mut self,
+        scene: &mut Scene,
+        paint: impl FnOnce(&mut Scene),
+    ) -> SlotChange {
+        // The previous contents move to the scratch scene for comparison; the slot keeps the
+        // scratch scene's allocations.
+        std::mem::swap(scene, &mut self.scratch);
+        scene.clear();
+        paint(scene);
+        scene_diff::slot_change(&self.scratch, scene)
+    }
+
+    /// Records a painted widget and damages whatever changed since its previous record.
+    ///
+    /// `changes` holds the slots that repainted this frame; `cached` provides scenes for slots
+    /// whose bounds are not yet known. Returns the window-space rectangle of the widget's own
+    /// content.
+    pub(crate) fn update_widget(
+        &mut self,
+        record: &mut Option<PaintRecord>,
+        geometry: &PaintGeometry,
+        changes: [Option<SlotChange>; SLOTS],
+        cached: impl Fn(usize) -> Option<Rect>,
+    ) -> Option<Rect> {
+        let previous = record.as_ref();
+        let mut bounds = [None; SLOTS];
+        for (slot, bound) in bounds.iter_mut().enumerate() {
+            *bound = match (changes[slot], previous) {
+                (Some(change), _) => change.bounds,
+                (None, Some(previous)) => previous.bounds[slot],
+                (None, None) => cached(slot),
+            };
+        }
+
+        let rect = if geometry.painted {
+            (0..SLOTS)
+                .map(|slot| geometry.window_rect(slot, bounds[slot]))
+                .fold(None, union)
+        } else {
+            None
+        };
+
+        match previous {
+            None => self.add(rect),
+            Some(previous)
+                if previous.transform != geometry.transform
+                    || previous.outer_clip != geometry.outer_clip
+                    || previous.inner_clip != geometry.inner_clip
+                    || previous.painted != geometry.painted =>
+            {
+                self.add(previous.rect);
+                self.add(rect);
+            }
+            Some(_) if geometry.painted => {
+                for (slot, change) in changes.iter().enumerate() {
+                    if let Some(change) = change {
+                        self.add(geometry.window_rect(slot, change.changed));
+                    }
+                }
+            }
+            Some(_) => {}
+        }
+
+        let record = record.get_or_insert_with(|| PaintRecord {
+            transform: geometry.transform,
+            outer_clip: geometry.outer_clip,
+            inner_clip: geometry.inner_clip,
+            painted: false,
+            bounds: [None; SLOTS],
+            rect: None,
+            subtree: None,
+            children_hash: None,
+            children: Vec::new(),
+        });
+        record.transform = geometry.transform;
+        record.outer_clip = geometry.outer_clip;
+        record.inner_clip = geometry.inner_clip;
+        record.painted = geometry.painted;
+        record.bounds = bounds;
+        record.rect = rect;
+        rect
+    }
+
+    /// Records a widget's subtree rectangle and child order after its children painted.
+    ///
+    /// `children` is only called when the child sequence hash changed.
+    pub(crate) fn update_subtree(
+        &mut self,
+        record: &mut Option<PaintRecord>,
+        subtree: Option<Rect>,
+        children_hash: u64,
+        children: impl FnOnce() -> Vec<WidgetId>,
+    ) {
+        let Some(record) = record else {
+            debug_panic!("update_subtree called before update_widget");
+            return;
+        };
+        let old_subtree = std::mem::replace(&mut record.subtree, subtree);
+        if record.children_hash == Some(children_hash) {
+            return;
+        }
+        let new_children = children();
+        let was_reordered = reordered(&record.children, &new_children);
+        record.children_hash = Some(children_hash);
+        record.children = new_children;
+        if was_reordered {
+            self.add(old_subtree);
+            self.add(subtree);
+        }
+    }
+
+    /// Ends the frame and returns its damage.
+    pub(crate) fn finish_frame(&mut self) -> Damage {
+        if self.full {
+            return Damage::Full;
+        }
+        let rects = std::mem::take(&mut self.rects);
+        let damaged: f64 = rects.iter().map(Rect::area).sum();
+        if damaged > self.window.area() * FULL_DAMAGE_FRACTION {
+            return Damage::Full;
+        }
+        Damage::Region(rects)
+    }
+}
+
+/// Folds a child id into the hash of a widget's child sequence.
+pub(crate) fn hash_child(hash: u64, child: WidgetId) -> u64 {
+    (hash.rotate_left(5) ^ child.to_raw()).wrapping_mul(0x517c_c1b7_2722_0a95)
+}
+
+/// Whether the ids present in both sequences appear in a different relative order.
+fn reordered(old: &[WidgetId], new: &[WidgetId]) -> bool {
+    if old == new {
+        return false;
+    }
+    let common_old = old.iter().filter(|id| new.contains(id));
+    let common_new = new.iter().filter(|id| old.contains(id));
+    !common_old.eq(common_new)
+}
+
+/// Adds a rectangle to a list of non-overlapping rectangles.
+///
+/// Rectangles it overlaps are absorbed into it. When the list is full, it is merged with the
+/// rectangle whose union with it grows least. Each call is linear in `max`.
+fn push_rect(rects: &mut Vec<Rect>, mut rect: Rect, max: usize) {
+    loop {
+        while let Some(i) = rects
+            .iter()
+            .position(|other| clip_to(*other, rect).is_some())
+        {
+            rect = rect.union(rects.swap_remove(i));
+        }
+        if rects.len() < max {
+            rects.push(rect);
+            return;
+        }
+        let growth = |other: &Rect| other.union(rect).area() - other.area();
+        let Some(i) =
+            (0..rects.len()).min_by(|&a, &b| growth(&rects[a]).total_cmp(&growth(&rects[b])))
+        else {
+            rects.push(rect);
+            return;
+        };
+        // The union can overlap others, so absorb again.
+        rect = rect.union(rects.swap_remove(i));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kurbo::Rect;
+
+    use super::{Damage, push_rect};
+
+    #[test]
+    fn rects_merge_when_overlapping_or_too_many() {
+        let mut rects = Vec::new();
+        push_rect(&mut rects, Rect::new(0., 0., 10., 10.), 3);
+        push_rect(&mut rects, Rect::new(5., 5., 15., 15.), 3);
+        assert_eq!(rects, [Rect::new(0., 0., 15., 15.)]);
+        for x in [100., 200., 300.] {
+            push_rect(&mut rects, Rect::new(x, 0., x + 10., 10.), 3);
+        }
+        assert_eq!(rects.len(), 3);
+        let total = rects.iter().fold(Rect::ZERO, |a, b| a.union(*b));
+        assert_eq!(total, Rect::new(0., 0., 310., 15.));
+    }
+
+    #[test]
+    fn damage_bounds_clip_to_the_window() {
+        let window = Rect::new(0., 0., 100., 100.);
+        assert_eq!(Damage::Full.bounds(window), Some(window));
+        assert_eq!(Damage::Region(vec![]).bounds(window), None);
+        let damage = Damage::Region(vec![
+            Rect::new(90., 90., 120., 120.),
+            Rect::new(0., 0., 5., 5.),
+        ]);
+        assert_eq!(damage.bounds(window), Some(window));
+        assert!(Damage::Region(vec![]).is_empty());
+    }
+}

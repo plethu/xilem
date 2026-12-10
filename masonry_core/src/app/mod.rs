@@ -3,11 +3,13 @@
 
 //! Types needed for running a Masonry app.
 
+mod damage;
 mod render_root;
 mod subwindow_stack;
 mod tracing_backend;
 mod visual_layers;
 
+pub use damage::{CullingSink, Damage};
 pub use render_root::{RenderRoot, RenderRootOptions, RenderRootSignal, WindowSizePolicy};
 pub use tracing_backend::{
     TracingSubscriberHasBeenSetError, default_tracing_subscriber, try_init_test_tracing,
@@ -15,4 +17,7 @@ pub use tracing_backend::{
 };
 pub use visual_layers::{VisualLayer, VisualLayerKind, VisualLayerPlan};
 
+pub(crate) use damage::{
+    DamageTracker, PaintGeometry, PaintRecord, SLOTS, SlotChange, clip_to, hash_child, scene_bounds,
+};
 pub(crate) use render_root::{MutateCallback, RenderRootState};
