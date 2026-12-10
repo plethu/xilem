@@ -179,6 +179,20 @@ Agent decisions under that direction, 2026-12-10:
     scroll position, which is in its own node. The portals theme's accessibility updates on
     panning moved into the transform theme. Every theme commit now passes clippy (all features)
     and nextest on its own.
+- Moving Writer onto these pieces (plethu/recite#507) added to the series, 2026-12-10:
+  - A `passthrough(child)` view over Masonry's `Passthrough`, in the accessibility properties
+    theme. Writer's group helpers first used `sized_box`, which turns a parent's stretch request
+    into content sizing and broke 15 layout tests; `Passthrough` redirects measurement, as
+    Writer's own `Group` widget did, so a region can carry the properties with no change on
+    screen. Writer's `Group` widget is gone.
+  - `ViewHarness` gained `state_mut`, `harness`/`harness_mut`, `handles_actions`, `root_widget`
+    (the view's own widget inside the window-style root), and a `settle` that delivers pending
+    actions before rebuilding and redraws until nothing new arrives. `xilem` re-exports `testing`.
+  - Moving Writer's `Mounted` onto `ViewHarness` is held back. Three of Writer's undo-history
+    tests pass only when actions are delivered as a batch and the view rebuilt once, as
+    `Mounted` did; xilem's `MasonryDriver`, which Writer runs, rebuilds after each action, as
+    `ViewHarness` does. Four more tests differ for a structural reason not yet found. Both are
+    recorded on plethu/recite#507 to investigate before `Mounted` moves.
 - Each fork's `main` moved onto its integration branch on 2026-12-10 (plethu/xilem `788b327`,
   plethu/accesskit `609814f`), with the old series tips tagged `series-before-xilem-0.5.0` and
   `series-before-accesskit-0.25`. plethu/recite#503 merged on the pre-squash revision, kept
