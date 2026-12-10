@@ -35,6 +35,8 @@ pub use xilem_core as core;
 
 pub mod accessibility;
 pub mod style;
+#[cfg(feature = "testing")]
+pub mod testing;
 pub mod view;
 
 mod any_view;
