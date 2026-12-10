@@ -113,6 +113,9 @@
 //! The following crate [feature flags](https://doc.rust-lang.org/cargo/reference/features.html#dependency-features) are available:
 //!
 //! * `default`: Enables the default features of [Masonry][masonry] and [Masonry Winit][masonry_winit].
+//! * `softbuffer_fallback`: Presents through softbuffer, rasterising with Vello CPU, on hosts without a
+//!   hardware GPU.
+//! * `vello_cpu_multithreading`: Lets the softbuffer fallback rasterise on Vello CPU's worker threads.
 //!
 //! [accesskit_docs]: masonry::accesskit
 //! [Parley]: masonry::parley
