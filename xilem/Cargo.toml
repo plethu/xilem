@@ -33,6 +33,10 @@ name = "android.permission.INTERNET"
 
 [features]
 default = ["masonry/default", "masonry_winit/default"]
+# Presents through softbuffer, rasterising with Vello CPU, on hosts without a hardware GPU.
+softbuffer_fallback = ["masonry_winit/softbuffer_fallback"]
+# Lets the softbuffer fallback rasterise on Vello CPU's worker threads.
+vello_cpu_multithreading = ["masonry_winit/vello_cpu_multithreading"]
 
 [dependencies]
 xilem_core.workspace = true

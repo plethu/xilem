@@ -84,6 +84,8 @@ mod app_driver;
 mod clipboard;
 mod convert_winit_event;
 mod event_loop_runner;
+#[cfg(feature = "softbuffer_fallback")]
+mod software_presenter;
 mod vello_util;
 mod window;
 
