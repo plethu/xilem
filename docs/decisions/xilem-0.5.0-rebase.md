@@ -179,6 +179,8 @@ Agent decisions under that direction, 2026-12-10:
     scroll position, which is in its own node. The portals theme's accessibility updates on
     panning moved into the transform theme. Every theme commit now passes clippy (all features)
     and nextest on its own.
-- Waiting on: moving each fork's `main` onto its integration branch. The old series tips are tagged
-  `series-before-xilem-0.5.0` and `series-before-accesskit-0.25`.
+- Each fork's `main` moved onto its integration branch on 2026-12-10 (plethu/xilem `788b327`,
+  plethu/accesskit `609814f`), with the old series tips tagged `series-before-xilem-0.5.0` and
+  `series-before-accesskit-0.25`. plethu/recite#503 merged on the pre-squash revision, kept
+  reachable by the `recite-503-pin` tag until plethu/recite#506 pins `main`.
 - Then slice 5: cuebook's lab and dapple's lab, once their CI starts jobs again.
