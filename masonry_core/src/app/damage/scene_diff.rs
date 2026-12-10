@@ -1,0 +1,412 @@
+// Copyright 2026 the Xilem Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Conservative bounds of recorded scenes, and of the draws that differ between two of them.
+
+use kurbo::{Rect, Shape};
+
+use super::bounds::{
+    GlyphRunShape, UNBOUNDED, blur_pad, glyph_run_bounds, is_source_over, stroke_pad,
+};
+use super::{SlotChange, clip_to, union};
+use crate::imaging::record::{Clip, Command, Draw, Geometry, Group, Scene};
+
+/// How far the scene diff looks ahead to resynchronise after an inserted or removed draw.
+const RESYNC_WINDOW: usize = 16;
+
+/// Compares a slot's previous scene with its new contents.
+pub(super) fn slot_change(old: &Scene, new: &Scene) -> SlotChange {
+    let tokens = tokenize(new);
+    let bounds = tokens.iter().map(|token| token.effect).fold(None, union);
+    let changed = if old == new {
+        None
+    } else {
+        diff_tokens(old, &tokenize(old), new, &tokens)
+    };
+    SlotChange { bounds, changed }
+}
+
+fn geometry_bounds(geometry: &Geometry) -> Rect {
+    match geometry {
+        Geometry::Rect(rect) => *rect,
+        Geometry::RoundedRect(rect) => rect.rect(),
+        Geometry::Path(path) => path.bounding_box(),
+    }
+}
+
+/// Conservative bounds of one draw, ignoring clips.
+fn draw_bounds(draw: &Draw) -> Option<Rect> {
+    match draw {
+        Draw::Fill {
+            transform,
+            shape,
+            composite,
+            ..
+        } => Some(if is_source_over(*composite) {
+            transform.transform_rect_bbox(geometry_bounds(shape))
+        } else {
+            UNBOUNDED
+        }),
+        Draw::Stroke {
+            transform,
+            stroke,
+            shape,
+            composite,
+            ..
+        } => Some(if is_source_over(*composite) {
+            let pad = stroke_pad(stroke);
+            transform.transform_rect_bbox(geometry_bounds(shape).inflate(pad, pad))
+        } else {
+            UNBOUNDED
+        }),
+        Draw::GlyphRun(run) => {
+            if is_source_over(run.composite) {
+                let shape = GlyphRunShape {
+                    transform: run.transform,
+                    glyph_transform: run.glyph_transform,
+                    font_size: run.font_size,
+                    font_embolden: run.font_embolden,
+                    style: &run.style,
+                };
+                glyph_run_bounds(&shape, run.glyphs.iter().copied())
+            } else {
+                Some(UNBOUNDED)
+            }
+        }
+        Draw::BlurredRoundedRect(draw) => Some(if is_source_over(draw.composite) {
+            let pad = blur_pad(draw.std_dev);
+            draw.transform
+                .transform_rect_bbox(draw.rect.inflate(pad, pad))
+        } else {
+            UNBOUNDED
+        }),
+    }
+}
+
+fn clip_bounds(clip: &Clip) -> Rect {
+    match clip {
+        Clip::Fill {
+            transform, shape, ..
+        } => transform.transform_rect_bbox(geometry_bounds(shape)),
+        Clip::Stroke {
+            transform,
+            shape,
+            stroke,
+        } => {
+            let pad = stroke_pad(stroke);
+            transform.transform_rect_bbox(geometry_bounds(shape).inflate(pad, pad))
+        }
+    }
+}
+
+/// Whether a group's result can reach beyond the draws inside it.
+fn group_spreads(group: &Group) -> bool {
+    !group.filters.as_ref().is_empty() || !is_source_over(group.composite)
+}
+
+/// A scene command the diff compares, with its effect on the window.
+#[derive(Clone, Copy)]
+struct Token<'a> {
+    command: &'a Command,
+    /// Scene-space bounds of the pixels this command can change, within its clips.
+    effect: Option<Rect>,
+}
+
+impl Token<'_> {
+    fn is_draw(&self) -> bool {
+        matches!(self.command, Command::Draw(_))
+    }
+}
+
+/// Reduces a scene to tokens, computing each command's clipped effect.
+///
+/// Context annotations are dropped: they do not affect pixels.
+fn tokenize(scene: &Scene) -> Vec<Token<'_>> {
+    let mut tokens = Vec::with_capacity(scene.commands().len());
+    // The clip bounds, and whether a group whose result spreads beyond its draws is open.
+    let mut stack: Vec<(Rect, bool)> = Vec::new();
+    let mut current = (UNBOUNDED, false);
+    for command in scene.commands() {
+        let effect = match command {
+            Command::PushContext(_) | Command::PopContext => continue,
+            Command::PushClip(id) => {
+                stack.push(current);
+                current.0 = current.0.intersect(clip_bounds(scene.clip(*id)));
+                None
+            }
+            Command::PopClip | Command::PopGroup => {
+                current = stack.pop().unwrap_or((UNBOUNDED, false));
+                None
+            }
+            Command::PushGroup(id) => {
+                stack.push(current);
+                let group = scene.group(*id);
+                if let Some(clip) = &group.clip {
+                    current.0 = current.0.intersect(clip_bounds(clip));
+                }
+                let spreads = group_spreads(group);
+                current.1 |= spreads;
+                // A spreading group changes its whole clip region, even with nothing inside.
+                spreads.then(|| clip_to(UNBOUNDED, current.0)).flatten()
+            }
+            Command::Draw(id) => {
+                let bounds = if current.1 {
+                    Some(UNBOUNDED)
+                } else {
+                    draw_bounds(scene.draw_op(*id))
+                };
+                bounds.and_then(|bounds| clip_to(bounds, current.0))
+            }
+        };
+        tokens.push(Token { command, effect });
+    }
+    tokens
+}
+
+/// Whether two tokens from different scenes have identical effects in identical contexts.
+fn same(old: &Scene, a: &Token<'_>, new: &Scene, b: &Token<'_>) -> bool {
+    match (a.command, b.command) {
+        (Command::Draw(a), Command::Draw(b)) => old.draw_op(*a) == new.draw_op(*b),
+        (Command::PushClip(a), Command::PushClip(b)) => old.clip(*a) == new.clip(*b),
+        (Command::PushGroup(a), Command::PushGroup(b)) => {
+            let (a, b) = (old.group(*a), new.group(*b));
+            a.clip == b.clip
+                && a.filters == b.filters
+                && a.composite == b.composite
+                && match (&a.mask, &b.mask) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => {
+                        a.transform == b.transform && old.mask(a.mask) == new.mask(b.mask)
+                    }
+                    _ => false,
+                }
+        }
+        (Command::PopClip, Command::PopClip) | (Command::PopGroup, Command::PopGroup) => true,
+        _ => false,
+    }
+}
+
+/// Conservative content bounds of a scene, `None` if it draws nothing.
+pub(crate) fn scene_bounds(scene: &Scene) -> Option<Rect> {
+    tokenize(scene)
+        .iter()
+        .map(|token| token.effect)
+        .fold(None, union)
+}
+
+/// Bounds of the pixels that can differ between renderings of two tokenized scenes, `None` if
+/// none can.
+///
+/// The common prefix and suffix are skipped. If the remaining commands have the same clip and
+/// group structure, draws are matched in order within each structural segment, and only unmatched
+/// draws are damaged; otherwise every remaining command is.
+fn diff_tokens(old: &Scene, a: &[Token<'_>], new: &Scene, b: &[Token<'_>]) -> Option<Rect> {
+    let eq = |i: usize, j: usize| same(old, &a[i], new, &b[j]);
+
+    let mut prefix = 0;
+    while prefix < a.len() && prefix < b.len() && eq(prefix, prefix) {
+        prefix += 1;
+    }
+    let mut suffix = 0;
+    while suffix < a.len() - prefix
+        && suffix < b.len() - prefix
+        && eq(a.len() - 1 - suffix, b.len() - 1 - suffix)
+    {
+        suffix += 1;
+    }
+    let mid_a = prefix..a.len() - suffix;
+    let mid_b = prefix..b.len() - suffix;
+
+    let structure_a: Vec<usize> = mid_a.clone().filter(|&i| !a[i].is_draw()).collect();
+    let structure_b: Vec<usize> = mid_b.clone().filter(|&j| !b[j].is_draw()).collect();
+    let same_structure = structure_a.len() == structure_b.len()
+        && structure_a
+            .iter()
+            .zip(&structure_b)
+            .all(|(&i, &j)| eq(i, j));
+
+    let mut damage = None;
+    if !same_structure {
+        for token in a[mid_a].iter().chain(&b[mid_b]) {
+            damage = union(damage, token.effect);
+        }
+        return damage;
+    }
+
+    // Diff the draws between consecutive structural commands.
+    let mut start_a = mid_a.start;
+    let mut start_b = mid_b.start;
+    let ends_a = structure_a.iter().copied().chain([mid_a.end]);
+    let ends_b = structure_b.iter().copied().chain([mid_b.end]);
+    for (end_a, end_b) in ends_a.zip(ends_b) {
+        let (mut i, mut j) = (start_a, start_b);
+        while i < end_a && j < end_b {
+            if eq(i, j) {
+                i += 1;
+                j += 1;
+                continue;
+            }
+            // Resynchronise on the nearest draw that was inserted or removed.
+            let skip = (1..=RESYNC_WINDOW).find_map(|k| {
+                if i + k < end_a && eq(i + k, j) {
+                    Some((k, 0))
+                } else if j + k < end_b && eq(i, j + k) {
+                    Some((0, k))
+                } else {
+                    None
+                }
+            });
+            let (skip_a, skip_b) = skip.unwrap_or((1, 1));
+            for token in &a[i..i + skip_a] {
+                damage = union(damage, token.effect);
+            }
+            for token in &b[j..j + skip_b] {
+                damage = union(damage, token.effect);
+            }
+            i += skip_a;
+            j += skip_b;
+        }
+        for token in a[i..end_a].iter().chain(&b[j..end_b]) {
+            damage = union(damage, token.effect);
+        }
+        start_a = end_a + 1;
+        start_b = end_b + 1;
+    }
+    damage
+}
+
+#[cfg(test)]
+mod tests {
+    use kurbo::{Affine, Rect, Stroke};
+    use peniko::{BlendMode, Color, Compose, Mix};
+
+    use super::{diff_tokens, scene_bounds, tokenize};
+    use crate::imaging::filter::FilterEffectsRef;
+    use crate::imaging::record::Scene;
+    use crate::imaging::{Composite, Filter, GroupRef, Painter};
+
+    const RED: Color = Color::from_rgb8(255, 0, 0);
+    const BLUE: Color = Color::from_rgb8(0, 0, 255);
+
+    fn diff(old: &Scene, new: &Scene) -> Option<Rect> {
+        if old == new {
+            return None;
+        }
+        diff_tokens(old, &tokenize(old), new, &tokenize(new))
+    }
+
+    /// Ten stacked lines, each a filled rectangle; `caret` adds a caret before them.
+    fn lines(changed: Option<usize>, caret: Option<f64>) -> Scene {
+        let mut scene = Scene::new();
+        let mut painter = Painter::new(&mut scene);
+        if let Some(x) = caret {
+            painter.fill_rect(Rect::new(x, 0., x + 1., 10.), BLUE);
+        }
+        for line in 0..10 {
+            let y = f64::from(line) * 20.;
+            let width = if changed == Some(line as usize) {
+                150.
+            } else {
+                100.
+            };
+            painter.fill_rect(Rect::new(0., y, width, y + 10.), RED);
+        }
+        scene
+    }
+
+    #[test]
+    fn identical_scenes_have_no_damage() {
+        assert_eq!(diff(&lines(None, Some(5.)), &lines(None, Some(5.))), None);
+    }
+
+    #[test]
+    fn a_changed_draw_damages_only_itself() {
+        let damage = diff(&lines(None, None), &lines(Some(4), None)).unwrap();
+        assert_eq!(damage, Rect::new(0., 80., 150., 90.));
+    }
+
+    #[test]
+    fn an_inserted_draw_damages_only_itself() {
+        let damage = diff(&lines(None, None), &lines(None, Some(30.))).unwrap();
+        assert_eq!(damage, Rect::new(30., 0., 31., 10.));
+    }
+
+    #[test]
+    fn a_moved_caret_and_an_edited_line_damage_both() {
+        let damage = diff(&lines(None, Some(5.)), &lines(Some(7), Some(40.))).unwrap();
+        // The caret's old and new rectangles, and line 7; lines between them are untouched by
+        // pixels but inside the bounding rectangle.
+        assert_eq!(damage, Rect::new(0., 0., 150., 150.));
+        let caret_only = diff(&lines(None, Some(5.)), &lines(None, Some(40.))).unwrap();
+        assert_eq!(caret_only, Rect::new(5., 0., 41., 10.));
+    }
+
+    #[test]
+    fn structural_changes_damage_the_changed_range() {
+        let old = lines(None, None);
+        let mut new = Scene::new();
+        {
+            let mut painter = Painter::new(&mut new);
+            painter.push_fill_clip(Rect::new(0., 0., 50., 400.));
+            for line in 0..10 {
+                let y = f64::from(line) * 20.;
+                painter.fill_rect(Rect::new(0., y, 100., y + 10.), RED);
+            }
+            painter.pop_clip();
+        }
+        // Every line is now clipped: the whole content changes.
+        assert_eq!(diff(&old, &new).unwrap(), Rect::new(0., 0., 100., 190.));
+    }
+
+    #[test]
+    fn spreading_groups_damage_their_clip() {
+        let make = |color: Color| {
+            let mut scene = Scene::new();
+            let mut painter = Painter::new(&mut scene);
+            painter.push_fill_clip(Rect::new(0., 0., 200., 100.));
+            let blur = [Filter::Blur {
+                std_deviation_x: 4.,
+                std_deviation_y: 4.,
+            }];
+            let group = GroupRef {
+                filters: FilterEffectsRef::Chain(&blur),
+                ..GroupRef::new()
+            };
+            painter.with_group(group, |painter| {
+                painter.fill_rect(Rect::new(10., 10., 20., 20.), color);
+            });
+            painter.pop_clip();
+            scene
+        };
+        assert_eq!(
+            diff(&make(RED), &make(BLUE)).unwrap(),
+            Rect::new(0., 0., 200., 100.)
+        );
+
+        let mut copy = Scene::new();
+        Painter::new(&mut copy)
+            .fill(Rect::new(10., 10., 20., 20.), RED)
+            .composite(Composite::new(
+                BlendMode::new(Mix::Normal, Compose::Copy),
+                1.,
+            ))
+            .draw();
+        let bounds = scene_bounds(&copy).unwrap();
+        assert!(bounds.contains_rect(Rect::new(-1e6, -1e6, 1e6, 1e6)));
+    }
+
+    #[test]
+    fn strokes_and_transforms_are_bounded() {
+        let mut scene = Scene::new();
+        Painter::new(&mut scene)
+            .stroke(Rect::new(0., 0., 10., 10.), &Stroke::new(4.), RED)
+            .transform(Affine::translate((100., 50.)))
+            .draw();
+        let bounds = scene_bounds(&scene).unwrap();
+        assert!(
+            bounds.contains_rect(Rect::new(98., 48., 112., 62.)),
+            "{bounds:?}"
+        );
+        assert!(bounds.width() < 20., "{bounds:?}");
+    }
+}

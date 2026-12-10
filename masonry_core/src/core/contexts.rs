@@ -1694,6 +1694,7 @@ impl_context_method!(
                 }
 
                 global_state.scene_cache.remove(&state.id);
+                global_state.damage.removed(state.paint_record.as_ref());
                 global_state.remove_widget_timers(state.id);
 
                 if let Some(subwindows) = global_state.attached_subwindows.remove(&state.id) {

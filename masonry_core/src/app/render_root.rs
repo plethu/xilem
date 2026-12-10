@@ -18,8 +18,8 @@ use tree_arena::{ArenaMut, TreeArena};
 use understory_timing::{TimerId, TimerInstant, TimerQueue};
 
 use crate::app::RenderRootSignal::UnhandledTextEvent;
-use crate::app::VisualLayerPlan;
 use crate::app::subwindow_stack::SubwindowStack;
+use crate::app::{DamageTracker, VisualLayerPlan};
 use crate::core::{
     AccessCtx, AccessEvent, BrushIndex, CursorIcon, DefaultProperties, ErasedAction, FromDynWidget,
     Handled, Ime, NewWidget, PointerEvent, PropertiesRef, PropertyArena, PropertyStack,
@@ -159,6 +159,9 @@ pub(crate) struct RenderRootState {
 
     /// Scene cache for the widget tree.
     pub(crate) scene_cache: HashMap<WidgetId, (Scene, Scene, Scene)>,
+
+    /// Where each widget painted in the previous frame, used to compute damage.
+    pub(crate) damage: DamageTracker,
 
     // TODO - Add garbage collection.
     /// Map from widget tags to widget ids.
@@ -420,6 +423,7 @@ impl RenderRoot {
                 is_ime_active: false,
                 last_sent_ime_area: INVALID_IME_AREA,
                 scene_cache: HashMap::new(),
+                damage: DamageTracker::default(),
                 widget_tags: HashMap::new(),
                 attached_subwindows: HashMap::new(),
                 attached_subwindows_rev: HashMap::new(),
@@ -496,6 +500,9 @@ impl RenderRoot {
     /// resolved by each widget.
     pub fn set_default_properties(&mut self, default_properties: Arc<DefaultProperties>) {
         self.property_arena.default_properties = default_properties;
+        // Widgets repaint with new properties anyway; report full damage in case a default is
+        // read outside paint.
+        self.global_state.damage.invalidate();
 
         // Mark the whole tree for the update-properties pass: `needs_update_props`
         // so the pass descends to every node, `request_update_props` to enter the
@@ -1074,6 +1081,7 @@ impl RenderRoot {
 
         let root_node = self.widget_arena.get_node_mut(self.root_id());
         request_render_all_in(root_node);
+        self.global_state.damage.invalidate();
         self.global_state
             .emit_signal(RenderRootSignal::RequestRedraw);
     }
