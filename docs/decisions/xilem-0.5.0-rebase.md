@@ -151,6 +151,34 @@ Agent decisions under that direction, 2026-12-10:
   and CPU work: Writer's edit-to-paint and CPU figures under `MASONRY_PRESENTER=softbuffer` against
   plethu/recite#283, and blessing Writer's gallery on the new toolkit. The CPU rendering themes
   stay unfinished until the figures are recorded here.
+- Fork issues worked before `main` moves, 2026-12-10. Allie asked for as many of the fork's open
+  issues resolved here as possible, each designed the way upstream would want it, with the apps
+  adapting rather than the fork keeping app-shaped APIs.
+  - #16, Flex shrink: `FlexParams::with_shrink`, CSS `flex-shrink` with an auto basis, opt-in,
+    clamped at `MinContent`, shared by layout and cross-axis measurement. In the layout theme.
+  - #13, label line cap: `Label::with_max_lines` and the view's `max_lines`, ending in an ellipsis
+    found by a binary search over the last kept line's clusters, with the full text kept for
+    assistive technology. In the text views theme. A cost test holds the search to a few shapes.
+  - #14, semantics: four more core properties (`AccessibleHidden`, `AccessibleLevel`,
+    `AccessibleLive`, `AccessibleModal`) rather than a wrapper widget, a `disabled(bool, child)`
+    view for inert content, and `AccessibilityProperties` so `TextInput` forwards without naming
+    them. The fork's own `Label::set_accessibility_hidden` and the label view's
+    `accessibility_hidden` go in favour of the property; upstream's `Label::accessibility_hidden`
+    builder stays, to keep the diff from upstream small.
+  - #15, view testing: `xilem::testing::ViewHarness` behind a `testing` feature, as its own theme
+    after CPU rendering, plus `TestHarness::accessibility_click_on` flushing its actions.
+  - #17 evaluated: Writer keeps `NumberField` (Masonry's `StepInput` lacks numeric value and
+    range for assistive technology, `SetValue`, bound-aware actions and a view), `reveal_focused`
+    for focus it moves itself, and `FitContent` (it sizes the portal around its content, which
+    `content_fits` doesn't). Its radio and modal Tab handling may go once it uses roving radios
+    and `disabled`.
+  - `test_util` moved into the accessibility properties theme, whose `disabled` test uses it.
+  - Checking each theme commit in its own target directory found upstream's
+    `portal_accessibility_node_exposes_scroll` failing from the transform theme until the
+    portals theme: rebuilding only where a widget's own transform changed misses a portal's
+    scroll position, which is in its own node. The portals theme's accessibility updates on
+    panning moved into the transform theme. Every theme commit now passes clippy (all features)
+    and nextest on its own.
 - Waiting on: moving each fork's `main` onto its integration branch. The old series tips are tagged
   `series-before-xilem-0.5.0` and `series-before-accesskit-0.25`.
 - Then slice 5: cuebook's lab and dapple's lab, once their CI starts jobs again.
