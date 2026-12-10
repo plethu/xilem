@@ -43,11 +43,22 @@ Agent decisions under that direction, 2026-12-10:
 - The "Vello CPU through wgpu" path is dropped rather than moved out: the softbuffer presenter
   already takes every host whose adapters are all CPU implementations, which is where that path
   applied. A host with a GPU keeps GPU Vello.
-- `PlaceholderTextSize` and `TextInput::with_placeholder_style` are replaced by the placeholder
-  following its field's font, size and line height, which upstream's own TODO in `text_input.rs`
-  asks for. Writer drops its placeholder size settings.
+- `PlaceholderTextSize` is replaced by the `text_input` view giving the placeholder its field's
+  size as well as its font, weight and line height, which upstream's own TODO in `text_input.rs`
+  asks for. Writer drops its placeholder size settings. `TextInput::with_placeholder_style` stays:
+  the view uses it, and it is the build-time counterpart of upstream's `placeholder_mut`. (The
+  first triage wrongly listed it as unused.)
+- The accessibility mechanism is four core properties in `masonry_core::properties`
+  (`AccessibleLabel`, `AccessibleDescription`, `AccessibleRole`, `AccessibleInvalid`), applied to
+  every widget like `Background`, with an `Accessibility` view trait beside `Style`. They apply
+  after the widget builds its node, so the app's choice wins. Allie chose, 2026-12-10, that
+  `TextInput` forwards them to its text area, as upstream already forwards `CaretColor`, rather
+  than apps labelling the inner text area: a label on the outer `GenericContainer` would otherwise
+  be silently ignored. Core owns the list (`is_accessibility_property`), so the forwarding names no
+  property itself.
 - `VirtualScroll::scroll_into_middle` and the view's `reveal_in_middle` become one
-  `scroll_into_view` with an alignment.
+  `scroll_into_view` taking understory's `ScrollAlign`, which `VirtualScroll` already uses, and
+  the view's `reveal_align`.
 - AccessKit: the #715, #741 and disabled-state backports drop (in the 0.5.0 family). Value text is
   replaced by upstream's #891 (`f0a9cb9`) carried unchanged until it is released. Expanded state,
   reachable filtering and filtered exposure are ported.
@@ -90,7 +101,10 @@ Agent decisions under that direction, 2026-12-10:
   clippy and rustfmt pass with Rust 1.100. Writer's AT-SPI regressions still need to run on it in
   slice 4.
 
-- Slice 2: the nine non-rendering themes are replayed onto 0.5.0 with tests ported to
-  `WidgetTag`. Each commit builds on its own; clippy (default and all features) and rustfmt pass.
-  Nextest: 385 of 388 pass. The 3 failures are placeholder snapshots, which the placeholder
-  reshaping resolves.
+- Slice 2: done locally on `integration/xilem-0.5.0`. The nine non-rendering themes are on 0.5.0
+  with tests ported to `WidgetTag`, plus the accessibility properties theme placed before the
+  widget themes. The seven per-widget accessibility APIs, `TextAreaLabel`, `PlaceholderTextSize`
+  and `scroll_into_middle` are gone. Every commit passes clippy with all features; at the tip,
+  rustfmt, default-feature clippy, nextest (389 of 389) and doc tests pass with Rust 1.100.
+  `PLETHU.md` is rewritten when slice 3 lands.
+- Next: slice 3, the CPU presenter.
