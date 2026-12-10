@@ -1,0 +1,81 @@
+# Moving the plethu patch series onto Xilem 0.5.0
+
+Fork-only record for plethu/xilem#2, plethu/accesskit#2 and plethu/copypasta#2. It goes when the
+series is rewritten into `PLETHU.md` on `main`.
+
+## Context
+
+`main` carries ten themed patches on Xilem `dc49687`. Upstream released 0.5.0 (`0762143`) 29
+commits later. The goal (plethu/xilem#1) is to stop forking: each patch either goes upstream,
+moves into the app that needs it, or is dropped once upstream covers it. Replaying the series
+unchanged would carry Writer-shaped APIs forward, so each theme was triaged first.
+
+Targets: Xilem `0762143` (0.5.0, MSRV 1.100), AccessKit's latest release compatible with 0.5.0's
+requirements (`accesskit_unix` 0.24.2, `accesskit_consumer` 0.39.3, release `6d0a5fe`), Copypasta
+0.10.2 (unchanged, so plethu/copypasta needs no move for this).
+
+## Decisions
+
+Allie decided, 2026-12-10:
+
+- **Triage before porting.** Every theme is sorted into: covered upstream (drop), only one app
+  needs it (move to that app), or a general gap (keep, shaped as an upstream proposal). Recite,
+  cuebook and dapple change their own code where needed; the fork carries nothing app-specific.
+- **One accessibility override mechanism.** The seven per-widget accessible name, role and
+  description APIs (Button, RadioButton, Portal, VirtualScroll, Slider and Flex builders, and the
+  `TextAreaLabel` property) become one Masonry mechanism applied in the accessibility pass. It
+  also covers plethu/xilem#14. Writer and cuebook move their call sites.
+- **CPU rendering stays in the fork as an admitted stopgap.** The softbuffer presenter and
+  paint-pass damage regions are redesigned against 0.5.0's `masonry_winit`. `PLETHU.md` must say
+  plainly that this theme is the least aligned with upstream, exists to make Writer usable on
+  GPU-less hosts, and must name the path to similar gains upstream (damage reporting through
+  linebender/xilem#789, CPU presentation through `imaging`).
+
+Agent decisions under that direction, 2026-12-10:
+
+- The "Vello CPU through wgpu" path is dropped rather than moved out: the softbuffer presenter
+  already takes every host whose adapters are all CPU implementations, which is where that path
+  applied. A host with a GPU keeps GPU Vello.
+- `PlaceholderTextSize` and `TextInput::with_placeholder_style` are replaced by the placeholder
+  following its field's font, size and line height, which upstream's own TODO in `text_input.rs`
+  asks for. Writer drops its placeholder size settings.
+- `VirtualScroll::scroll_into_middle` and the view's `reveal_in_middle` become one
+  `scroll_into_view` with an alignment.
+- AccessKit: the #715, #741 and disabled-state backports drop (in the 0.5.0 family). Value text is
+  replaced by upstream's #891 (`f0a9cb9`) carried unchanged until it is released. Expanded state,
+  reachable filtering and filtered exposure are ported.
+- The fork depends on plethu/copypasta by revision in `masonry_winit`, because `main` calls its
+  owned-display constructor and could not build on its own. Apps stop patching Copypasta.
+- Each theme commit builds, passes clippy and keeps its own tests on its own. A test that needs a
+  later theme lives in that later theme.
+
+## Triage
+
+| Theme | Verdict |
+| --- | --- |
+| Host and platform | Keep: exit after an accessibility close, clipboard errors not panicking, Wayland clipboard from the owned display (needs plethu/copypasta#3 upstream first), `flush_signals` for embedders |
+| Accessibility updates | Keep: upstream bug-fix proposal |
+| Text editing | Keep undo and redo, chord rejection, view builders. Reshape placeholders (above). Field labels move to the shared accessibility mechanism |
+| Portals and scrolling | Keep scroll bar normalisation, focusable, `content_fits` (cuebook; see #17 for Writer's `FitContent`), `ScrollThumbColor`. Label moves to the shared mechanism |
+| Buttons and choice controls | Keep key arming and `DisclosureButton` expanded as bug fixes, access state, focusable, `CheckmarkSize`. Role, label and description move to the shared mechanism |
+| Virtual scroll lists | Keep overscan, wheel pass-through and the stash fix. Reshape reveal (above). Label moves to the shared mechanism |
+| Layout | Keep `FlexBasis::Length`, label hiding and the grid measurement fix. Flex role and name move to the shared mechanism |
+| Slider and split values | Keep value text. Slider label moves to the shared mechanism |
+| Focus into view | Keep: WCAG 2.4.11 |
+| CPU rendering | Redesign into the fork as a stopgap (above) |
+
+## Slices
+
+1. AccessKit fork onto release `6d0a5fe`.
+2. Xilem fork: the replayed themes onto 0.5.0 (`integration/xilem-0.5.0`), then the reshaping
+   above, one theme commit each.
+3. Xilem fork: CPU rendering redesign.
+4. Recite's Writer on the new pins (MSRV 1.100, `WidgetTag` tests, Parley 0.12, the reshaped APIs).
+5. cuebook's lab and dapple's lab, each in its own PR.
+
+## Progress
+
+- Slice 2: the nine non-rendering themes are replayed onto 0.5.0 with tests ported to
+  `WidgetTag`. Each commit builds on its own; clippy (default and all features) and rustfmt pass.
+  Nextest: 385 of 388 pass. The 3 failures are placeholder snapshots, which the placeholder
+  reshaping resolves.
