@@ -51,6 +51,9 @@ Agent decisions under that direction, 2026-12-10:
 - AccessKit: the #715, #741 and disabled-state backports drop (in the 0.5.0 family). Value text is
   replaced by upstream's #891 (`f0a9cb9`) carried unchanged until it is released. Expanded state,
   reachable filtering and filtered exposure are ported.
+- AccessKit's build commit that rewrote the patched crates to take `accesskit` from crates.io is
+  dropped. At `6d0a5fe`, `accesskit` is the published 0.25.2 source, so apps patch `accesskit`
+  alongside the other three crates at one revision instead.
 - The fork depends on plethu/copypasta by revision in `masonry_winit`, because `main` calls its
   owned-display constructor and could not build on its own. Apps stop patching Copypasta.
 - Each theme commit builds, passes clippy and keeps its own tests on its own. A test that needs a
@@ -81,6 +84,11 @@ Agent decisions under that direction, 2026-12-10:
 5. cuebook's lab and dapple's lab, each in its own PR.
 
 ## Progress
+
+- Slice 1: done locally on plethu/accesskit `integration/accesskit-0.25` (`609814f`): the consumer
+  and atspi-common themes, upstream #891, and `PLETHU.md`. Consumer, atspi-common and unix tests,
+  clippy and rustfmt pass with Rust 1.100. Writer's AT-SPI regressions still need to run on it in
+  slice 4.
 
 - Slice 2: the nine non-rendering themes are replayed onto 0.5.0 with tests ported to
   `WidgetTag`. Each commit builds on its own; clippy (default and all features) and rustfmt pass.
