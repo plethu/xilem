@@ -136,4 +136,18 @@ Agent decisions under that direction, 2026-12-10:
   nextest 416 of 416. The `calc` example under `MASONRY_PRESENTER=softbuffer` on Wayland logs the
   softbuffer presenter and its screenshot matches the wgpu one. Not yet measured: Writer's
   edit-to-paint and CPU figures against plethu/recite#283, which needs Writer on these pins.
-- Next: rewrite `PLETHU.md`, then slice 4.
+- `PLETHU.md` is rewritten for the series.
+- Slice 4, in progress on plethu/recite `build/xilem-0.5.0` for plethu/recite#501 (local commit
+  `bf7494f1`, unsigned, pins pointing at local checkouts). Writer builds on 0.5.0 and the rebased
+  forks with Rust 1.100; its 1,135 tests pass, including the AT-SPI exposure and state
+  regressions, and its workspace is clippy-clean. Writer changes: accessibility through the core
+  properties and the `Accessibility` trait (builder order matters, since the trait wraps the view),
+  `pane` taking the configured portal, `named_row` taking `disabled`, an effective-role helper for
+  the keyboard code (`AccessibleRole` or the widget's own), `support::access_node` looking nodes up
+  by widget id, `ShapedText` aligning as `Label` does under Parley 0.12, `MasonryState::new` with
+  `VelloRenderer`, and Rust 1.100 lint fixes.
+- Waiting on: force-pushing `integration/xilem-0.5.0` so Writer can pin a revision; Allie's call
+  on the repository toolchain (Writer needs 1.100; the core crates claim 1.96, which nothing checks
+  once the pinned toolchain moves); regenerating the Flatpak `cargo-sources.json`; Writer's
+  edit-to-paint and CPU figures under `MASONRY_PRESENTER=softbuffer` against plethu/recite#283.
+- Then slice 5: cuebook's lab and dapple's lab.
