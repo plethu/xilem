@@ -12,11 +12,12 @@ use copypasta::ClipboardContext;
 use copypasta::ClipboardProvider;
 use copypasta::nop_clipboard::NopClipboardContext;
 use imaging_wgpu::{TextureRenderer, TextureViewTarget};
-use masonry_core::app::{RenderRoot, RenderRootSignal, VisualLayerKind};
+use masonry_core::app::{RenderRoot, RenderRootSignal, VisualLayerKind, VisualLayerPlan};
 use masonry_core::core::keyboard::{Key, KeyState};
 use masonry_core::core::{DefaultProperties, ErasedAction, TextEvent, WindowEvent};
 use masonry_core::imaging::record::{Scene, replay_transformed};
 use masonry_core::kurbo::{Affine, Rect};
+use masonry_core::peniko::Color;
 use masonry_core::util::Instant;
 use tracing::{info, info_span, trace};
 use ui_events_winit::WindowEventTranslation;
@@ -33,7 +34,9 @@ use crate::app::{
     AppDriver, DriverCtx, WgpuContext, WgpuLimits, masonry_resize_direction_to_winit,
     winit_ime_to_masonry,
 };
-use crate::vello_util::{DeviceHandle, RenderContext, RenderSurface};
+#[cfg(feature = "softbuffer_fallback")]
+use crate::software_presenter::{self, SoftwarePresenter};
+use crate::vello_util::{DeviceHandle, RenderContext, RenderSurface, RenderSurfaceError};
 use crate::window::{NewWindow, Window, WindowId};
 
 type DynRenderer = Box<dyn TextureRenderer<TextureTarget = TextureViewTarget>>;
@@ -62,6 +65,11 @@ pub struct MasonryState {
     window_id_to_handle_id: HashMap<WindowId, HandleId>,
 
     surfaces: HashMap<HandleId, RenderSurface>,
+    /// Presents windows instead of wgpu, when the host has no hardware GPU.
+    ///
+    /// At most one of this and `device` is set; neither is until the first window resumes.
+    #[cfg(feature = "softbuffer_fallback")]
+    software: Option<SoftwarePresenter>,
     windows: HashMap<HandleId, Window>,
     /// On Metal, we need to track the state of resize requests to avoid jitter.
     #[cfg(target_os = "macos")]
@@ -305,6 +313,8 @@ impl MasonryState {
             window_id_to_handle_id: HashMap::new(),
             windows: HashMap::new(),
             surfaces: HashMap::new(),
+            #[cfg(feature = "softbuffer_fallback")]
+            software: None,
             #[cfg(target_os = "macos")]
             resized_window: None,
 
@@ -401,7 +411,7 @@ impl MasonryState {
             // If we have at least one window and we haven't initialized
             // our GPU handles, we initialize them now.
             if let Some((_, window)) = self.windows.iter().next()
-                && self.device.is_none()
+                && !self.is_presenter_ready()
             {
                 let handle = window.handle.clone();
                 self.init_device(handle, app_driver);
@@ -425,12 +435,43 @@ impl MasonryState {
         // All surfaces needs to be cleared when suspended.
         // They will be recreated when resumed.
         self.surfaces.clear();
+        #[cfg(feature = "softbuffer_fallback")]
+        if let Some(software) = &mut self.software {
+            software.clear();
+        }
     }
 
-    fn init_device(&mut self, window_handle: Arc<WindowHandle>, app_driver: &mut dyn AppDriver) {
-        assert!(self.device.is_none(), "device already initialized");
+    /// Whether windows can be presented: a wgpu device or the software presenter is ready.
+    fn is_presenter_ready(&self) -> bool {
+        #[cfg(feature = "softbuffer_fallback")]
+        if self.software.is_some() {
+            return true;
+        }
+        self.device.is_some()
+    }
 
-        let device_handle = init_device(&mut self.render_cx, window_handle);
+    /// Prepares the wgpu device, or the software presenter when the host has no hardware GPU.
+    fn init_device(&mut self, window_handle: Arc<WindowHandle>, app_driver: &mut dyn AppDriver) {
+        assert!(!self.is_presenter_ready(), "device already initialized");
+
+        #[cfg(feature = "softbuffer_fallback")]
+        if let Some(reason) = software_presenter::prefer_software(&self.render_cx.instance) {
+            self.software = Some(SoftwarePresenter::new(reason));
+            return;
+        }
+        let device_handle = match init_device(&mut self.render_cx, window_handle) {
+            Ok(device_handle) => device_handle,
+            #[cfg(feature = "softbuffer_fallback")]
+            Err(err) => {
+                tracing::warn!(?err, "Couldn't create a wgpu device for the window");
+                self.software = Some(SoftwarePresenter::new(
+                    software_presenter::Reason::WgpuUnavailable,
+                ));
+                return;
+            }
+            #[cfg(not(feature = "softbuffer_fallback"))]
+            Err(err) => panic!("Couldn't create a wgpu device for the window: {err:?}"),
+        };
 
         let wgpu = WgpuContext {
             instance: &self.render_cx.instance,
@@ -517,6 +558,10 @@ impl MasonryState {
             .remove(&window_id)
             .unwrap_or_else(|| panic!("could not find window for id {window_id:?}"));
         self.surfaces.remove(&window_id);
+        #[cfg(feature = "softbuffer_fallback")]
+        if let Some(software) = &mut self.software {
+            software.remove(window_id);
+        }
         let window = self.windows.remove(&window_id).unwrap();
 
         // HACK: When we exit, on some systems (known to happen with Wayland on KDE),
@@ -546,6 +591,33 @@ impl MasonryState {
 
     // --- MARK: REDRAW
     fn redraw_window(&mut self, handle_id: HandleId) {
+        #[cfg(feature = "softbuffer_fallback")]
+        if let Some(software) = &mut self.software {
+            let _span = info_span!("redraw");
+            let window = self.windows.get_mut(&handle_id).unwrap();
+            let size = window.render_root.size();
+            if size.width == 0 || size.height == 0 {
+                software.remove(handle_id);
+                return;
+            }
+            advance_animation(&mut self.last_anim, window);
+            let (visual_layers, tree_update) = window.render_root.redraw();
+            let composed = compose_window(window, &visual_layers);
+            software.present(
+                &window.handle,
+                &composed,
+                (size.width, size.height),
+                window.handle.scale_factor(),
+                &visual_layers.damage,
+            );
+            #[cfg(feature = "tracy")]
+            drop(self.frame.take());
+            if let Some(tree_update) = tree_update {
+                window.accesskit_adapter.update_if_active(|| tree_update);
+            }
+            return;
+        }
+
         let Some(device) = self.device.as_ref() else {
             tracing::error!("Called MasonryState::redraw before initializing device");
             return;
@@ -585,22 +657,7 @@ impl MasonryState {
             self.surfaces.get_mut(&handle_id).unwrap()
         };
 
-        let now = Instant::now();
-        // TODO: this calculation uses wall-clock time of the paint call, which
-        // potentially has jitter.
-        //
-        // See https://github.com/linebender/druid/issues/85 for discussion.
-        let last = self.last_anim.take();
-        let elapsed = last.map(|t| now.duration_since(t)).unwrap_or_default();
-
-        window
-            .render_root
-            .handle_window_event(WindowEvent::AnimFrame(elapsed));
-
-        // If this animation will continue, store the time.
-        // If a new animation starts, then it will have zero reported elapsed time.
-        let animation_continues = window.render_root.needs_anim();
-        self.last_anim = animation_continues.then_some(now);
+        advance_animation(&mut self.last_anim, window);
 
         #[cfg(target_os = "macos")]
         if self.resized_window == Some(handle_id) {
@@ -609,37 +666,8 @@ impl MasonryState {
         }
 
         let (visual_layers, tree_update) = window.render_root.redraw();
-        let overlays: Vec<_> = visual_layers
-            .overlay_layers()
-            .map(|layer| {
-                let VisualLayerKind::Scene(scene) = &layer.kind else {
-                    unreachable!("overlay_layers only returns scene layers");
-                };
-                (scene, layer.transform)
-            })
-            .collect();
         let size = window.render_root.size();
-        let root_layer = visual_layers
-            .root_layer()
-            .expect("paint should always produce a root layer");
-        let VisualLayerKind::Scene(root_scene) = &root_layer.kind else {
-            unreachable!("root_layer always returns a scene layer");
-        };
-
-        let mut composed = Scene::new();
-        {
-            let mut painter = imaging::Painter::new(&mut composed);
-            painter.fill_rect(
-                Rect::new(0.0, 0.0, f64::from(size.width), f64::from(size.height)),
-                window.base_color,
-            );
-
-            let scale = Affine::scale(window.handle.scale_factor());
-            replay_transformed(root_scene, &mut composed, scale);
-            for (scene, transform) in &overlays {
-                replay_transformed(scene, &mut composed, scale * *transform);
-            }
-        }
+        let composed = compose_window(window, &visual_layers);
 
         Self::render(
             device,
@@ -779,6 +807,7 @@ impl MasonryState {
             return;
         };
 
+        let presenter_ready = self.is_presenter_ready();
         let Some(window) = self.windows.get_mut(&handle_id) else {
             tracing::warn!(
                 ?event,
@@ -788,11 +817,13 @@ impl MasonryState {
             return;
         };
 
-        #[allow(unused_variables, reason = "Used in MacOS only")]
-        let Some(device) = self.device.as_ref() else {
+        if !presenter_ready {
             tracing::error!("Called MasonryState::handle_window_event before initializing device");
             return;
-        };
+        }
+        // Only wgpu-presented windows on macOS need the device here.
+        #[cfg(target_os = "macos")]
+        let device = self.device.as_ref();
 
         let _span = info_span!("window_event", window_id = window.id.trace()).entered();
         #[cfg(feature = "tracy")]
@@ -858,6 +889,7 @@ impl MasonryState {
                     .resized_window
                     .take()
                     .and_then(|id| self.surfaces.get_mut(&id))
+                    && let Some(device) = device
                 {
                     self.render_cx
                         .on_window_resize_state_change(device, surface, false);
@@ -881,7 +913,9 @@ impl MasonryState {
                 #[cfg(target_os = "macos")]
                 {
                     self.resized_window = Some(handle_id);
-                    if let Some(surface) = self.surfaces.get_mut(&handle_id) {
+                    if let Some(surface) = self.surfaces.get_mut(&handle_id)
+                        && let Some(device) = device
+                    {
                         self.render_cx
                             .on_window_resize_state_change(device, surface, true);
                     }
@@ -1204,12 +1238,77 @@ impl MasonryState {
     }
 }
 
-fn init_device(render_cx: &mut RenderContext, handle: Arc<WindowHandle>) -> DeviceHandle {
+fn init_device(
+    render_cx: &mut RenderContext,
+    handle: Arc<WindowHandle>,
+) -> Result<DeviceHandle, RenderSurfaceError> {
     pollster::block_on(
         // Create device using the window's backing surface
         render_cx.create_device(handle),
     )
-    .unwrap()
+}
+
+/// Runs the window's animation frame, timing it from the previous animated frame.
+fn advance_animation(last_anim: &mut Option<Instant>, window: &mut Window) {
+    let now = Instant::now();
+    // TODO: this calculation uses wall-clock time of the paint call, which
+    // potentially has jitter.
+    //
+    // See https://github.com/linebender/druid/issues/85 for discussion.
+    let elapsed = last_anim
+        .take()
+        .map(|t| now.duration_since(t))
+        .unwrap_or_default();
+
+    window
+        .render_root
+        .handle_window_event(WindowEvent::AnimFrame(elapsed));
+
+    // If this animation will continue, store the time.
+    // If a new animation starts, then it will have zero reported elapsed time.
+    *last_anim = window.render_root.needs_anim().then_some(now);
+}
+
+/// Composes a window's visual layers over its base colour, in physical pixels.
+pub(crate) fn compose_window(window: &Window, visual_layers: &VisualLayerPlan) -> Scene {
+    compose_layers(
+        visual_layers,
+        window.base_color,
+        window.render_root.size(),
+        window.handle.scale_factor(),
+    )
+}
+
+/// Composes visual layers over a base colour, scaled to a physical frame of `size`.
+pub(crate) fn compose_layers(
+    visual_layers: &VisualLayerPlan,
+    base_color: Color,
+    size: PhysicalSize<u32>,
+    scale_factor: f64,
+) -> Scene {
+    let root_layer = visual_layers
+        .root_layer()
+        .expect("paint should always produce a root layer");
+    let VisualLayerKind::Scene(root_scene) = &root_layer.kind else {
+        unreachable!("root_layer always returns a scene layer");
+    };
+
+    let mut composed = Scene::new();
+    let mut painter = imaging::Painter::new(&mut composed);
+    painter.fill_rect(
+        Rect::new(0.0, 0.0, f64::from(size.width), f64::from(size.height)),
+        base_color,
+    );
+
+    let scale = Affine::scale(scale_factor);
+    replay_transformed(root_scene, &mut composed, scale);
+    for layer in visual_layers.overlay_layers() {
+        let VisualLayerKind::Scene(scene) = &layer.kind else {
+            unreachable!("overlay_layers only returns scene layers");
+        };
+        replay_transformed(scene, &mut composed, scale * layer.transform);
+    }
+    composed
 }
 
 fn create_surface(
