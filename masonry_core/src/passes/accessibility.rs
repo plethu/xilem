@@ -11,6 +11,7 @@ use crate::core::{
     AccessCtx, DefaultProperties, PropertiesRef, PropertyArena, Widget, WidgetArenaNode, WidgetId,
 };
 use crate::passes::{enter_span_if, recurse_on_children};
+use crate::properties::apply_accessibility_properties;
 
 // --- MARK: BUILD TREE
 fn build_accessibility_tree(
@@ -57,6 +58,7 @@ fn build_accessibility_tree(
             class_set,
         };
         widget.accessibility(&mut ctx, &props, &mut node);
+        apply_accessibility_properties(&props, ctx.property_cache(), &mut node);
 
         let id: NodeId = ctx.widget_state.id.into();
         if ctx.global_state.trace.access {
