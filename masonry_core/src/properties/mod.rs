@@ -3,6 +3,7 @@
 
 //! Core properties.
 
+mod accessibility;
 mod background;
 mod border_color;
 mod border_width;
@@ -15,6 +16,11 @@ pub mod types;
 
 use std::any::TypeId;
 
+pub use accessibility::{
+    AccessibilityProperties, AccessibleDescription, AccessibleHidden, AccessibleInvalid,
+    AccessibleLabel, AccessibleLevel, AccessibleLive, AccessibleModal, AccessibleRole,
+    is_accessibility_property,
+};
 pub use background::*;
 pub use border_color::*;
 pub use border_width::*;
@@ -22,6 +28,8 @@ pub use box_shadow::*;
 pub use corner_radius::*;
 pub use dimensions::*;
 pub use padding::*;
+
+pub(crate) use accessibility::apply_accessibility_properties;
 
 use crate::core::{Property, UpdateCtx};
 
@@ -38,5 +46,7 @@ pub(crate) fn core_property_changed(ctx: &mut UpdateCtx<'_>, property_type: Type
         ctx.request_layout();
     } else if Background::matches(property_type) || BorderColor::matches(property_type) {
         ctx.request_pre_paint();
+    } else if is_accessibility_property(property_type) {
+        ctx.request_accessibility_update();
     }
 }
