@@ -30,6 +30,13 @@ Allie decided, 2026-12-10:
   plainly that this theme is the least aligned with upstream, exists to make Writer usable on
   GPU-less hosts, and must name the path to similar gains upstream (damage reporting through
   linebender/xilem#789, CPU presentation through `imaging`).
+- **The CPU presenter follows 0.5.0's own shape.** Upstream's #1882 says `masonry_winit` should
+  eventually get "a dedicated fallback renderer which imports masonry_cpu (or
+  `imaging::ImageRenderer`) directly". So the presenter takes any `imaging::ImageRenderer`,
+  chosen by the app as `run_with::<Renderer>` chooses the `TextureRenderer`, and draws the same
+  composed scene `redraw_window` builds. No Vello-specific code stays in `masonry_winit`.
+  Damage regions are reported per layer on `VisualLayerPlan`. The theme is done only after
+  Writer's edit-to-paint and CPU figures are re-measured against plethu/recite#283.
 
 Agent decisions under that direction, 2026-12-10:
 
