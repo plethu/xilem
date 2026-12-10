@@ -37,6 +37,8 @@ default = ["masonry/default", "masonry_winit/default"]
 softbuffer_fallback = ["masonry_winit/softbuffer_fallback"]
 # Lets the softbuffer fallback rasterise on Vello CPU's worker threads.
 vello_cpu_multithreading = ["masonry_winit/vello_cpu_multithreading"]
+# Mounts views without a window, for tests and offscreen rendering.
+testing = ["xilem_masonry/testing"]
 
 [dependencies]
 xilem_core.workspace = true

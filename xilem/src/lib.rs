@@ -116,6 +116,8 @@
 //! * `softbuffer_fallback`: Presents through softbuffer, rasterising with Vello CPU, on hosts without a
 //!   hardware GPU.
 //! * `vello_cpu_multithreading`: Lets the softbuffer fallback rasterise on Vello CPU's worker threads.
+//! * `testing`: Exports the `testing` module, which mounts views without a window for tests and
+//!   offscreen rendering.
 //!
 //! [accesskit_docs]: masonry::accesskit
 //! [Parley]: masonry::parley
@@ -152,6 +154,8 @@ pub use winit;
 pub use xilem_core as core;
 pub use xilem_masonry::accessibility;
 pub use xilem_masonry::style;
+#[cfg(feature = "testing")]
+pub use xilem_masonry::testing;
 pub use xilem_masonry::view;
 
 pub use masonry::parley::Alignment as TextAlign;
