@@ -137,17 +137,20 @@ Agent decisions under that direction, 2026-12-10:
   softbuffer presenter and its screenshot matches the wgpu one. Not yet measured: Writer's
   edit-to-paint and CPU figures against plethu/recite#283, which needs Writer on these pins.
 - `PLETHU.md` is rewritten for the series.
-- Slice 4, in progress on plethu/recite `build/xilem-0.5.0` for plethu/recite#501 (local commit
-  `bf7494f1`, unsigned, pins pointing at local checkouts). Writer builds on 0.5.0 and the rebased
-  forks with Rust 1.100; its 1,135 tests pass, including the AT-SPI exposure and state
-  regressions, and its workspace is clippy-clean. Writer changes: accessibility through the core
-  properties and the `Accessibility` trait (builder order matters, since the trait wraps the view),
-  `pane` taking the configured portal, `named_row` taking `disabled`, an effective-role helper for
-  the keyboard code (`AccessibleRole` or the widget's own), `support::access_node` looking nodes up
-  by widget id, `ShapedText` aligning as `Label` does under Parley 0.12, `MasonryState::new` with
-  `VelloRenderer`, and Rust 1.100 lint fixes.
-- Waiting on: force-pushing `integration/xilem-0.5.0` so Writer can pin a revision; Allie's call
-  on the repository toolchain (Writer needs 1.100; the core crates claim 1.96, which nothing checks
-  once the pinned toolchain moves); regenerating the Flatpak `cargo-sources.json`; Writer's
-  edit-to-paint and CPU figures under `MASONRY_PRESENTER=softbuffer` against plethu/recite#283.
-- Then slice 5: cuebook's lab and dapple's lab.
+- Slice 4: done in plethu/recite#503 for plethu/recite#501, pinning this branch at `8446741` and
+  plethu/accesskit at `609814f`, with auto-merge on. Writer builds on 0.5.0 with Rust 1.100; its
+  1,135 tests pass, including the AT-SPI exposure and state regressions, and its workspace is
+  clippy-clean. Writer changes: accessibility through the core properties and the `Accessibility`
+  trait (builder order matters, since the trait wraps the view), `pane` taking the configured
+  portal, `named_row` taking `disabled`, an effective-role helper for the keyboard code
+  (`AccessibleRole` or the widget's own), `support::access_node` looking nodes up by widget id,
+  `ShapedText` aligning as `Label` does under Parley 0.12, and `MasonryState::new` with
+  `VelloRenderer`. Allie chose, 2026-12-10, to move all of Recite to Rust 1.100 and current
+  dependencies in the same change, before 0.3.0.
+- Deferred by Allie, 2026-12-10, to plethu/recite#487 because the machine is busy with other GPU
+  and CPU work: Writer's edit-to-paint and CPU figures under `MASONRY_PRESENTER=softbuffer` against
+  plethu/recite#283, and blessing Writer's gallery on the new toolkit. The CPU rendering themes
+  stay unfinished until the figures are recorded here.
+- Waiting on: moving each fork's `main` onto its integration branch. The old series tips are tagged
+  `series-before-xilem-0.5.0` and `series-before-accesskit-0.25`.
+- Then slice 5: cuebook's lab and dapple's lab, once their CI starts jobs again.
