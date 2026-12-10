@@ -89,3 +89,49 @@ fn node_local_id_to_u64(node_id: FullNodeId) -> u64 {
     let node_id: u128 = node_id.into();
     (node_id >> 64) as u64
 }
+
+#[test]
+fn accessibility_properties_override_the_widget_node() {
+    use accesskit::{Invalid, Role};
+
+    use crate::properties::{
+        AccessibleDescription, AccessibleInvalid, AccessibleLabel, AccessibleRole,
+    };
+    use crate::widgets::{Button, Label};
+
+    let button_tag = WidgetTag::named("button");
+    let button = NewWidget::new(Button::new(Label::new("▸").prepare()))
+        .with_tag(button_tag)
+        .with_props((
+            AccessibleRole::new(Role::Tab),
+            AccessibleLabel::new("Scene one"),
+        ));
+    let mut harness = TestHarness::create(test_property_set(), button);
+    let _ = harness.render();
+
+    let node = harness.access_node(button_tag).unwrap();
+    assert_eq!(node.role(), Role::Tab);
+    assert_eq!(node.label().as_deref(), Some("Scene one"));
+    assert_eq!(node.description(), None);
+    assert_eq!(node.data().invalid(), None);
+
+    // Changing a property rebuilds the node without the widget asking.
+    harness.edit_widget(button_tag, |mut button| {
+        button.insert_prop(AccessibleDescription::new("Opens the scene"));
+        button.insert_prop(AccessibleInvalid::new(true));
+    });
+    let _ = harness.render();
+    let node = harness.access_node(button_tag).unwrap();
+    assert_eq!(node.description().as_deref(), Some("Opens the scene"));
+    assert_eq!(node.data().invalid(), Some(Invalid::True));
+
+    // Removing them restores the widget's own role and name.
+    harness.edit_widget(button_tag, |mut button| {
+        button.remove_prop::<AccessibleRole>();
+        button.remove_prop::<AccessibleLabel>();
+    });
+    let _ = harness.render();
+    let node = harness.access_node(button_tag).unwrap();
+    assert_eq!(node.role(), Role::Button);
+    assert_ne!(node.label().as_deref(), Some("Scene one"));
+}
