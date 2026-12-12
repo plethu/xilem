@@ -5,13 +5,15 @@
 //!
 //! [`ViewHarness`] builds an app's view from its state in Masonry's [`TestHarness`], delivers the
 //! actions its widgets emit and the messages its tasks send, and rebuilds as an app would. Drive
-//! it through [`harness`](ViewHarness::harness), find controls by the name assistive technology
-//! hears, and render frames at any size and scale.
+//! it through [`harness`](ViewHarness::harness), find nodes by the name assistive technology
+//! hears with a [`Query`], and render frames at any size and scale.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Debug;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use accesskit_consumer::{FullNodeId, NodeRef};
+use masonry::accesskit::{Role, TreeId};
 use masonry::core::{Widget, WidgetId, WidgetRef, WidgetTag};
 use masonry::testing::{TestHarness, TestHarnessParams};
 use masonry::theme::default_property_set;
@@ -45,6 +47,177 @@ impl RawProxy for QueueProxy {
     }
 }
 
+/// The name assistive technology gives `node`: a label by its text, anything else by its label
+/// or what labels it, as AccessKit's platform adapters name it.
+fn accessible_name(node: &NodeRef<'_>) -> Option<String> {
+    if node.label_comes_from_value() {
+        node.value()
+    } else {
+        node.label()
+    }
+}
+
+/// Which nodes of a mounted view's accessibility tree a [`ViewHarness`] lookup finds.
+///
+/// Each condition narrows the query, repeated ones included: a node must meet them all. A `&str`
+/// or `String` converts to a query for that exact name, the most common lookup.
+///
+/// A lookup searches the view's own subwindow, the one an app's window shows it in, and finds only
+/// nodes a widget built: not the runs of a text, nor a subwindow a widget opens over the view.
+///
+/// # Example
+///
+/// ```
+/// # use xilem_masonry as xilem;
+/// use xilem::masonry::accesskit::Role;
+/// use xilem::testing::{Query, ViewHarness};
+/// use xilem::view::{button, flex_col, label};
+///
+/// fn starting_with(prefix: &str) -> Query<'_> {
+///     Query::new().name_matching(move |name| name.starts_with(prefix))
+/// }
+///
+/// let mut mounted = ViewHarness::new((), |_: &mut ()| {
+///     flex_col((
+///         button(label("Save draft"), |_: &mut ()| {}),
+///         button(label("Save as…"), |_: &mut ()| {}),
+///     ))
+/// });
+/// assert_eq!(mounted.all(Query::new().role(Role::Button)).len(), 2);
+/// assert_eq!(mounted.all(starting_with("Save")).len(), 2);
+/// let draft = mounted.get("Save draft");
+/// mounted.harness_mut().accessibility_click_on(draft);
+/// ```
+#[derive(Default)]
+pub struct Query<'a> {
+    conditions: Vec<Condition<'a>>,
+    scopes: Vec<WidgetTag<dyn Widget>>,
+}
+
+enum Condition<'a> {
+    Name(String),
+    NameMatching(Box<dyn Fn(&str) -> bool + 'a>),
+    Value(String),
+    ValueMatching(Box<dyn Fn(&str) -> bool + 'a>),
+    Role(Role),
+    Matching(Box<dyn Fn(&NodeRef<'_>) -> bool + 'a>),
+}
+
+impl<'a> Query<'a> {
+    /// A query every shown node meets.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Only nodes named exactly `name`.
+    ///
+    /// Text that names another node, as a caption names its button, has no name of its own: find
+    /// it by [`value`](Self::value).
+    pub fn name(self, name: impl Into<String>) -> Self {
+        self.and(Condition::Name(name.into()))
+    }
+
+    /// Only nodes whose name `matches` accepts, such as a prefix or a part of it.
+    pub fn name_matching(self, matches: impl Fn(&str) -> bool + 'a) -> Self {
+        self.and(Condition::NameMatching(Box::new(matches)))
+    }
+
+    /// Only nodes whose value is exactly `value`: the text a label shows, or what a field holds.
+    pub fn value(self, value: impl Into<String>) -> Self {
+        self.and(Condition::Value(value.into()))
+    }
+
+    /// Only nodes whose value `matches` accepts.
+    pub fn value_matching(self, matches: impl Fn(&str) -> bool + 'a) -> Self {
+        self.and(Condition::ValueMatching(Box::new(matches)))
+    }
+
+    /// Only nodes with `role`.
+    pub fn role(self, role: Role) -> Self {
+        self.and(Condition::Role(role))
+    }
+
+    /// Only nodes `matches` accepts, for any other state, such as being selected.
+    pub fn matching(self, matches: impl Fn(&NodeRef<'_>) -> bool + 'a) -> Self {
+        self.and(Condition::Matching(Box::new(matches)))
+    }
+
+    /// Only nodes inside `scope`, not `scope` itself, such as the controls of one dialog.
+    pub fn within(mut self, scope: WidgetTag<dyn Widget>) -> Self {
+        self.scopes.push(scope);
+        self
+    }
+
+    fn and(mut self, condition: Condition<'a>) -> Self {
+        self.conditions.push(condition);
+        self
+    }
+
+    /// Whether the query asks for a name.
+    fn names(&self) -> bool {
+        self.conditions
+            .iter()
+            .any(|condition| matches!(condition, Condition::Name(_) | Condition::NameMatching(_)))
+    }
+
+    /// Whether `node` meets every condition. `names_another` says whether its text names another
+    /// node, so that it has no name of its own.
+    fn matches(&self, node: &NodeRef<'_>, names_another: bool) -> bool {
+        let text = |text: Option<String>, matches: &dyn Fn(&str) -> bool| {
+            text.is_some_and(|text| matches(&text))
+        };
+        let name = || (!names_another).then(|| accessible_name(node)).flatten();
+        self.conditions.iter().all(|condition| match condition {
+            Condition::Name(expected) => text(name(), &|name| name == expected),
+            Condition::NameMatching(matches) => text(name(), matches),
+            Condition::Value(expected) => text(held_text(node), &|value| value == expected),
+            Condition::ValueMatching(matches) => text(held_text(node), matches),
+            Condition::Role(role) => node.role() == *role,
+            Condition::Matching(matches) => matches(node),
+        })
+    }
+}
+
+/// The text `node` shows or holds: a label's text, or a field's contents, multiline ones included.
+fn held_text(node: &NodeRef<'_>) -> Option<String> {
+    node.value().or_else(|| {
+        node.supports_text_ranges()
+            .then(|| node.document_range().text())
+    })
+}
+
+impl From<&str> for Query<'_> {
+    fn from(name: &str) -> Self {
+        Self::new().name(name)
+    }
+}
+
+impl From<String> for Query<'_> {
+    fn from(name: String) -> Self {
+        Self::new().name(name)
+    }
+}
+
+impl Debug for Query<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut debug = f.debug_tuple("Query");
+        for condition in &self.conditions {
+            match condition {
+                Condition::Name(name) => debug.field(&format_args!("name {name:?}")),
+                Condition::NameMatching(_) => debug.field(&format_args!("name matching")),
+                Condition::Value(value) => debug.field(&format_args!("value {value:?}")),
+                Condition::ValueMatching(_) => debug.field(&format_args!("value matching")),
+                Condition::Role(role) => debug.field(&format_args!("role {role:?}")),
+                Condition::Matching(_) => debug.field(&format_args!("matching")),
+            };
+        }
+        for scope in &self.scopes {
+            debug.field(&format_args!("within {scope:?}"));
+        }
+        debug.finish()
+    }
+}
+
 /// An app's view mounted without a window.
 ///
 /// `logic` builds the view from the state, as the function given to `Xilem::new_simple` does.
@@ -62,11 +235,11 @@ impl RawProxy for QueueProxy {
 /// let mut mounted = ViewHarness::new(0_u32, |count: &mut u32| {
 ///     button(label(format!("Pressed {count} times")), |count: &mut u32| *count += 1)
 /// });
-/// let press = mounted.find_by_name("Pressed 0 times").expect("the button is mounted");
+/// let press = mounted.get("Pressed 0 times");
 /// mounted.harness_mut().accessibility_click_on(press);
 /// mounted.settle();
 /// assert_eq!(*mounted.state(), 1);
-/// assert!(mounted.find_by_name("Pressed 1 times").is_some());
+/// assert!(mounted.try_get("Pressed 1 times").is_some());
 /// ```
 pub struct ViewHarness<State: 'static, Logic> {
     state: State,
@@ -176,38 +349,115 @@ where
         self.ctx.get_id_path(widget).is_some()
     }
 
-    /// The control assistive technology names `name`, if one is shown.
+    /// The one shown node `query` matches.
     ///
-    /// Content hidden from assistive technology is not searched. With several matches, the
-    /// first in reading order is found.
-    pub fn find_by_name(&mut self, name: &str) -> Option<WidgetTag<dyn Widget>> {
-        let _ = self.harness.redraw();
-        let root = self.harness.access_tree().state().root();
-        let mut pending = vec![root];
-        let mut found = None;
-        while let Some(node) = pending.pop() {
-            if node.is_hidden() {
-                continue;
-            }
-            // Named as AccessKit's platform adapters name it: a label by its text,
-            // anything else by its label or what labels it.
-            let node_name = if node.label_comes_from_value() {
-                node.value()
-            } else {
-                node.label()
-            };
-            if node_name.as_deref() == Some(name) {
-                let id: u128 = node.id().into();
-                // The local half of a node id is the id of the widget that built it.
-                found = Some((id >> 64) as u64);
-                break;
-            }
-            let mut children: Vec<_> = node.children().collect();
-            children.reverse();
-            pending.extend(children);
+    /// # Panics
+    ///
+    /// If no shown node matches, or more than one does.
+    #[track_caller]
+    pub fn get<'q>(&mut self, query: impl Into<Query<'q>>) -> WidgetTag<dyn Widget> {
+        let query = query.into();
+        match self.find(&query) {
+            Some(found) => found,
+            None if query.names() => panic!(
+                "no shown node matches {query:?}; text that names another node, such as a \
+                 button's caption, has no name of its own: find it by value"
+            ),
+            None => panic!("no shown node matches {query:?}"),
         }
-        let id = find_widget(self.harness.root_widget().as_dyn(), found?)?;
-        Some(self.harness.make_dyn_tag_for_widget(id))
+    }
+
+    /// The one shown node `query` matches, if any.
+    ///
+    /// # Panics
+    ///
+    /// If more than one shown node matches: a test that means one of several says which.
+    #[track_caller]
+    pub fn try_get<'q>(&mut self, query: impl Into<Query<'q>>) -> Option<WidgetTag<dyn Widget>> {
+        self.find(&query.into())
+    }
+
+    /// Every shown node `query` matches, in reading order.
+    pub fn all<'q>(&mut self, query: impl Into<Query<'q>>) -> Vec<WidgetTag<dyn Widget>> {
+        let widgets = self.find_all(&query.into());
+        widgets
+            .into_iter()
+            .map(|widget| self.harness.make_dyn_tag_for_widget(widget))
+            .collect()
+    }
+
+    #[track_caller]
+    fn find(&mut self, query: &Query<'_>) -> Option<WidgetTag<dyn Widget>> {
+        let found = self.find_all(query);
+        if let [_, _, ..] = found.as_slice() {
+            let described: Vec<_> = found
+                .iter()
+                .map(|widget| describe(&self.harness, *widget))
+                .collect();
+            panic!(
+                "{} shown nodes match {query:?}: {}",
+                found.len(),
+                described.join(", ")
+            );
+        }
+        let widget = found.first()?;
+        Some(self.harness.make_dyn_tag_for_widget(*widget))
+    }
+
+    /// The widgets that built the shown nodes `query` matches, in reading order.
+    fn find_all(&mut self, query: &Query<'_>) -> Vec<WidgetId> {
+        let _ = self.harness.redraw();
+        let mut scopes = Vec::with_capacity(query.scopes.len());
+        for scope in &query.scopes {
+            let Some(scope) = self.harness.render_root().get_widget_with_tag(*scope) else {
+                return Vec::new();
+            };
+            scopes.push(scope.id());
+        }
+        let tree = self.harness.access_tree().state();
+        let node_of = |widget: WidgetId| tree.node_by_tree_local_id(widget.into(), TreeId::ROOT);
+        let root = self.root_widget();
+        let Some(root_node) = node_of(root.id()) else {
+            return Vec::new();
+        };
+        // Each scope as the shown nodes inside it; a node must be inside every one.
+        let mut inside: Option<HashSet<FullNodeId>> = None;
+        for scope in scopes {
+            let Some(scope) = node_of(scope) else {
+                return Vec::new();
+            };
+            let nodes: HashSet<_> = scope
+                .children()
+                .flat_map(shown_nodes)
+                .map(|node| node.id())
+                .collect();
+            inside = Some(match inside {
+                Some(outer) => outer.intersection(&nodes).copied().collect(),
+                None => nodes,
+            });
+        }
+        // A node's id within its tree is the id of the widget that built it. Nodes no widget
+        // built, such as the runs of a text, aren't found.
+        let mut widgets = HashMap::new();
+        collect_widgets(root, &mut widgets);
+        let shown = shown_nodes(root_node);
+        // Text that names another node, as a button's caption does, is part of that node's name
+        // rather than a name of its own, as assistive technology presents it, whatever the scope.
+        let names_another: HashSet<_> = shown
+            .iter()
+            .flat_map(|node| node.labelled_by().map(|label| label.id()))
+            .collect();
+        shown
+            .iter()
+            .filter(|node| {
+                inside
+                    .as_ref()
+                    .is_none_or(|inside| inside.contains(&node.id()))
+            })
+            .filter_map(|node| Some((node, *widgets.get(&node.locate().0.0)?)))
+            .filter(|(node, _)| query.matches(node, names_another.contains(&node.id())))
+            .map(|(_, widget)| widget)
+            .collect()
     }
 
     /// Delivers every queued widget action and task message; whether there were any.
@@ -275,25 +525,51 @@ where
     }
 }
 
-/// The widget under `widget` whose raw id is `raw`.
-fn find_widget(widget: WidgetRef<'_, dyn Widget>, raw: u64) -> Option<WidgetId> {
-    if widget.id().to_raw() == raw {
-        return Some(widget.id());
+/// The nodes under and including `root` that assistive technology is shown, in reading order.
+fn shown_nodes(root: NodeRef<'_>) -> Vec<NodeRef<'_>> {
+    let mut shown = Vec::new();
+    let mut pending = vec![root];
+    while let Some(node) = pending.pop() {
+        // A hidden node's subtree is pruned here, so its own flag is enough.
+        if node.data().is_hidden() {
+            continue;
+        }
+        pending.extend(node.children().rev());
+        shown.push(node);
     }
-    widget
-        .children()
-        .into_iter()
-        .find_map(|child| find_widget(child, raw))
+    shown
+}
+
+/// Every widget under and including `widget`, by its raw id.
+fn collect_widgets(widget: WidgetRef<'_, dyn Widget>, found: &mut HashMap<u64, WidgetId>) {
+    found.insert(widget.id().to_raw(), widget.id());
+    for child in widget.children() {
+        collect_widgets(child, found);
+    }
+}
+
+/// A widget as a failed lookup lists it: its node's role and name.
+fn describe(harness: &TestHarness<Passthrough>, widget: WidgetId) -> String {
+    let tree = harness.access_tree().state();
+    match tree.node_by_tree_local_id(widget.into(), TreeId::ROOT) {
+        Some(node) => match accessible_name(&node) {
+            Some(name) => format!("{:?} {name:?}", node.role()),
+            None => format!("{:?}", node.role()),
+        },
+        None => format!("{widget}"),
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::time::{Duration, Instant};
 
-    use super::ViewHarness;
+    use super::{Query, ViewHarness};
     use crate::accessibility::Accessibility as _;
     use crate::core::fork;
-    use masonry::widgets;
+    use masonry::accesskit::Role;
+    use masonry::widgets::{self, InsertNewline};
 
     use crate::view::{button, flex_col, label, task, text_input};
 
@@ -305,8 +581,236 @@ mod tests {
                 label("Decoration").accessibility_hidden(true),
             ))
         });
-        assert!(mounted.find_by_name("Shown").is_some());
-        assert!(mounted.find_by_name("Decoration").is_none());
+        assert!(mounted.try_get("Shown").is_some());
+        assert!(mounted.try_get("Decoration").is_none());
+    }
+
+    #[test]
+    fn a_caption_is_part_of_its_button_not_a_second_match() {
+        let mut mounted = ViewHarness::new((), |_: &mut ()| button(label("Save"), |_: &mut ()| {}));
+        let button = mounted.root_widget().id();
+        let save = mounted.get("Save");
+        assert_eq!(mounted.harness().get_widget(save).id(), button);
+    }
+
+    #[test]
+    fn a_caption_is_shown_text_when_its_button_has_its_own_name() {
+        let mut mounted = ViewHarness::new((), |_: &mut ()| {
+            button(label("×"), |_: &mut ()| {}).accessible_label("Close")
+        });
+        let button = mounted.root_widget().id();
+        let close = mounted.get("Close");
+        assert_eq!(mounted.harness().get_widget(close).id(), button);
+        let cross = mounted.get(Query::new().value("×"));
+        assert_ne!(mounted.harness().get_widget(cross).id(), button);
+    }
+
+    #[test]
+    #[should_panic(expected = "find it by value")]
+    fn looking_for_a_caption_by_name_points_to_its_value() {
+        let mut mounted = ViewHarness::new((), |_: &mut ()| {
+            button(label("×"), |_: &mut ()| {}).accessible_label("Close")
+        });
+        mounted.get("×");
+    }
+
+    #[test]
+    fn a_caption_is_part_of_its_button_whatever_the_scope() {
+        let mut mounted = ViewHarness::new((), |_: &mut ()| button(label("Save"), |_: &mut ()| {}));
+        let button = mounted.get("Save");
+        assert!(
+            mounted
+                .all(Query::new().name("Save").within(button))
+                .is_empty()
+        );
+        assert_eq!(
+            mounted.all(Query::new().value("Save").within(button)).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_button_named_as_its_caption_reads_is_one_match() {
+        let mut mounted = ViewHarness::new((), |_: &mut ()| {
+            button(label("Save"), |_: &mut ()| {}).accessible_label("Save")
+        });
+        let button = mounted.root_widget().id();
+        let save = mounted.get("Save");
+        assert_eq!(mounted.harness().get_widget(save).id(), button);
+    }
+
+    #[test]
+    fn a_multiline_field_is_found_by_what_it_holds() {
+        let mut mounted = ViewHarness::new((), |_: &mut ()| {
+            text_input("First line".into(), |_: &mut (), _| {})
+                .insert_newline(InsertNewline::OnEnter)
+        });
+        let field = mounted.get(Query::new().value_matching(|text| text.starts_with("First")));
+        assert_eq!(
+            mounted.harness().access_node(field).map(|node| node.role()),
+            Some(Role::MultilineTextInput)
+        );
+    }
+
+    #[test]
+    fn a_scope_that_is_gone_contains_nothing() {
+        let mut mounted = ViewHarness::new(true, |open: &mut bool| {
+            flex_col((
+                open.then(|| {
+                    flex_col((button(label("Close"), |_: &mut bool| {}),))
+                        .accessibility_role(Role::Dialog)
+                        .accessible_label("Settings")
+                }),
+                label("Page"),
+            ))
+        });
+        let dialog = mounted.get("Settings");
+        *mounted.state_mut() = false;
+        mounted.settle();
+        assert!(
+            mounted
+                .try_get(Query::new().name("Close").within(dialog))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn only_nodes_a_widget_built_are_found() {
+        let offered = Cell::new(Vec::new());
+        let mut mounted = ViewHarness::new((), |_: &mut ()| {
+            flex_col((
+                label("Shown"),
+                text_input("Typed".into(), |_: &mut (), _| {}),
+            ))
+        });
+        let everything = Query::new().matching(|node| {
+            let mut roles = offered.take();
+            roles.push(node.role());
+            offered.set(roles);
+            true
+        });
+        let found = mounted.all(everything);
+        let offered = offered.take();
+        let view = mounted.root_widget().id();
+        assert_eq!(
+            mounted.harness().get_widget(found[0]).id(),
+            view,
+            "the view's own widget comes first, not the root around it"
+        );
+        assert!(
+            !offered.contains(&Role::TextRun) && !offered.contains(&Role::Window),
+            "offered {offered:?}"
+        );
+        assert_eq!(found.len(), offered.len(), "offered {offered:?}");
+    }
+
+    #[test]
+    fn each_condition_narrows_the_query() {
+        let mut mounted = ViewHarness::new((), |_: &mut ()| {
+            flex_col((
+                button(label("Save draft"), |_: &mut ()| {}),
+                button(label("Save as…"), |_: &mut ()| {}),
+            ))
+        });
+        let saves = |mounted: &mut ViewHarness<_, _>, query| mounted.all(query).len();
+        assert_eq!(
+            saves(
+                &mut mounted,
+                Query::new().name("Save draft").name("Save as…")
+            ),
+            0
+        );
+        let prefix = "Save";
+        let draft = Query::new()
+            .name_matching(|name| name.starts_with(prefix))
+            .name_matching(|name| name.ends_with("draft"));
+        assert_eq!(saves(&mut mounted, draft), 1);
+        assert!(mounted.try_get(String::from("Save as…")).is_some());
+    }
+
+    #[test]
+    fn a_field_is_found_by_what_it_holds() {
+        let mut mounted = ViewHarness::new(String::from("Draft"), |text: &mut String| {
+            flex_col((
+                label("Title"),
+                text_input(text.clone(), |text: &mut String, typed| *text = typed),
+            ))
+        });
+        let field = mounted.get(Query::new().value("Draft"));
+        assert_eq!(
+            mounted.harness().access_node(field).map(|node| node.role()),
+            Some(Role::TextInput)
+        );
+        assert!(mounted.try_get(Query::new().value("Title")).is_some());
+    }
+
+    #[test]
+    fn finding_every_match_costs_in_proportion_to_the_tree() {
+        // Lookups once walked the widget tree for each match, so a query matching every button
+        // took four times as long per button with four times as many.
+        fn per_button(buttons: usize) -> Duration {
+            let mut mounted = ViewHarness::new((), move |_: &mut ()| {
+                flex_col(
+                    (0..buttons)
+                        .map(|n| button(label(format!("Item {n}")), |_: &mut ()| {}))
+                        .collect::<Vec<_>>(),
+                )
+            });
+            let mut fastest = Duration::MAX;
+            for _ in 0..3 {
+                let start = Instant::now();
+                let found = mounted.all(Query::new().role(Role::Button));
+                fastest = fastest.min(start.elapsed());
+                assert_eq!(found.len(), buttons);
+            }
+            fastest / u32::try_from(buttons).unwrap()
+        }
+        let few = per_button(250);
+        let many = per_button(1000);
+        assert!(
+            many < few * 3,
+            "{many:?} per button among 1000, against {few:?} among 250"
+        );
+    }
+
+    #[test]
+    #[should_panic(
+        expected = r#"2 shown nodes match Query(name "Same"): Label "Same", Label "Same""#
+    )]
+    fn a_name_two_nodes_share_is_ambiguous() {
+        let mut mounted =
+            ViewHarness::new((), |_: &mut ()| flex_col((label("Same"), label("Same"))));
+        mounted.try_get("Same");
+    }
+
+    #[test]
+    fn a_query_within_a_dialog_finds_only_its_controls() {
+        let mut mounted = ViewHarness::new((), |_: &mut ()| {
+            flex_col((
+                button(label("Close"), |_: &mut ()| {}),
+                flex_col((button(label("Close"), |_: &mut ()| {}),))
+                    .accessibility_role(Role::Dialog)
+                    .accessible_label("Settings"),
+            ))
+        });
+        let dialog = mounted.get(Query::new().name("Settings").role(Role::Dialog));
+        let inside = mounted.get(Query::new().name("Close").within(dialog));
+        let ids: Vec<_> = mounted
+            .all("Close")
+            .into_iter()
+            .map(|close| mounted.harness().get_widget(close).id())
+            .collect();
+        assert_eq!(ids.len(), 2);
+        assert_eq!(
+            mounted.harness().get_widget(inside).id(),
+            ids[1],
+            "the dialog's own Close, second in reading order"
+        );
+        assert!(
+            mounted
+                .all(Query::new().name("Settings").within(dialog))
+                .is_empty()
+        );
     }
 
     #[test]
@@ -316,11 +820,11 @@ mod tests {
         });
         "Final".clone_into(mounted.state_mut());
         assert!(
-            mounted.find_by_name("Final").is_none(),
+            mounted.try_get("Final").is_none(),
             "nothing changes before settling"
         );
         mounted.settle();
-        assert!(mounted.find_by_name("Final").is_some());
+        assert!(mounted.try_get("Final").is_some());
     }
 
     #[test]
@@ -336,7 +840,7 @@ mod tests {
         let caption = mounted.harness().get_widget_with_id(button).children()[0].id();
         assert!(mounted.handles_actions(button));
         assert!(!mounted.handles_actions(caption));
-        assert!(mounted.find_by_name("Save").is_some());
+        assert!(mounted.try_get("Save").is_some());
     }
 
     #[test]
@@ -376,6 +880,6 @@ mod tests {
             mounted.settle();
         }
         assert_eq!(*mounted.state(), 7);
-        assert!(mounted.find_by_name("Loaded 7").is_some());
+        assert!(mounted.try_get("Loaded 7").is_some());
     }
 }

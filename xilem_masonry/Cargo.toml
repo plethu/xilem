@@ -18,7 +18,7 @@ targets = []
 [features]
 default = ["masonry/default"]
 # Mounts views without a window, for tests and offscreen rendering.
-testing = ["masonry/testing"]
+testing = ["masonry/testing", "dep:accesskit_consumer"]
 
 [dependencies]
 xilem_core.workspace = true
@@ -27,6 +27,7 @@ smallvec.workspace = true
 tracing.workspace = true
 tokio = { version = "1.50.0", features = ["rt", "rt-multi-thread", "time", "sync"] }
 usvg.workspace = true
+accesskit_consumer = { workspace = true, optional = true }
 
 [dev-dependencies]
 masonry = { workspace = true, features = ["testing"] }
