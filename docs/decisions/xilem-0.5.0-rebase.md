@@ -211,4 +211,15 @@ Agent decisions under that direction, 2026-12-10:
   quadratic in its matches, captions hidden or counted twice, results changing with scope, and
   repeated conditions replacing each other. All were fixed before landing. The change sits on top of
   `main` as its own commit, so `main` is not rewritten and Writer's pinned revisions stay reachable.
+- Fixed two view harness faults found during Writer's move onto `ViewHarness` (plethu/recite#507)
+  on 2026-12-12. Lookups matched generic containers that assistive technology ignores, so a named
+  text input matched twice. `TestHarness::redraw` left the actions submitted by its passes unqueued
+  until the next input, so a virtual list opened by a rebuild never loaded its items. The same move
+  added `ViewHarness::wait_for_message` and `ViewHarness::settle_with`, so Writer's gallery can
+  wait for its live workers' replies and run its native host's keyboard upkeep where the host runs
+  it, rather than keep its own proxy and settle loop. PLETHU.md describes all four changes, and
+  each has a test. Two adversarial reviews found a focused container hidden from lookups, a skipped
+  render snapshot that redrew another way, and an upkeep that never saw what input did before the
+  input's actions arrived, unlike the host's; all three were fixed before landing. All four changes
+  sit together on top of `main` in their own commit.
 - Then slice 5: cuebook's lab and dapple's lab, once their CI starts jobs again.
