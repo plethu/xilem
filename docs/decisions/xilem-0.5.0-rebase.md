@@ -205,4 +205,10 @@ Agent decisions under that direction, 2026-12-10:
   cannot wait on that discussion. It sits on top of `main` as its own commit rather than being
   folded into the flex and grid sizing theme, so `main` is not rewritten and the revisions Writer
   has pinned stay reachable.
+- Extended the view harness theme (#15) for plethu/recite#507 on 2026-12-12. `ViewHarness` now finds
+  nodes with `get`, `try_get` and `all` over a `Query` instead of `find_by_name`, following Testing
+  Library and egui_kittest; PLETHU.md gives the rules. An adversarial review found a lookup
+  quadratic in its matches, captions hidden or counted twice, results changing with scope, and
+  repeated conditions replacing each other. All were fixed before landing. The change sits on top of
+  `main` as its own commit, so `main` is not rewritten and Writer's pinned revisions stay reachable.
 - Then slice 5: cuebook's lab and dapple's lab, once their CI starts jobs again.
