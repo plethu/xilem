@@ -12,7 +12,7 @@ use crate::core::{
     PropertiesRef, RegisterCtx, UpdateCtx, UsesProperty, Widget, WidgetId, WidgetMut, WidgetPod,
 };
 use crate::imaging::Painter;
-use crate::kurbo::{Axis, Size};
+use crate::kurbo::{Axis, Point, Size};
 use crate::layout::{AsUnit, LayoutSize, LenDef, LenReq, Length};
 use crate::properties::Gap;
 use crate::properties::types::{CrossAxisAlignment, MainAxisAlignment};
@@ -134,6 +134,18 @@ enum Child {
         ///
         /// Only [`shrink_bases`] reads and writes it.
         shrink_floor: Option<Length>,
+        /// Ephemeral main-axis length, written by [`Flex::main_lengths`].
+        ///
+        /// It is a logic error to read this value before writing to it in the same method.
+        main_resolved: Length,
+        /// Ephemeral border-box size, written by [`Flex::arrange`].
+        ///
+        /// It is a logic error to read this value before writing to it in the same method.
+        size_resolved: Size,
+        /// Ephemeral origin in the content-box, written by [`Flex::place`].
+        ///
+        /// It is a logic error to read this value before writing to it in the same method.
+        origin_resolved: Point,
     },
     Spacer {
         flex: f64,
@@ -676,6 +688,9 @@ fn new_child(params: impl Into<FlexParams>, child: WidgetPod<dyn Widget>) -> Chi
         basis: params.basis,
         basis_resolved: Length::ZERO,
         shrink_floor: None,
+        main_resolved: Length::ZERO,
+        size_resolved: Size::ZERO,
+        origin_resolved: Point::ZERO,
     }
 }
 
@@ -809,6 +824,328 @@ fn get_spacing(alignment: MainAxisAlignment, extra: f64, child_count: usize) -> 
         }
     }
     (space_before, space_between)
+}
+
+/// Whether `alignment` aligns a row's children by their baselines.
+fn is_baseline(alignment: CrossAxisAlignment) -> bool {
+    matches!(
+        alignment,
+        CrossAxisAlignment::FirstBaseline | CrossAxisAlignment::LastBaseline
+    )
+}
+
+// --- MARK: ARRANGE
+// Measuring baselines and laying out share these steps, so that what one answers the other does.
+impl Flex {
+    /// Sizes every child for a content-box of `size` and returns the free main-axis space to
+    /// put `(before, between)` widgets.
+    ///
+    /// Widgets' border-box sizes go into `size_resolved` and spacers' lengths into
+    /// `length_resolved`. `compute_length` is the context's [`MeasureCtx::compute_length`] or
+    /// [`LayoutCtx::compute_length`].
+    fn arrange(
+        &mut self,
+        size: Size,
+        gap_length: f64,
+        mut compute_length: impl FnMut(
+            &mut WidgetPod<dyn Widget>,
+            LenDef,
+            LayoutSize,
+            Axis,
+            Option<Length>,
+        ) -> Length,
+    ) -> (f64, f64) {
+        let gap_count = self.children.len().saturating_sub(1);
+
+        let main = self.direction;
+        let cross = main.cross();
+        let cross_space = size.get_coord(cross).px();
+        let cross_alignment = self.cross_alignment;
+
+        let main_space_for_children = (size.get_coord(main) - gap_count as f64 * gap_length)
+            .max(0.)
+            .px();
+        // Resolve bases.
+        for child in &mut self.children {
+            match child {
+                Child::Widget {
+                    widget,
+                    flex,
+                    basis,
+                    basis_resolved,
+                    ..
+                } => {
+                    *basis_resolved = match effective_basis(*basis, *flex) {
+                        // Basis is always resolved with a MaxContent fallback
+                        FlexBasis::Auto => compute_length(
+                            widget,
+                            LenDef::MaxContent,
+                            size.into(),
+                            main,
+                            Some(cross_space),
+                        ),
+                        // TODO: When min/max constraints become a real thing,
+                        //      then need to account for them here.
+                        FlexBasis::Zero => Length::ZERO,
+                        FlexBasis::Length(length) => length,
+                    };
+                }
+                Child::Spacer {
+                    basis,
+                    basis_resolved,
+                    ..
+                } => *basis_resolved = *basis,
+            }
+        }
+
+        let main_space = self.main_lengths(main_space_for_children, |widget| {
+            compute_length(
+                widget,
+                LenDef::MinContent,
+                size.into(),
+                main,
+                Some(cross_space),
+            )
+        });
+
+        for child in &mut self.children {
+            if let Child::Widget {
+                widget,
+                alignment,
+                main_resolved,
+                size_resolved,
+                ..
+            } = child
+            {
+                let cross_auto = match alignment.unwrap_or(cross_alignment) {
+                    // Cross stretch is merely an auto fallback, not an immediate choice.
+                    // That means that an explicit child length will override it, matching web.
+                    CrossAxisAlignment::Stretch => LenDef::Fixed(cross_space),
+                    // Aligned by its baselines, a row's child is as tall as its content, as in
+                    // CSS, so its baselines don't depend on the row's height.
+                    alignment if main == Axis::Horizontal && is_baseline(alignment) => {
+                        LenDef::MaxContent
+                    }
+                    _ => LenDef::FitContent(cross_space),
+                };
+                let child_cross_length =
+                    compute_length(widget, cross_auto, size.into(), cross, Some(*main_resolved));
+                *size_resolved = main.pack_size(main_resolved.get(), child_cross_length.get());
+            }
+        }
+
+        // We only distribute free space around widgets, not spacers.
+        let widget_count = self
+            .children
+            .iter()
+            .filter(|child| child.is_widget())
+            .count();
+        get_spacing(self.main_alignment, main_space.get(), widget_count)
+    }
+
+    /// Shares `space`, the main length left for children once gaps are taken out, among the
+    /// children with resolved bases, and returns what remains unused.
+    ///
+    /// Bases that don't fit shrink first; then each flexible child gets its share of the space the
+    /// bases leave. Widgets' lengths go into `main_resolved` and spacers' into `length_resolved`.
+    /// `min_content` gives a widget's `MinContent` main length, as far as a shrinking child goes.
+    fn main_lengths(
+        &mut self,
+        space: Length,
+        min_content: impl FnMut(&mut WidgetPod<dyn Widget>) -> Length,
+    ) -> Length {
+        shrink_bases(&mut self.children, space, min_content);
+        let mut unused = self.children.iter().fold(space, |space, child| {
+            space.saturating_sub(child.basis_resolved())
+        });
+        let flex_sum: f64 = self
+            .children
+            .iter()
+            .map(|child| match child {
+                Child::Widget { flex, .. } | Child::Spacer { flex, .. } => *flex,
+            })
+            .sum();
+        // The amount of space per one flex factor.
+        let flex_fraction = if flex_sum > 0. {
+            unused.get() / flex_sum
+        } else {
+            0.
+        };
+        for child in &mut self.children {
+            let (flex, basis, length) = match child {
+                Child::Widget {
+                    flex,
+                    basis_resolved,
+                    main_resolved,
+                    ..
+                } => (*flex, *basis_resolved, main_resolved),
+                Child::Spacer {
+                    flex,
+                    basis_resolved,
+                    length_resolved,
+                    ..
+                } => (*flex, *basis_resolved, length_resolved),
+            };
+            // Currently we just decide the space distribution in one go.
+            // When min/max style constraints get implemented,
+            // this distribution will need to evolve into a looped solver.
+            *length = basis.saturating_add((flex * flex_fraction).px());
+            unused = unused.saturating_sub(length.saturating_sub(basis));
+        }
+        unused
+    }
+
+    /// Places the arranged children in a content-box of `size`, writing `origin_resolved`, and
+    /// returns the shared `(ascent, descent)` of a row's first and last baseline groups.
+    ///
+    /// `baselines` gives a child's border-box-relative `(first, last)` baselines at its size.
+    fn place(
+        &mut self,
+        size: Size,
+        gap_length: f64,
+        (space_before, space_between): (f64, f64),
+        mut baselines: impl FnMut(&mut WidgetPod<dyn Widget>, Size) -> (f64, f64),
+    ) -> (Option<f64>, Option<f64>) {
+        let main = self.direction;
+        let cross = main.cross();
+        let cross_space = size.get_coord(cross);
+
+        // Determine the shared cross alignment baselines.
+        // As we currently only support the horizontal-tb writing mode, we do it only for rows.
+        let mut alignment_ascent: Option<f64> = None;
+        let mut alignment_descent: Option<f64> = None;
+        if main == Axis::Horizontal {
+            for child in &mut self.children {
+                if let Child::Widget {
+                    widget,
+                    alignment,
+                    size_resolved,
+                    ..
+                } = child
+                {
+                    match alignment.unwrap_or(self.cross_alignment) {
+                        CrossAxisAlignment::FirstBaseline => {
+                            let (first_baseline, _) = baselines(widget, *size_resolved);
+                            alignment_ascent = Some(
+                                alignment_ascent
+                                    .unwrap_or(first_baseline)
+                                    .max(first_baseline),
+                            );
+                        }
+                        CrossAxisAlignment::LastBaseline => {
+                            let (_, last_baseline) = baselines(widget, *size_resolved);
+                            let descent = size_resolved.get_coord(cross) - last_baseline;
+                            alignment_descent =
+                                Some(alignment_descent.unwrap_or(descent).max(descent));
+                        }
+                        _ => (),
+                    }
+                }
+            }
+        }
+
+        // Distribute free space and place children
+        let mut main_offset = space_before;
+        let mut previous_was_widget = false;
+        for child in &mut self.children {
+            match child {
+                Child::Widget {
+                    widget,
+                    alignment,
+                    size_resolved,
+                    origin_resolved,
+                    ..
+                } => {
+                    if previous_was_widget {
+                        main_offset += space_between;
+                    }
+
+                    let child_size = *size_resolved;
+                    let alignment = alignment.unwrap_or(self.cross_alignment);
+                    let child_origin_cross = match alignment {
+                        CrossAxisAlignment::FirstBaseline if main == Axis::Horizontal => {
+                            let (first_baseline, _) = baselines(widget, child_size);
+                            alignment_ascent.unwrap() - first_baseline
+                        }
+                        CrossAxisAlignment::LastBaseline if main == Axis::Horizontal => {
+                            let (_, last_baseline) = baselines(widget, child_size);
+                            let descent = child_size.get_coord(cross) - last_baseline;
+                            let end_gap = alignment_descent.unwrap() - descent;
+                            let cross_unused = cross_space - child_size.get_coord(cross);
+                            cross_unused - end_gap
+                        }
+                        _ => {
+                            let cross_unused = cross_space - child_size.get_coord(cross);
+                            alignment.offset(cross_unused)
+                        }
+                    };
+
+                    *origin_resolved = main.pack_point(main_offset, child_origin_cross);
+
+                    main_offset += child_size.get_coord(main);
+                    main_offset += gap_length;
+                    previous_was_widget = true;
+                }
+                Child::Spacer {
+                    length_resolved, ..
+                } => {
+                    main_offset += length_resolved.get();
+                    main_offset += gap_length;
+                    previous_was_widget = false;
+                }
+            }
+        }
+
+        (alignment_ascent, alignment_descent)
+    }
+
+    /// Derives this container's own content-box-relative `(first, last)` baselines from the
+    /// `(ascent, descent)` that [`place`](Self::place) returned, or `None` without widgets.
+    ///
+    /// `derive` gives the baselines a placed child lends this container, as
+    /// [`LayoutCtx::derive_baselines`] would set them, from its size and origin.
+    fn own_baselines(
+        &mut self,
+        size: Size,
+        (ascent, descent): (Option<f64>, Option<f64>),
+        mut derive: impl FnMut(&mut WidgetPod<dyn Widget>, Size, Point) -> (f64, f64),
+    ) -> Option<(f64, f64)> {
+        let cross_length = size.get_coord(self.direction.cross());
+        // The logic here aims to fairly closely match the CSS Flexbox spec.
+        match (ascent, descent) {
+            // If there is both a first baseline and a last baseline alignment group,
+            // then use the corresponding shared alignment baselines as our own.
+            (Some(ascent), Some(descent)) => Some((ascent, cross_length - descent)),
+            // If there's only a first baseline alignment group, use it for both our baselines.
+            (Some(ascent), None) => Some((ascent, ascent)),
+            // If there's only a last baseline alignment group, use it for both our baselines.
+            (None, Some(descent)) => {
+                let baseline = cross_length - descent;
+                Some((baseline, baseline))
+            }
+            // If there are no baseline alignment groups then derive it from specific children.
+            // We use the startmost/endmost children. This is easier to implement
+            // and provides more stable baselines, however it does mean that
+            // the baselines won't necessarily match visual first/last baselines.
+            (None, None) => {
+                let mut widgets = self.children.iter_mut().filter_map(|child| match child {
+                    Child::Widget {
+                        widget,
+                        size_resolved,
+                        origin_resolved,
+                        ..
+                    } => Some((widget, *size_resolved, *origin_resolved)),
+                    Child::Spacer { .. } => None,
+                });
+                let (widget, size, origin) = widgets.next()?;
+                let (first_baseline, mut last_baseline) = derive(widget, size, origin);
+                if let Some((widget, size, origin)) = widgets.last() {
+                    (_, last_baseline) = derive(widget, size, origin);
+                }
+                Some((first_baseline, last_baseline))
+            }
+        }
+    }
 }
 
 impl UsesProperty<Gap> for Flex {}
@@ -1025,65 +1362,65 @@ impl Widget for Flex {
             // If we know the main axis space then we can distribute it to children.
             // This is important, because some widgets need it for accurate measurement.
             // For example text uses it to set max advance.
-            let gap_lengths = (gap_count as f64 * gap_length).px();
+            // Layout shares main space the same way, so a child is measured at its length there.
+            let main_known = main_space.is_some();
             if let Some(main_space) = main_space {
-                shrink_bases(
-                    &mut self.children,
-                    main_space.saturating_sub(gap_lengths),
-                    |widget| {
-                        ctx.compute_length(
-                            widget,
-                            LenDef::MinContent,
-                            context_size,
-                            main,
-                            cross_space,
-                        )
-                    },
-                );
+                let gap_lengths = (gap_count as f64 * gap_length).px();
+                self.main_lengths(main_space.saturating_sub(gap_lengths), |widget| {
+                    ctx.compute_length(widget, LenDef::MinContent, context_size, main, cross_space)
+                });
             }
-            let flex_fraction = main_space.map(|mut main_space| {
-                // Sum flex factors and subtract bases from main space.
-                let mut flex_sum = 0.;
-                for child in &mut self.children {
-                    match child {
-                        Child::Widget {
-                            flex,
-                            basis_resolved,
-                            ..
-                        }
-                        | Child::Spacer {
-                            flex,
-                            basis_resolved,
-                            ..
-                        } => {
-                            flex_sum += *flex;
-                            main_space = main_space.saturating_sub(*basis_resolved);
-                        }
-                    }
-                }
 
-                main_space = main_space.saturating_sub(gap_lengths);
-
-                // Calculate the flex fraction, i.e. the amount of space per one flex factor
-                if flex_sum > 0. {
-                    main_space.get() / flex_sum
-                } else {
-                    0.
-                }
-            });
+            // Children aligned by their baselines extend the row by how far they reach once
+            // aligned: the deepest first baseline plus the deepest extent below one, and the
+            // deepest extent below a last baseline plus the deepest last baseline above it.
+            let (mut first_ascent, mut first_descent) = (0_f64, 0_f64);
+            let (mut last_ascent, mut last_descent) = (0_f64, 0_f64);
 
             // Calculate the total space needed for all children
             for child in &mut self.children {
                 match child {
                     Child::Widget {
                         widget,
-                        flex,
-                        basis_resolved,
+                        alignment,
+                        main_resolved,
                         ..
                     } => {
-                        let child_main_length = flex_fraction.map(|flex_fraction| {
-                            basis_resolved.saturating_add((*flex * flex_fraction).px())
-                        });
+                        let child_main_length = main_known.then_some(*main_resolved);
+                        let alignment = alignment.unwrap_or(self.cross_alignment);
+                        if main == Axis::Horizontal && is_baseline(alignment) {
+                            // As `arrange` sizes it, at the height of its content. Without the
+                            // row's width its length in layout is unknown, so it is measured at
+                            // the width it would take alone.
+                            let child_main_length = child_main_length.unwrap_or_else(|| {
+                                ctx.compute_length(
+                                    widget,
+                                    LenDef::MaxContent,
+                                    context_size,
+                                    main,
+                                    None,
+                                )
+                            });
+                            let child_cross_length = ctx.compute_length(
+                                widget,
+                                LenDef::MaxContent,
+                                context_size,
+                                cross,
+                                Some(child_main_length),
+                            );
+                            let child_size =
+                                main.pack_size(child_main_length.get(), child_cross_length.get());
+                            let (first, last) = ctx.compute_baselines(widget, child_size);
+                            if alignment == CrossAxisAlignment::FirstBaseline {
+                                first_ascent = first_ascent.max(first);
+                                first_descent = first_descent.max(child_cross_length.get() - first);
+                            } else {
+                                last_ascent = last_ascent.max(last);
+                                last_descent = last_descent.max(child_cross_length.get() - last);
+                            }
+                            length = length.max(child_cross_length);
+                            continue;
+                        }
                         let cross_auto = len_req.into();
 
                         let child_cross_length = ctx.compute_length(
@@ -1100,6 +1437,9 @@ impl Widget for Flex {
                     Child::Spacer { .. } => (),
                 }
             }
+            length = length
+                .max((first_ascent + first_descent).px())
+                .max((last_ascent + last_descent).px());
 
             // Gaps don't contribute to the cross axis
         }
@@ -1107,316 +1447,65 @@ impl Widget for Flex {
         min_result.max(length)
     }
 
+    fn measure_baselines(
+        &mut self,
+        ctx: &mut MeasureCtx<'_>,
+        props: &PropertiesRef<'_>,
+        size: Size,
+    ) -> Option<(f64, f64)> {
+        let cache = ctx.property_cache();
+        let gap_length = props.get::<Gap>(cache).gap.get();
+
+        let spacing = self.arrange(size, gap_length, |widget, auto, context, axis, cross| {
+            ctx.compute_length(widget, auto, context, axis, cross)
+        });
+        let shared = self.place(size, gap_length, spacing, |widget, size| {
+            ctx.compute_baselines(widget, size)
+        });
+        self.own_baselines(size, shared, |widget, size, origin| {
+            ctx.derived_baselines(widget, size, origin)
+        })
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, props: &PropertiesRef<'_>, size: Size) {
         let cache = ctx.property_cache();
-        let gap = props.get::<Gap>(cache);
-        let gap_length = gap.gap.get();
-        let gap_count = self.children.len().saturating_sub(1);
+        let gap_length = props.get::<Gap>(cache).gap.get();
 
-        let main = self.direction;
-        let cross = main.cross();
-        let cross_space = size.get_coord(cross).px();
-
-        let main_space_for_children = (size.get_coord(main) - gap_count as f64 * gap_length)
-            .max(0.)
-            .px();
-        let mut flex_sum = 0.;
-
-        // Helper function to calculate child size when main length is decided
-        let compute_child_size =
-            |ctx: &mut LayoutCtx<'_>,
-             child: &mut WidgetPod<dyn Widget + 'static>,
-             child_main_length: Length,
-             alignment: &Option<CrossAxisAlignment>| {
-                let cross_auto = match alignment.unwrap_or(self.cross_alignment) {
-                    // Cross stretch is merely an auto fallback, not an immediate choice.
-                    // That means that an explicit child length will override it, matching web.
-                    CrossAxisAlignment::Stretch => LenDef::Fixed(cross_space),
-                    _ => LenDef::FitContent(cross_space),
-                };
-
-                let child_cross_length = ctx.compute_length(
-                    child,
-                    cross_auto,
-                    size.into(),
-                    cross,
-                    Some(child_main_length),
-                );
-
-                main.pack_size(child_main_length.get(), child_cross_length.get())
-            };
-
-        // Sum flex factors and resolve bases.
-        for child in &mut self.children {
-            match child {
-                Child::Widget {
-                    widget,
-                    flex,
-                    basis,
-                    basis_resolved,
-                    ..
-                } => {
-                    *basis_resolved = match effective_basis(*basis, *flex) {
-                        // Basis is always resolved with a MaxContent fallback
-                        FlexBasis::Auto => ctx.compute_length(
-                            widget,
-                            LenDef::MaxContent,
-                            size.into(),
-                            main,
-                            Some(cross_space),
-                        ),
-                        // TODO: When min/max constraints become a real thing,
-                        //      then need to account for them here.
-                        FlexBasis::Zero => Length::ZERO,
-                        FlexBasis::Length(length) => length,
-                    };
-                    if *flex > 0. {
-                        flex_sum += *flex;
-                    }
-                }
-                Child::Spacer {
-                    flex,
-                    basis,
-                    basis_resolved,
-                    length_resolved,
-                } => {
-                    *basis_resolved = *basis;
-                    if *flex == 0. {
-                        *length_resolved = *basis_resolved;
-                    } else {
-                        flex_sum += *flex;
-                    }
-                }
-            }
-        }
-
-        // Shrink children whose bases don't fit, then subtract the bases from main space.
-        shrink_bases(&mut self.children, main_space_for_children, |widget| {
-            ctx.compute_length(
-                widget,
-                LenDef::MinContent,
-                size.into(),
-                main,
-                Some(cross_space),
-            )
+        let spacing = self.arrange(size, gap_length, |widget, auto, context, axis, cross| {
+            ctx.compute_length(widget, auto, context, axis, cross)
         });
-        let mut main_space = self
-            .children
-            .iter()
-            .fold(main_space_for_children, |space, child| {
-                space.saturating_sub(child.basis_resolved())
-            });
-
-        // Lay out inflexible widgets at their basis.
         for child in &mut self.children {
             if let Child::Widget {
                 widget,
-                alignment,
-                flex,
-                basis_resolved,
+                size_resolved,
                 ..
             } = child
-                && *flex == 0.
             {
-                let child_size = compute_child_size(ctx, widget, *basis_resolved, alignment);
-                ctx.run_layout(widget, child_size);
+                ctx.run_layout(widget, *size_resolved);
             }
         }
-
-        // Calculate the flex fraction, i.e. the amount of space per one flex factor
-        let flex_fraction = if flex_sum > 0. {
-            main_space.get() / flex_sum
-        } else {
-            0.
-        };
-
-        // Offer the available space to flexible children
+        let shared = self.place(size, gap_length, spacing, |widget, _| {
+            ctx.child_layout_baselines(widget)
+        });
         for child in &mut self.children {
-            match child {
-                Child::Widget {
-                    widget,
-                    alignment,
-                    flex,
-                    basis_resolved,
-                    ..
-                } if *flex > 0. => {
-                    // Currently we just decide the space distribution in one go.
-                    // When Flex gets configurable grow/shrink support,
-                    // and min/max style constraints get implemented,
-                    // this distribution will need to evolve into a looped solver.
-                    let child_main_length =
-                        basis_resolved.saturating_add((*flex * flex_fraction).px());
-                    let child_size = compute_child_size(ctx, widget, child_main_length, alignment);
-
-                    ctx.run_layout(widget, child_size);
-
-                    main_space = main_space
-                        .saturating_sub(child_main_length.saturating_sub(*basis_resolved));
-                }
-                Child::Spacer {
-                    flex,
-                    basis_resolved,
-                    length_resolved,
-                    ..
-                } if *flex > 0. => {
-                    let child_main_length =
-                        basis_resolved.saturating_add((*flex * flex_fraction).px());
-                    *length_resolved = child_main_length;
-                    main_space =
-                        main_space.saturating_sub(length_resolved.saturating_sub(*basis_resolved));
-                }
-                _ => (),
+            if let Child::Widget {
+                widget,
+                origin_resolved,
+                ..
+            } = child
+            {
+                ctx.place_child(widget, *origin_resolved);
             }
         }
-
-        // We only distribute free space around widgets, not spacers.
-        let widget_count = self
-            .children
-            .iter()
-            .filter(|child| child.is_widget())
-            .count();
-        let (space_before, space_between) =
-            get_spacing(self.main_alignment, main_space.get(), widget_count);
-
-        // Determine the shared cross alignment baselines.
-        // As we currently only support the horizontal-tb writing mode, we do it only for rows.
-        let mut alignment_ascent: Option<f64> = None;
-        let mut alignment_descent: Option<f64> = None;
-        if main == Axis::Horizontal {
-            for child in &self.children {
-                match child {
-                    Child::Widget {
-                        widget, alignment, ..
-                    } => {
-                        let alignment = alignment.unwrap_or(self.cross_alignment);
-                        match alignment {
-                            CrossAxisAlignment::FirstBaseline => {
-                                let (first_baseline, _) = ctx.child_layout_baselines(widget);
-                                alignment_ascent = Some(
-                                    alignment_ascent
-                                        .unwrap_or(first_baseline)
-                                        .max(first_baseline),
-                                );
-                            }
-                            CrossAxisAlignment::LastBaseline => {
-                                let (_, last_baseline) = ctx.child_layout_baselines(widget);
-                                let child_size = ctx.child_size(widget);
-                                let descent = child_size.get_coord(cross) - last_baseline;
-                                alignment_descent =
-                                    Some(alignment_descent.unwrap_or(descent).max(descent));
-                            }
-                            _ => (),
-                        }
-                    }
-                    _ => (),
-                }
-            }
-        }
-
-        // Distribute free space and place children
-        let mut main_offset = space_before;
-        let mut previous_was_widget = false;
-        for child in &mut self.children {
-            match child {
-                Child::Widget {
-                    widget, alignment, ..
-                } => {
-                    if previous_was_widget {
-                        main_offset += space_between;
-                    }
-
-                    let child_size = ctx.child_size(widget);
-                    let alignment = alignment.unwrap_or(self.cross_alignment);
-                    let child_origin_cross = match alignment {
-                        CrossAxisAlignment::FirstBaseline if main == Axis::Horizontal => {
-                            let (first_baseline, _) = ctx.child_layout_baselines(widget);
-                            alignment_ascent.unwrap() - first_baseline
-                        }
-                        CrossAxisAlignment::LastBaseline if main == Axis::Horizontal => {
-                            let (_, last_baseline) = ctx.child_layout_baselines(widget);
-                            let descent = child_size.get_coord(cross) - last_baseline;
-                            let end_gap = alignment_descent.unwrap() - descent;
-                            let cross_unused = cross_space.get() - child_size.get_coord(cross);
-                            cross_unused - end_gap
-                        }
-                        _ => {
-                            let cross_unused = cross_space.get() - child_size.get_coord(cross);
-                            alignment.offset(cross_unused)
-                        }
-                    };
-
-                    let child_origin = main.pack_point(main_offset, child_origin_cross);
-                    ctx.place_child(widget, child_origin);
-
-                    main_offset += child_size.get_coord(main);
-                    main_offset += gap_length;
-                    previous_was_widget = true;
-                }
-                Child::Spacer {
-                    length_resolved, ..
-                } => {
-                    main_offset += length_resolved.get();
-                    main_offset += gap_length;
-                    previous_was_widget = false;
-                }
-            }
-        }
-
-        // Derive the container's own baselines.
-        // The logic here aims to fairly closely match the CSS Flexbox spec.
-        match (alignment_ascent, alignment_descent) {
-            // If there is both a first baseline and a last baseline alignment group,
-            // then use the corresponding shared alignment baselines as our own.
-            (Some(ascent), Some(descent)) => {
-                let first_baseline = ascent;
-                let last_baseline = size.get_coord(cross) - descent;
-                ctx.set_baselines(first_baseline, last_baseline);
-            }
-            // If there's only a first baseline alignment group, use it for both our baselines.
-            (Some(ascent), None) => {
-                ctx.set_baselines(ascent, ascent);
-            }
-            // If there's only a last baseline alignment group, use it for both our baselines.
-            (None, Some(descent)) => {
-                let baseline = size.get_coord(cross) - descent;
-                ctx.set_baselines(baseline, baseline);
-            }
-            // If there are no baseline alignment groups then derive it from specific children.
-            (None, None) => {
-                let any_child_widgets = self.children.iter().any(|child| child.is_widget());
-                if any_child_widgets {
-                    // We use the startmost/endmost children. This is easier to implement
-                    // and provides more stable baselines, however it does mean that
-                    // the baselines won't necessarily match visual first/last baselines.
-
-                    let first_child = self
-                        .children
-                        .iter()
-                        .find(|c| c.is_widget())
-                        .unwrap()
-                        .widget()
-                        .unwrap();
-                    let (first_baseline, _) = ctx.child_aligned_baselines(first_child);
-                    let first_child_origin = ctx.child_origin(first_child);
-                    let first_baseline = first_child_origin.y + first_baseline;
-
-                    let last_child = self
-                        .children
-                        .iter()
-                        .rfind(|c| c.is_widget())
-                        .unwrap()
-                        .widget()
-                        .unwrap();
-                    let (_, last_baseline) = ctx.child_aligned_baselines(last_child);
-                    let last_child_origin = ctx.child_origin(last_child);
-                    let last_baseline = last_child_origin.y + last_baseline;
-
-                    ctx.set_baselines(first_baseline, last_baseline);
-                } else {
-                    // No child widgets, so fall back to default baselines.
-                    ctx.clear_baselines();
-                }
-            }
+        let baselines = self.own_baselines(size, shared, |widget, _, _| {
+            let (first, last) = ctx.child_aligned_baselines(widget);
+            let top = ctx.child_origin(widget).y;
+            (top + first, top + last)
+        });
+        match baselines {
+            Some((first, last)) => ctx.set_baselines(first, last),
+            // No child widgets, so fall back to default baselines.
+            None => ctx.clear_baselines(),
         }
     }
 
@@ -2208,7 +2297,6 @@ mod tests {
             .with_props((Gap::new(0.px()), Padding::all(20.px())));
 
         let mut harness = TestHarness::create_with_size(test_property_set(), root, (240, 240));
-
         assert_render_snapshot!(harness, "flex_row_baselines_four_center_and_first");
 
         harness.edit_root_widget(|mut root| {
@@ -2350,6 +2438,199 @@ mod tests {
         let mut harness = TestHarness::create_with_size(test_property_set(), root, (450, 50));
 
         assert_render_snapshot!(harness, "flex_row_baseline_pixel_snapping");
+    }
+
+    // A row is as tall as its baseline-aligned children reach once aligned, as in CSS: the
+    // deepest first baseline plus the deepest extent below one, and likewise for last baselines.
+    #[test]
+    fn flex_row_counts_baseline_shifts_in_its_height() {
+        let child = |ascent: f64, height: f64| {
+            ModularWidget::new((ascent, height))
+                .measure_fn(|&mut (_, height), _, _, axis, _, _| match axis {
+                    Axis::Horizontal => 10.px(),
+                    Axis::Vertical => height.px(),
+                })
+                .measure_baselines_fn(|&mut (ascent, _), _, _, _| Some((ascent, ascent)))
+                .layout_fn(|&mut (ascent, _), ctx, _, _| ctx.set_baselines(ascent, ascent))
+                .prepare()
+        };
+        for alignment in [
+            CrossAxisAlignment::FirstBaseline,
+            CrossAxisAlignment::LastBaseline,
+        ] {
+            let (row, deep, tall) = (
+                WidgetTag::unique(),
+                WidgetTag::unique(),
+                WidgetTag::unique(),
+            );
+            // A short child with a deep baseline beside a tall one with a shallow baseline.
+            let root = Flex::column()
+                .with_fixed(
+                    Flex::row()
+                        .cross_axis_alignment(alignment)
+                        .with_fixed(child(30., 32.).with_tag(deep))
+                        .with_fixed(child(6., 60.).with_tag(tall))
+                        .prepare()
+                        .with_tag(row),
+                )
+                .prepare();
+            let harness = TestHarness::create_with_size(test_property_set(), root, (100, 200));
+            let bounds = |ctx: &crate::core::QueryCtx<'_>| {
+                ctx.window_transform().transform_rect_bbox(ctx.border_box())
+            };
+            let row = bounds(harness.get_widget(row).ctx());
+            let deep = bounds(harness.get_widget(deep).ctx());
+            let tall = bounds(harness.get_widget(tall).ctx());
+            // Aligned by first baselines 30 down, the tall child spans 24 to 84; by last
+            // baselines 54 up from the bottom, the deep child spans 0 to 32 and the tall 24 to 84.
+            for child in [deep, tall] {
+                assert!(
+                    child.y0 >= row.y0 && child.y1 <= row.y1,
+                    "{alignment:?}: child {child:?} outside row {row:?}"
+                );
+            }
+            assert_eq!(row.height(), 84., "{alignment:?}");
+        }
+    }
+
+    // Nested baseline-aligned rows each ask their children for baselines while measuring. The
+    // measurement cache keeps that from multiplying with depth: a widget answers for a size once,
+    // and again only after it, or a widget inside it, requests layout.
+    #[test]
+    fn nested_baseline_rows_ask_each_widget_a_bounded_number_of_times() {
+        use crate::testing::{Record, Recorder, Recording};
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        const DEPTH: usize = 12;
+        let leaf = |asked: Rc<Cell<usize>>| {
+            ModularWidget::new(asked)
+                .measure_fn(|_, _, _, axis, _, _| match axis {
+                    Axis::Horizontal => 10.px(),
+                    Axis::Vertical => 40.px(),
+                })
+                .measure_baselines_fn(|asked, _, _, _| {
+                    asked.set(asked.get() + 1);
+                    Some((8., 8.))
+                })
+                .layout_fn(|_, ctx, _, _| ctx.set_baselines(8., 8.))
+        };
+        let row = |child: Option<NewWidget<dyn Widget>>, leaf, recording: &Recording| {
+            let mut row = Flex::row()
+                .cross_axis_alignment(CrossAxisAlignment::FirstBaseline)
+                .with_fixed(NewWidget::new(leaf));
+            if let Some(child) = child {
+                row = row.with_fixed(child);
+            }
+            NewWidget::new(Recorder::new(row, recording)).erased()
+        };
+        let deepest = Rc::new(Cell::new(0_usize));
+        let others = Rc::new(Cell::new(0_usize));
+        let deepest_tag = WidgetTag::unique();
+        let recordings: Vec<Recording> = (0..DEPTH).map(|_| Recording::default()).collect();
+        let mut nested = NewWidget::new(Recorder::new(
+            Flex::row()
+                .cross_axis_alignment(CrossAxisAlignment::FirstBaseline)
+                .with_fixed(NewWidget::new(leaf(deepest.clone())).with_tag(deepest_tag)),
+            &recordings[0],
+        ))
+        .erased();
+        for recording in &recordings[1..] {
+            nested = row(Some(nested), leaf(others.clone()), recording);
+        }
+        let root = Flex::column().with_fixed(nested).prepare();
+        let mut harness = TestHarness::create_with_size(test_property_set(), root, (400, 400));
+        let answers = |recordings: &[Recording]| -> Vec<usize> {
+            recordings
+                .iter()
+                .map(|recording| {
+                    recording
+                        .drain()
+                        .iter()
+                        .filter(|record| matches!(record, Record::MeasureBaselines(_)))
+                        .count()
+                })
+                .collect()
+        };
+
+        // Every widget in a baseline-aligned row answers once, however deep the row is; the
+        // outermost row sits in a column, which doesn't align by baselines.
+        let once: Vec<usize> = (0..DEPTH)
+            .map(|depth| usize::from(depth + 1 < DEPTH))
+            .collect();
+        assert_eq!((deepest.replace(0), others.replace(0)), (1, DEPTH - 1));
+        assert_eq!(answers(&recordings), once);
+
+        // A relayout requested deep inside asks only that leaf and the rows around it again.
+        harness.edit_widget(deepest_tag, |mut leaf| leaf.ctx.request_layout());
+        assert_eq!((deepest.replace(0), others.replace(0)), (1, 0));
+        assert_eq!(answers(&recordings), once);
+    }
+
+    // With debug assertions on, a widget that measures other baselines than its layout sets at
+    // the same size fails loudly, since a parent sized itself by them.
+    #[test]
+    fn measured_baselines_must_match_laid_out_ones() {
+        let disagreeing = ModularWidget::new(())
+            .measure_fn(|_, _, _, _, _, _| 20.px())
+            .measure_baselines_fn(|_, _, _, _| Some((4., 4.)))
+            .layout_fn(|_, ctx, _, _| ctx.set_baselines(8., 8.))
+            .prepare();
+        let row = Flex::row()
+            .cross_axis_alignment(CrossAxisAlignment::FirstBaseline)
+            .with_fixed(disagreeing)
+            .prepare();
+        let root = Flex::column().with_fixed(row).prepare();
+        assert_debug_panics!(
+            TestHarness::create_with_size(test_property_set(), root, (400, 400)),
+            "Widget::measure_baselines needs to return what layout will set"
+        );
+    }
+
+    // A row measures its baseline-aligned children at the widths layout gives them, so a child
+    // whose text wraps more when it shrinks or less when it flexes still sits inside the row.
+    #[test]
+    fn baseline_rows_measure_children_at_their_laid_out_widths() {
+        let words = "Words that wrap when they shrink below their natural width";
+        let wrapping =
+            |text: &str| NewWidget::new(Label::new(text)).with_props(LineBreaking::WordWrap);
+        for alignment in [
+            CrossAxisAlignment::FirstBaseline,
+            CrossAxisAlignment::LastBaseline,
+        ] {
+            let row_tag = WidgetTag::unique();
+            let row = Flex::row()
+                .cross_axis_alignment(alignment)
+                .with(
+                    wrapping(words),
+                    FlexParams::new(0., FlexBasis::Length(160.px()), None).with_shrink(1.),
+                )
+                .with(wrapping("Flexing"), 1.)
+                .with_fixed(
+                    Label::new("Big")
+                        .with_style(crate::core::StyleProperty::FontSize(40.))
+                        .prepare(),
+                )
+                .prepare()
+                .with_tag(row_tag);
+            let root = Flex::column().with_fixed(row).prepare();
+            let harness = TestHarness::create_with_size(test_property_set(), root, (120, 400));
+            let row = harness.get_widget(row_tag);
+            let bounds = row
+                .ctx()
+                .window_transform()
+                .transform_rect_bbox(row.ctx().border_box());
+            for child in row.children() {
+                let child = child
+                    .ctx()
+                    .window_transform()
+                    .transform_rect_bbox(child.ctx().border_box());
+                assert!(
+                    child.y0 >= bounds.y0 - 0.5 && child.y1 <= bounds.y1 + 0.5,
+                    "{alignment:?}: {child:?} outside {bounds:?}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -85,6 +85,8 @@ pub enum Record {
     PropertyChange(TypeId),
     /// Measure. Records the length returned by the measure method.
     Measure(Length),
+    /// Measure baselines. Records the baselines returned by the measure baselines method.
+    MeasureBaselines(Option<(f64, f64)>),
     /// Layout. Records the size given to the layout method.
     Layout(Size),
     /// Compose.
@@ -239,6 +241,17 @@ impl<W: Widget> Widget for Recorder<W> {
         let length = self.child.measure(ctx, props, axis, len_req, cross_length);
         self.recording.push(Record::Measure(length));
         length
+    }
+
+    fn measure_baselines(
+        &mut self,
+        ctx: &mut MeasureCtx<'_>,
+        props: &PropertiesRef<'_>,
+        size: Size,
+    ) -> Option<(f64, f64)> {
+        let baselines = self.child.measure_baselines(ctx, props, size);
+        self.recording.push(Record::MeasureBaselines(baselines));
+        baselines
     }
 
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, props: &PropertiesRef<'_>, size: Size) {

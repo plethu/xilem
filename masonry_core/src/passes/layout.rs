@@ -17,7 +17,7 @@ use crate::core::{
     WidgetState,
 };
 use crate::kurbo::{Axis, Insets, Point, Size};
-use crate::layout::{LayoutSize, LenDef, LenReq, Length, MeasurementInputs, SizeDef};
+use crate::layout::{AsUnit, LayoutSize, LenDef, LenReq, Length, MeasurementInputs, SizeDef};
 use crate::passes::{enter_span_if, recurse_on_children};
 use crate::properties::{BorderWidth, BoxShadow, Dimensions, Padding};
 use crate::util::Sanitize;
@@ -38,6 +38,7 @@ fn measure_border_box(
     let padding = props.get::<Padding>(cache);
 
     let border_and_padding_length = border.length(axis).saturating_add(padding.length(axis));
+    ctx.border_box_insets = padding.insets_up(border.insets_up(Insets::ZERO));
 
     // Reduce the border-box length by the border and padding length to get the content-box length.
     let len_req = len_req.reduce(border_and_padding_length);
@@ -169,6 +170,7 @@ pub(crate) fn resolve_length(
         auto_length,
         context_size,
         cache_result: true,
+        border_box_insets: Insets::ZERO,
     };
 
     // Resolve the cross dimension in case it's fixed
@@ -253,6 +255,7 @@ pub(crate) fn resolve_size(
         auto_length: inline_auto,
         context_size,
         cache_result: true,
+        border_box_insets: Insets::ZERO,
     };
 
     let inline_length = inline_length.unwrap_or_else(|| {
@@ -277,6 +280,121 @@ pub(crate) fn resolve_size(
     });
 
     inline.pack_size(inline_length.get(), block_length.get())
+}
+
+// --- MARK: COMPUTE BASELINES
+
+/// Resolves the baselines the widget's [`layout`] would set at the given border-box `size`.
+///
+/// Returns the border-box size the widget would actually be given, expanded like
+/// [`run_layout_on`] does to fit its borders and padding, and its `(first, last)` baselines
+/// relative to the top of that border-box, or `None` if it would set none.
+///
+/// [`layout`]: Widget::layout
+pub(crate) fn resolve_baselines(
+    global_state: &mut RenderRootState,
+    property_arena: &PropertyArena,
+    node: ArenaMut<'_, WidgetArenaNode>,
+    size: Size,
+) -> (Size, Option<(f64, f64)>) {
+    let size = Size::new(
+        size.width.sanitize("baseline border-box size width"),
+        size.height.sanitize("baseline border-box size height"),
+    );
+
+    let class_set = &node.item.class_set;
+    let cache = &mut node.item.state.property_cache;
+    let widget = &mut *node.item.widget;
+    let stack = property_arena.get(node.item.state.property_stack_id, widget.type_id());
+    let props = PropertiesRef {
+        local: &node.item.properties,
+        default_map: property_arena
+            .default_properties
+            .for_widget(widget.type_id()),
+        stack,
+        class_set,
+    };
+    let border = props.get::<BorderWidth>(cache);
+    let padding = props.get::<Padding>(cache);
+
+    let border_box_size = padding.size_up(border.size_up(Size::ZERO)).max(size);
+    if let Some(baselines) = node
+        .item
+        .state
+        .measurement_cache
+        .get_baselines(border_box_size)
+    {
+        return (border_box_size, baselines);
+    }
+
+    let border_box_insets = padding.insets_up(border.insets_up(Insets::ZERO));
+    let content_box_size = padding.size_down(border.size_down(border_box_size));
+
+    let mut children = node.children;
+    let mut ctx = MeasureCtx {
+        global_state,
+        widget_state: &mut node.item.state,
+        children: children.reborrow_mut(),
+        property_arena,
+        auto_length: LenDef::Fixed(content_box_size.height.px()),
+        context_size: content_box_size.into(),
+        cache_result: true,
+        border_box_insets,
+    };
+    let baselines = widget
+        .measure_baselines(&mut ctx, &props, content_box_size)
+        .map(|(first, last)| (first + border_box_insets.y0, last + border_box_insets.y0));
+    // Unlike a length, the answer depends on nothing but the size, which is the cache key,
+    // so it is cached even when the widget read its context.
+    node.item
+        .state
+        .measurement_cache
+        .insert_baselines(border_box_size, baselines);
+
+    (border_box_size, baselines)
+}
+
+/// Checks the baselines `layout` set against any that were measured at the same size,
+/// as a parent's measurement may have relied on them.
+#[cfg(debug_assertions)]
+fn check_measured_baselines(widget: &dyn Widget, state: &mut WidgetState) {
+    let Some(measured) = state
+        .measurement_cache
+        .peek_baselines(state.layout_border_box_size)
+    else {
+        return;
+    };
+    let laid_out =
+        (!state.first_baseline.is_nan()).then_some((state.first_baseline, state.last_baseline));
+    match (measured, laid_out) {
+        (Some(measured), Some(laid_out))
+            if (measured.0 - laid_out.0).abs() < 1e-6 && (measured.1 - laid_out.1).abs() < 1e-6 => {
+        }
+        (None, None) => {}
+        // Once per widget: a widget that doesn't measure its baselines doesn't on any relayout.
+        (None, Some(laid_out)) => {
+            if !state.warned_unmeasured_baselines {
+                state.warned_unmeasured_baselines = true;
+                tracing::warn!(
+                    "Widget '{}' {} set baselines {laid_out:?} in layout but measured none at the \
+                    same size, so a baseline-aligned parent sized it by its bottom edge. \
+                    Implement Widget::measure_baselines.",
+                    widget.short_type_name(),
+                    state.id,
+                );
+            }
+        }
+        (measured, laid_out) => {
+            debug_panic!(
+                "Widget '{}' {} measured baselines {measured:?} at border-box size {} \
+                but its layout set {laid_out:?}. Widget::measure_baselines needs to \
+                return what layout will set at the same size.",
+                widget.short_type_name(),
+                state.id,
+                state.layout_border_box_size,
+            );
+        }
+    }
 }
 
 // --- MARK: RUN LAYOUT
@@ -443,6 +561,9 @@ pub(crate) fn run_layout_on(
             border_box_size, state.first_baseline, state.last_baseline, state.paint_box_insets,
         );
     }
+
+    #[cfg(debug_assertions)]
+    check_measured_baselines(widget, state);
 
     state.request_layout = false;
     state.set_needs_layout(false);

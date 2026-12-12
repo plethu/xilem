@@ -249,9 +249,21 @@ impl Widget for IndexedStack {
         }
     }
 
+    fn measure_baselines(
+        &mut self,
+        ctx: &mut MeasureCtx<'_>,
+        _props: &PropertiesRef<'_>,
+        size: Size,
+    ) -> Option<(f64, f64)> {
+        let child = self.children.get_mut(self.active_child)?;
+        let child_size = ctx.compute_size(child, SizeDef::fit(size), size.into());
+        Some(ctx.derived_baselines(child, child_size, Point::ORIGIN))
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, _props: &PropertiesRef<'_>, size: Size) {
         // There's nothing to lay out if we don't have any children
         if self.children.is_empty() {
+            ctx.clear_baselines();
             return;
         }
 

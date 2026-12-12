@@ -224,6 +224,28 @@ impl Widget for CollapsePanel {
         }
     }
 
+    fn measure_baselines(
+        &mut self,
+        ctx: &mut MeasureCtx<'_>,
+        _props: &PropertiesRef<'_>,
+        size: Size,
+    ) -> Option<(f64, f64)> {
+        let header_padding_width = theme::WIDGET_CONTROL_COMPONENT_PADDING.get();
+        let button_width = BUTTON_LENGTH.get();
+
+        let label_auto_size = SizeDef::new(
+            LenDef::FitContent(
+                (size.width - header_padding_width * 2. - button_width)
+                    .max(0.)
+                    .px(),
+            ),
+            LenDef::FitContent(size.height.px()),
+        );
+        let label_size = ctx.compute_size(&mut self.header_label, label_auto_size, size.into());
+        let label_origin = Point::new(button_width + header_padding_width * 2.0, 0.0);
+        Some(ctx.derived_baselines(&mut self.header_label, label_size, label_origin))
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, props: &PropertiesRef<'_>, size: Size) {
         let cache = ctx.property_cache();
         let border = props.get::<BorderWidth>(cache);

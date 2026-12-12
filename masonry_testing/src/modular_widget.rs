@@ -41,6 +41,8 @@ pub(crate) type MeasureFn<S> = dyn FnMut(
     LenReq,
     Option<Length>,
 ) -> Length;
+pub(crate) type MeasureBaselinesFn<S> =
+    dyn FnMut(&mut S, &mut MeasureCtx<'_>, &PropertiesRef<'_>, Size) -> Option<(f64, f64)>;
 pub(crate) type LayoutFn<S> = dyn FnMut(&mut S, &mut LayoutCtx<'_>, &PropertiesRef<'_>, Size);
 pub(crate) type ComposeFn<S> = dyn FnMut(&mut S, &mut ComposeCtx<'_>);
 pub(crate) type PaintFn<S> =
@@ -70,6 +72,7 @@ pub struct ModularWidget<S> {
     update: Option<Box<UpdateFn<S>>>,
     property_change: Option<Box<PropertyChangeFn<S>>>,
     measure: Option<Box<MeasureFn<S>>>,
+    measure_baselines: Option<Box<MeasureBaselinesFn<S>>>,
     layout: Option<Box<LayoutFn<S>>>,
     compose: Option<Box<ComposeFn<S>>>,
     pre_paint: Option<Box<PaintFn<S>>>,
@@ -103,6 +106,7 @@ impl<S> ModularWidget<S> {
             update: None,
             property_change: None,
             measure: None,
+            measure_baselines: None,
             layout: None,
             compose: None,
             pre_paint: None,
@@ -128,6 +132,10 @@ impl<W: Widget + ?Sized> ModularWidget<WidgetPod<W>> {
                 let context_size = LayoutSize::maybe(axis.cross(), cross_length);
 
                 ctx.compute_length(child, auto_length, context_size, axis, cross_length)
+            })
+            .measure_baselines_fn(move |child, ctx, _props, size| {
+                let child_size = ctx.compute_size(child, SizeDef::fit(size), size.into());
+                Some(ctx.derived_baselines(child, child_size, Point::ZERO))
             })
             .layout_fn(move |child, ctx, _props, size| {
                 let child_size = ctx.compute_size(child, SizeDef::fit(size), size.into());
@@ -167,6 +175,17 @@ impl<W: Widget + ?Sized> ModularWidget<Vec<WidgetPod<W>>> {
 
                 length
             })
+            .measure_baselines_fn(move |children, ctx, _props, size| {
+                let auto_size = SizeDef::fit(size);
+                let context_size = size.into();
+                let mut baselines = |child: &mut WidgetPod<W>| {
+                    let child_size = ctx.compute_size(child, auto_size, context_size);
+                    ctx.derived_baselines(child, child_size, Point::ZERO)
+                };
+                let (first_baseline, _) = baselines(children.first_mut()?);
+                let (_, last_baseline) = baselines(children.last_mut().unwrap());
+                Some((first_baseline, last_baseline))
+            })
             .layout_fn(move |children, ctx, _props, size| {
                 let auto_size = SizeDef::fit(size);
                 let context_size = size.into();
@@ -181,8 +200,13 @@ impl<W: Widget + ?Sized> ModularWidget<Vec<WidgetPod<W>>> {
                 }
 
                 if let Some(child) = children.first() {
+                    // Where each child's baselines fall in this widget's content-box, as
+                    // `measure_baselines` derives them.
                     let (first_baseline, _) = ctx.child_aligned_baselines(child);
-                    let (_, last_baseline) = ctx.child_aligned_baselines(children.last().unwrap());
+                    let first_baseline = first_baseline + ctx.child_origin(child).y;
+                    let last = children.last().unwrap();
+                    let (_, last_baseline) = ctx.child_aligned_baselines(last);
+                    let last_baseline = last_baseline + ctx.child_origin(last).y;
                     ctx.set_baselines(first_baseline, last_baseline);
                 } else {
                     ctx.clear_baselines();
@@ -324,6 +348,16 @@ impl<S> ModularWidget<S> {
         + 'static,
     ) -> Self {
         self.measure = Some(Box::new(f));
+        self
+    }
+
+    /// See [`Widget::measure_baselines`]
+    pub fn measure_baselines_fn(
+        mut self,
+        f: impl FnMut(&mut S, &mut MeasureCtx<'_>, &PropertiesRef<'_>, Size) -> Option<(f64, f64)>
+        + 'static,
+    ) -> Self {
+        self.measure_baselines = Some(Box::new(f));
         self
     }
 
@@ -482,6 +516,22 @@ impl<S: 'static> Widget for ModularWidget<S> {
             .as_mut()
             .map(|f| f(state, ctx, props, axis, len_req, cross_length))
             .unwrap_or_default()
+    }
+
+    fn measure_baselines(
+        &mut self,
+        ctx: &mut MeasureCtx<'_>,
+        props: &PropertiesRef<'_>,
+        size: Size,
+    ) -> Option<(f64, f64)> {
+        let Self {
+            state,
+            measure_baselines,
+            ..
+        } = self;
+        measure_baselines
+            .as_mut()
+            .and_then(|f| f(state, ctx, props, size))
     }
 
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, props: &PropertiesRef<'_>, size: Size) {

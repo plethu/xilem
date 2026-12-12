@@ -226,6 +226,26 @@ impl Widget for Checkbox {
         }
     }
 
+    fn measure_baselines(
+        &mut self,
+        ctx: &mut MeasureCtx<'_>,
+        props: &PropertiesRef<'_>,
+        size: Size,
+    ) -> Option<(f64, f64)> {
+        let metrics = *props.get::<CheckmarkSize>(ctx.property_cache());
+        let check_side = metrics.side.get();
+        let check_padding = metrics.gap.get();
+
+        let space = Size::new(
+            (size.width - (check_side + check_padding)).max(0.),
+            size.height,
+        );
+
+        let label_size = ctx.compute_size(&mut self.label, SizeDef::fit(space), space.into());
+        let label_origin = Point::new(check_side + check_padding, 0.);
+        Some(ctx.derived_baselines(&mut self.label, label_size, label_origin))
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, props: &PropertiesRef<'_>, size: Size) {
         let metrics = *props.get::<CheckmarkSize>(ctx.property_cache());
         let check_side = metrics.side.get();

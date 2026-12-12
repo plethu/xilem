@@ -124,6 +124,17 @@ impl TextLayout {
             .map_or(&self.layout, |abbreviation| &abbreviation.layout)
     }
 
+    /// The `(first, last)` baselines of the displayed lines, or `None` without lines.
+    fn baselines(&self) -> Option<(f64, f64)> {
+        let display = self.display();
+        let first = display.get(0)?;
+        let last = display.get(display.len() - 1)?;
+        Some((
+            first.metrics().baseline as f64,
+            last.metrics().baseline as f64,
+        ))
+    }
+
     /// Align the text layout.
     ///
     /// This method ensures that alignment only happens when the inputs have changed.
@@ -577,6 +588,14 @@ impl Label {
 impl UsesProperty<ContentColor> for Label {}
 impl UsesProperty<LineBreaking> for Label {}
 
+/// The max advance `layout` breaks lines at, with `None` meaning unbounded.
+fn layout_max_advance(line_break_mode: LineBreaking, size: Size) -> Option<f32> {
+    match line_break_mode {
+        LineBreaking::WordWrap => Some(size.width as f32),
+        LineBreaking::Clip | LineBreaking::Overflow => None,
+    }
+}
+
 // --- MARK: IMPL WIDGET
 impl Widget for Label {
     type Action = NoAction;
@@ -665,6 +684,20 @@ impl Widget for Label {
         length.px()
     }
 
+    fn measure_baselines(
+        &mut self,
+        ctx: &mut MeasureCtx<'_>,
+        props: &PropertiesRef<'_>,
+        size: Size,
+    ) -> Option<(f64, f64)> {
+        let cache = ctx.property_cache();
+        let max_advance = layout_max_advance(*props.get::<LineBreaking>(cache), size);
+
+        let (font_ctx, layout_ctx) = ctx.text_contexts();
+        let layout_idx = self.build_and_break(font_ctx, layout_ctx, max_advance);
+        self.layouts[layout_idx].baselines()
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, props: &PropertiesRef<'_>, size: Size) {
         // Currently we only support the common horizontal-tb writing mode,
         // so we hardcode the assumption that inline axis is horizontal.
@@ -675,10 +708,7 @@ impl Widget for Label {
 
         let inline_space = size.get_coord(inline) as f32;
 
-        let max_advance = match line_break_mode {
-            LineBreaking::WordWrap => Some(inline_space),
-            LineBreaking::Clip | LineBreaking::Overflow => None,
-        };
+        let max_advance = layout_max_advance(*line_break_mode, size);
 
         let (font_ctx, layout_ctx) = ctx.text_contexts();
         self.active_layout = self.build_and_break(font_ctx, layout_ctx, max_advance);
@@ -686,16 +716,11 @@ impl Widget for Label {
 
         layout.align(self.text_alignment, inline_space);
 
-        let display = layout.display();
-        let line_count = display.len();
-        if line_count > 0 {
-            let line_first = display.get(0).unwrap();
-            let line_last = display.get(line_count - 1).unwrap();
-            let first_baseline = line_first.metrics().baseline as f64;
-            let last_baseline = line_last.metrics().baseline as f64;
-            ctx.set_baselines(first_baseline, last_baseline);
-        } else {
-            ctx.clear_baselines();
+        match layout.baselines() {
+            Some((first_baseline, last_baseline)) => {
+                ctx.set_baselines(first_baseline, last_baseline);
+            }
+            None => ctx.clear_baselines(),
         }
 
         // An abbreviation that not even the ellipsis fits in is clipped too.

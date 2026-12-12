@@ -215,6 +215,15 @@ impl Widget for Prose {
         ctx.redirect_measurement(&mut self.text, axis, cross_length)
     }
 
+    fn measure_baselines(
+        &mut self,
+        ctx: &mut MeasureCtx<'_>,
+        _props: &PropertiesRef<'_>,
+        size: Size,
+    ) -> Option<(f64, f64)> {
+        Some(ctx.derived_baselines(&mut self.text, size, Point::ORIGIN))
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, _props: &PropertiesRef<'_>, size: Size) {
         ctx.run_layout(&mut self.text, size);
         ctx.place_child(&mut self.text, Point::ORIGIN);

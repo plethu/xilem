@@ -167,6 +167,17 @@ impl Widget for ProgressBar {
         potential_length.max(label_length)
     }
 
+    fn measure_baselines(
+        &mut self,
+        ctx: &mut MeasureCtx<'_>,
+        _props: &PropertiesRef<'_>,
+        size: Size,
+    ) -> Option<(f64, f64)> {
+        let child_size = ctx.compute_size(&mut self.label, SizeDef::fit(size), size.into());
+        let child_origin = ((size - child_size).to_vec2() * 0.5).to_point();
+        Some(ctx.derived_baselines(&mut self.label, child_size, child_origin))
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, _props: &PropertiesRef<'_>, size: Size) {
         let label_size = ctx.compute_size(&mut self.label, SizeDef::fit(size), size.into());
         ctx.run_layout(&mut self.label, label_size);

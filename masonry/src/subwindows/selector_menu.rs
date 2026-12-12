@@ -136,6 +136,39 @@ impl CollectionWidget<()> for SelectorMenu {
     }
 }
 
+// --- MARK: ARRANGE
+impl SelectorMenu {
+    /// Each child's border-box size and content-box origin, stacked down a content-box of
+    /// `size` and sharing its height. Measuring baselines and laying out share this.
+    fn arrange(
+        &mut self,
+        size: Size,
+        gap_length: f64,
+        mut compute_size: impl FnMut(&mut WidgetPod<dyn Widget>, SizeDef, LayoutSize) -> Size,
+    ) -> Vec<(Size, Point)> {
+        let gap_count = self.children.len().saturating_sub(1) as f64;
+        let total_child_vertical_space = size.height - gap_length * gap_count;
+        let child_vertical_space = total_child_vertical_space / self.children.len() as f64;
+
+        let width_def = LenDef::FitContent(size.width.px());
+        let height_def = LenDef::FitContent(child_vertical_space.max(0.).px());
+        let auto_size = SizeDef::new(width_def, height_def);
+        let context_size = size.into();
+
+        let mut y_offset = 0.0;
+        self.children
+            .iter_mut()
+            .map(|child| {
+                let mut child_size = compute_size(child, auto_size, context_size);
+                child_size.width = size.width;
+                let origin = Point::new(0.0, y_offset);
+                y_offset += child_size.height + gap_length;
+                (child_size, origin)
+            })
+            .collect()
+    }
+}
+
 impl UsesProperty<Gap> for SelectorMenu {}
 
 impl Widget for SelectorMenu {
@@ -266,28 +299,35 @@ impl Widget for SelectorMenu {
         min_result.max(length)
     }
 
+    fn measure_baselines(
+        &mut self,
+        ctx: &mut MeasureCtx<'_>,
+        props: &PropertiesRef<'_>,
+        size: Size,
+    ) -> Option<(f64, f64)> {
+        let cache = ctx.property_cache();
+        let gap_length = props.get::<Gap>(cache).gap.get();
+        let cells = self.arrange(size, gap_length, |child, auto_size, context_size| {
+            ctx.compute_size(child, auto_size, context_size)
+        });
+        let (first_size, first_origin) = *cells.first()?;
+        let (first_baseline, _) =
+            ctx.derived_baselines(&mut self.children[0], first_size, first_origin);
+        let (last_size, last_origin) = *cells.last()?;
+        let (_, last_baseline) =
+            ctx.derived_baselines(self.children.last_mut()?, last_size, last_origin);
+        Some((first_baseline, last_baseline))
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, props: &PropertiesRef<'_>, size: Size) {
         let cache = ctx.property_cache();
-        let gap = props.get::<Gap>(cache);
-
-        let gap_count = (self.children.len() - 1) as f64;
-        let gap_length = gap.gap.get();
-        let total_child_vertical_space = size.height - gap_length * gap_count;
-        let child_vertical_space = total_child_vertical_space / self.children.len() as f64;
-
-        let width_def = LenDef::FitContent(size.width.px());
-        let height_def = LenDef::FitContent(child_vertical_space.max(0.).px());
-        let auto_size = SizeDef::new(width_def, height_def);
-        let context_size = size.into();
-
-        let mut y_offset = 0.0;
-        for child in &mut self.children {
-            let mut child_size = ctx.compute_size(child, auto_size, context_size);
-            child_size.width = size.width;
+        let gap_length = props.get::<Gap>(cache).gap.get();
+        let cells = self.arrange(size, gap_length, |child, auto_size, context_size| {
+            ctx.compute_size(child, auto_size, context_size)
+        });
+        for (child, (child_size, origin)) in self.children.iter_mut().zip(cells) {
             ctx.run_layout(child, child_size);
-            ctx.place_child(child, Point::new(0.0, y_offset));
-
-            y_offset += child_size.height + gap_length;
+            ctx.place_child(child, origin);
         }
 
         if !self.children.is_empty() {

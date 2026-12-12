@@ -18,7 +18,7 @@ use crate::core::{
 use crate::imaging::Painter;
 use crate::kurbo::{Affine, Axis, Point, Rect, Size};
 use crate::layout::{AsUnit, LenReq, Length};
-use crate::parley::PlainEditor;
+use crate::parley::{Layout, PlainEditor};
 
 mod history;
 use crate::parley::editing::{Generation, SplitString};
@@ -444,6 +444,51 @@ pub enum TextAction {
     /// The Escape key was pressed, signalling a cancel action.
     Cancelled,
     // TODO: TextCursor changed, ImeChanged
+}
+
+/// The `(first, last)` baselines of `layout`'s lines, or `None` without lines.
+fn line_baselines(layout: &Layout<BrushIndex>) -> Option<(f64, f64)> {
+    let first = layout.get(0)?;
+    let last = layout.get(layout.len() - 1)?;
+    Some((
+        first.metrics().baseline as f64,
+        last.metrics().baseline as f64,
+    ))
+}
+
+impl<const USER_EDITABLE: bool> TextArea<USER_EDITABLE> {
+    /// Returns what `f` reads from the editor's layout at `max_advance`, for measurement.
+    fn speculative_layout<R>(
+        &mut self,
+        ctx: &mut MeasureCtx<'_>,
+        max_advance: Option<f32>,
+        f: impl FnOnce(&Layout<BrushIndex>) -> R,
+    ) -> R {
+        let mut reset_max_advance = None;
+        if self.last_max_advance != max_advance {
+            reset_max_advance = Some(self.last_max_advance);
+            self.editor.set_width(max_advance);
+            self.last_max_advance = max_advance;
+        }
+
+        // TODO: PlainEditor::layout will do alignment and all,
+        //       but that's potentially wasted work for measure.
+        //       Should probably split up that PlainEditor method.
+
+        let (fctx, lctx) = ctx.text_contexts();
+        let result = f(self.editor.layout(fctx, lctx));
+
+        // TODO: Remove this hack and do efficient side-effect free measurement with no alignment
+        // HACK: Perform layout again with the old value so that speculative measure() calls
+        //       won't affect paint() calls which expect the old layout() result to be present.
+        if let Some(reset_max_advance) = reset_max_advance {
+            self.editor.set_width(reset_max_advance);
+            self.last_max_advance = reset_max_advance;
+            self.editor.refresh_layout(fctx, lctx);
+        }
+
+        result
+    }
 }
 
 // --- MARK: IMPL WIDGET
@@ -1032,34 +1077,22 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
         }
         .map(|v| v.get() as f32);
 
-        let mut reset_max_advance = None;
-        if self.last_max_advance != max_advance {
-            reset_max_advance = Some(self.last_max_advance);
-            self.editor.set_width(max_advance);
-            self.last_max_advance = max_advance;
-        }
+        let text_size = self.speculative_layout(ctx, max_advance, |layout| {
+            let text_width = max_advance.unwrap_or(layout.full_width());
+            Size::new(text_width.into(), layout.height().into())
+        });
 
-        // TODO: PlainEditor::layout will do alignment and all,
-        //       but that's potentially wasted work for measure.
-        //       Should probably split up that PlainEditor method.
+        text_size.get_coord(axis).px()
+    }
 
-        let (fctx, lctx) = ctx.text_contexts();
-        let layout = self.editor.layout(fctx, lctx);
-        let text_width = max_advance.unwrap_or(layout.full_width());
-        let text_size = Size::new(text_width.into(), layout.height().into());
-
-        let length = text_size.get_coord(axis);
-
-        // TODO: Remove this hack and do efficient side-effect free measurement with no alignment
-        // HACK: Perform layout again with the old value so that speculative measure() calls
-        //       won't affect paint() calls which expect the old layout() result to be present.
-        if let Some(reset_max_advance) = reset_max_advance {
-            self.editor.set_width(reset_max_advance);
-            self.last_max_advance = reset_max_advance;
-            self.editor.refresh_layout(fctx, lctx);
-        }
-
-        length.px()
+    fn measure_baselines(
+        &mut self,
+        ctx: &mut MeasureCtx<'_>,
+        _props: &PropertiesRef<'_>,
+        size: Size,
+    ) -> Option<(f64, f64)> {
+        let max_advance = self.word_wrap.then_some(size.width as f32);
+        self.speculative_layout(ctx, max_advance, line_baselines)
     }
 
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, _props: &PropertiesRef<'_>, size: Size) {
@@ -1087,15 +1120,11 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
         let (fctx, lctx) = ctx.text_contexts();
         let layout = self.editor.layout(fctx, lctx);
 
-        let line_count = layout.len();
-        if line_count > 0 {
-            let line_first = layout.get(0).unwrap();
-            let line_last = layout.get(line_count - 1).unwrap();
-            let first_baseline = line_first.metrics().baseline as f64;
-            let last_baseline = line_last.metrics().baseline as f64;
-            ctx.set_baselines(first_baseline, last_baseline);
-        } else {
-            ctx.clear_baselines();
+        match line_baselines(layout) {
+            Some((first_baseline, last_baseline)) => {
+                ctx.set_baselines(first_baseline, last_baseline);
+            }
+            None => ctx.clear_baselines(),
         }
 
         ctx.set_ime_area(self.ime_area());

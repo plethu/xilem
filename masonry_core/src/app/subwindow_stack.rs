@@ -195,6 +195,16 @@ impl Widget for SubwindowStack {
         ctx.redirect_measurement(&mut main_subwindow.root, axis, cross_length)
     }
 
+    fn measure_baselines(
+        &mut self,
+        ctx: &mut MeasureCtx<'_>,
+        _props: &PropertiesRef<'_>,
+        size: Size,
+    ) -> Option<(f64, f64)> {
+        let main_subwindow = self.subwindows.first_mut()?;
+        Some(ctx.derived_baselines(&mut main_subwindow.root, size, Point::ORIGIN))
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, _props: &PropertiesRef<'_>, size: Size) {
         // First child is the main subwindow, for which we do layout passthrough.
         let Some(main_subwindow) = self.subwindows.first_mut() else {
