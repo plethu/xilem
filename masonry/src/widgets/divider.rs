@@ -559,6 +559,21 @@ fn line_length(space: f64, dashes: &mut [f64], dash_fit: DashFit) -> (f64, f64) 
 }
 
 impl Divider {
+    /// Where the content sits in the divider's free space.
+    fn content_placement(&self) -> UnitPoint {
+        match self.placement {
+            Placement::Start => match self.axis {
+                Axis::Horizontal => UnitPoint::LEFT,
+                Axis::Vertical => UnitPoint::TOP,
+            },
+            Placement::Center => UnitPoint::CENTER,
+            Placement::End => match self.axis {
+                Axis::Horizontal => UnitPoint::RIGHT,
+                Axis::Vertical => UnitPoint::BOTTOM,
+            },
+        }
+    }
+
     /// Returns the total cap overhang of both ends of the divider line.
     fn total_cap_overhang(&self, thickness: f64) -> f64 {
         let mut overhang = 0.;
@@ -630,6 +645,19 @@ impl Widget for Divider {
         }
     }
 
+    fn measure_baselines(
+        &mut self,
+        ctx: &mut MeasureCtx<'_>,
+        _props: &PropertiesRef<'_>,
+        size: Size,
+    ) -> Option<(f64, f64)> {
+        let placement = self.content_placement();
+        let content = self.content.as_mut()?;
+        let content_size = ctx.compute_size(content, SizeDef::fit(size), size.into());
+        let content_origin = placement.resolve((size - content_size).to_rect());
+        Some(ctx.derived_baselines(content, content_size, content_origin))
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, _props: &PropertiesRef<'_>, size: Size) {
         // Clear any previously laid out lines.
         self.lines.clear();
@@ -659,21 +687,11 @@ impl Widget for Divider {
         let cross_pos = size.get_coord(self.axis.cross()) * 0.5;
         let mut dashes: SmallVec<[f64; 4]> = self.dash_pattern.iter().map(|l| l.get()).collect();
 
+        let placement = self.content_placement();
         if let Some(content) = &mut self.content {
             let content_size = ctx.compute_size(content, SizeDef::fit(size), size.into());
             ctx.run_layout(content, content_size);
 
-            let placement = match self.placement {
-                Placement::Start => match self.axis {
-                    Axis::Horizontal => UnitPoint::LEFT,
-                    Axis::Vertical => UnitPoint::TOP,
-                },
-                Placement::Center => UnitPoint::CENTER,
-                Placement::End => match self.axis {
-                    Axis::Horizontal => UnitPoint::RIGHT,
-                    Axis::Vertical => UnitPoint::BOTTOM,
-                },
-            };
             let content_origin = placement.resolve((size - content_size).to_rect());
             ctx.place_child(content, content_origin);
 

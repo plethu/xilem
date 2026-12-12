@@ -163,6 +163,21 @@ impl Widget for Align {
         length
     }
 
+    fn measure_baselines(
+        &mut self,
+        ctx: &mut MeasureCtx<'_>,
+        _props: &PropertiesRef<'_>,
+        size: Size,
+    ) -> Option<(f64, f64)> {
+        let child_size = ctx.compute_size(&mut self.child, SizeDef::fit(size), size.into());
+        let extra_width = size.width - child_size.width;
+        let extra_height = size.height - child_size.height;
+        let child_origin = self
+            .align
+            .resolve(Rect::new(0., 0., extra_width, extra_height));
+        Some(ctx.derived_baselines(&mut self.child, child_size, child_origin))
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, _props: &PropertiesRef<'_>, size: Size) {
         let child_size = ctx.compute_size(&mut self.child, SizeDef::fit(size), size.into());
         ctx.run_layout(&mut self.child, child_size);

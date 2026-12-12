@@ -238,6 +238,32 @@ impl Widget for ZStack {
         length
     }
 
+    fn measure_baselines(
+        &mut self,
+        ctx: &mut MeasureCtx<'_>,
+        _props: &PropertiesRef<'_>,
+        size: Size,
+    ) -> Option<(f64, f64)> {
+        let context_size = size.into();
+        let auto_size = SizeDef::fit(size);
+        let mut baselines: Option<(f64, f64)> = None;
+        for child in &mut self.children {
+            let child_size = ctx.compute_size(&mut child.widget, auto_size, context_size);
+            let child_alignment = match child.alignment {
+                ChildAlignment::SelfAligned(alignment) => alignment,
+                ChildAlignment::ParentAligned => self.alignment,
+            };
+            let extra_width = size.width - child_size.width;
+            let extra_height = size.height - child_size.height;
+            let child_origin =
+                child_alignment.resolve(Rect::new(0., 0., extra_width, extra_height));
+            let (first, last) = ctx.derived_baselines(&mut child.widget, child_size, child_origin);
+            baselines =
+                Some(baselines.map_or((first, last), |(min, max)| (min.min(first), max.max(last))));
+        }
+        baselines
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, _props: &PropertiesRef<'_>, size: Size) {
         let context_size = size.into();
         let auto_size = SizeDef::fit(size);

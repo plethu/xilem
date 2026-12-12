@@ -1384,6 +1384,27 @@ impl<T: Steppable> Widget for StepInput<T> {
         min_result.max(length)
     }
 
+    fn measure_baselines(
+        &mut self,
+        ctx: &mut MeasureCtx<'_>,
+        props: &PropertiesRef<'_>,
+        size: Size,
+    ) -> Option<(f64, f64)> {
+        let label = self.label.as_mut()?;
+        let cache = ctx.property_cache();
+        let style = props.get::<StepInputStyle>(cache);
+        let label_space = Size::new(
+            (size.width - Self::buttons_width(*style, size)).max(0.),
+            size.height,
+        );
+        let label_size = ctx.compute_size(label, SizeDef::fit(label_space), size.into());
+        let label_origin = Point::new(
+            (size.width - label_size.width) * 0.5,
+            (size.height - label_size.height) * 0.5,
+        );
+        Some(ctx.derived_baselines(label, label_size, label_origin))
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, props: &PropertiesRef<'_>, size: Size) {
         let Some(label) = self.label.as_mut() else {
             ctx.clear_baselines();
@@ -1393,21 +1414,10 @@ impl<T: Steppable> Widget for StepInput<T> {
         let cache = ctx.property_cache();
         let style = props.get::<StepInputStyle>(cache);
 
-        // Reserve MinContent worth of button space
-        let buttons_width = match style {
-            StepInputStyle::Basic => {
-                let (btn_length, btn_edge_pad) =
-                    Self::basic_button_length(size.height, Some(size.width));
-                2. * (btn_length + 2. * btn_edge_pad)
-            }
-            StepInputStyle::Flow => {
-                let (arrow_width, _, arrow_edge_pad) =
-                    Self::flow_button_length(size.height, Some(size.width));
-                2. * (2. * arrow_width + arrow_edge_pad)
-            }
-        };
-
-        let label_space = Size::new((size.width - buttons_width).max(0.), size.height);
+        let label_space = Size::new(
+            (size.width - Self::buttons_width(*style, size)).max(0.),
+            size.height,
+        );
         let auto_size = SizeDef::fit(label_space);
         let label_size = ctx.compute_size(label, auto_size, size.into());
         ctx.run_layout(label, label_size);
@@ -1498,6 +1508,22 @@ impl<T: Steppable> StepInput<T> {
             }
         }
         (length, edge_pad)
+    }
+
+    /// Returns the width the buttons take up beside the label, at their `MinContent` size.
+    fn buttons_width(style: StepInputStyle, size: Size) -> f64 {
+        match style {
+            StepInputStyle::Basic => {
+                let (btn_length, btn_edge_pad) =
+                    Self::basic_button_length(size.height, Some(size.width));
+                2. * (btn_length + 2. * btn_edge_pad)
+            }
+            StepInputStyle::Flow => {
+                let (arrow_width, _, arrow_edge_pad) =
+                    Self::flow_button_length(size.height, Some(size.width));
+                2. * (2. * arrow_width + arrow_edge_pad)
+            }
+        }
     }
 
     /// Returns `(length, edge_pad)` of a basic button given the `vertical_space`.

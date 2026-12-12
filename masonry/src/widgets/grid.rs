@@ -864,6 +864,134 @@ impl CollectionWidget<GridParams> for Grid {
 
 impl UsesProperty<Gap> for Grid {}
 
+// --- MARK: ARRANGE
+// Measuring baselines and laying out share these steps, so that what one answers the other does.
+impl Grid {
+    /// Each child's border-box size and content-box origin in a content-box of `size`,
+    /// or `None` for a child whose cells fall outside the grid.
+    fn arrange(
+        &mut self,
+        size: Size,
+        gap: Length,
+        mut compute_length: impl FnMut(
+            &mut WidgetPod<dyn Widget + 'static>,
+            LenDef,
+            LayoutSize,
+            Axis,
+            Option<Length>,
+        ) -> Length,
+    ) -> Vec<Option<(Size, Point)>> {
+        let gap_length = gap.get();
+
+        self.assign_cell_to_auto_placed_children();
+
+        let mut resolve_track = |grid: &mut Self, axis: Axis, cross: CrossLength<'_>| {
+            grid.resolve_track_lengths(
+                axis,
+                LenReq::FitContent(size.get_coord(axis).px()),
+                cross,
+                gap,
+                Some(size.get_coord(axis).px()),
+                false,
+                &mut compute_length,
+            )
+        };
+        let offsets = |lengths: &[f64]| {
+            lengths
+                .iter()
+                .scan(0., |offset, length| {
+                    Some(mem::replace(offset, *offset + length + gap_length))
+                })
+                .collect::<Vec<_>>()
+        };
+
+        // Columns first, then each row's children at their columns' widths, so text that wraps
+        // in a column narrower than the grid gets the height it wraps to.
+        let col_lengths = resolve_track(
+            self,
+            Axis::Horizontal,
+            CrossLength::Uniform(Some(size.height.px())),
+        );
+        // A grid with rows but no columns places no child; its rows keep the grid's width.
+        let row_cross = if col_lengths.is_empty() {
+            CrossLength::Uniform(Some(size.width.px()))
+        } else {
+            CrossLength::Tracks(&col_lengths)
+        };
+        let row_lengths = resolve_track(self, Axis::Vertical, row_cross);
+        let col_offsets = offsets(&col_lengths);
+        let row_offsets = offsets(&row_lengths);
+
+        self.children
+            .iter()
+            .map(|child| {
+                let col = child.x as usize;
+                let row = child.y as usize;
+                let width = child.params.width as usize;
+                let height = child.params.height as usize;
+
+                if col + width > self.columns.len() || row + height > self.rows.len() {
+                    return None;
+                }
+
+                let size = Size::new(
+                    col_offsets
+                        .get(col + width)
+                        .map_or(size.width, |o| o - gap_length)
+                        - col_offsets[col],
+                    row_offsets
+                        .get(row + height)
+                        .map_or(size.height, |o| o - gap_length)
+                        - row_offsets[row],
+                )
+                .max(Size::ZERO);
+                Some((size, Point::new(col_offsets[col], row_offsets[row])))
+            })
+            .collect()
+    }
+
+    /// This grid's content-box-relative `(first, last)` baselines: the first baseline of its
+    /// topmost then leftmost child and the last baseline of its bottommost then rightmost one.
+    ///
+    /// `derive` gives the baselines a placed child lends the grid, as
+    /// [`LayoutCtx::derive_baselines`] would set them, from its size and origin.
+    fn own_baselines(
+        &mut self,
+        cells: &[Option<(Size, Point)>],
+        mut derive: impl FnMut(&mut WidgetPod<dyn Widget>, Size, Point) -> (f64, f64),
+    ) -> Option<(f64, f64)> {
+        let mut baselines = None::<(u16, u16, f64, u16, u16, f64)>;
+        for (child, cell) in self.children.iter_mut().zip(cells) {
+            let Some((size, origin)) = *cell else {
+                continue;
+            };
+            let (first_baseline, last_baseline) = derive(&mut child.widget, size, origin);
+            let last_row = child.y + child.params.height;
+
+            baselines = Some(match baselines {
+                None => (
+                    child.x,
+                    child.y,
+                    first_baseline,
+                    child.x,
+                    last_row,
+                    last_baseline,
+                ),
+                Some((mut col0, mut row0, mut base0, mut col1, mut row1, mut base1)) => {
+                    if (child.y, child.x) < (row0, col0) {
+                        (col0, row0, base0) = (child.x, child.y, first_baseline);
+                    }
+                    if (last_row, child.x) > (row1, col1) {
+                        (col1, row1, base1) = (child.x, last_row, last_baseline);
+                    }
+                    (col0, row0, base0, col1, row1, base1)
+                }
+            });
+        }
+        baselines.map(|(_, _, first_baseline, _, _, last_baseline)| (first_baseline, last_baseline))
+    }
+}
+
 // --- MARK: IMPL WIDGET
 impl Widget for Grid {
     type Action = NoAction;
@@ -942,110 +1070,55 @@ impl Widget for Grid {
         }
     }
 
+    fn measure_baselines(
+        &mut self,
+        ctx: &mut MeasureCtx<'_>,
+        props: &PropertiesRef<'_>,
+        size: Size,
+    ) -> Option<(f64, f64)> {
+        let cache = ctx.property_cache();
+        let gap = props.get::<Gap>(cache).gap;
+
+        let cells = self.arrange(
+            size,
+            gap,
+            |child, auto_length, context_size, axis, cross| {
+                ctx.compute_length(child, auto_length, context_size, axis, cross)
+            },
+        );
+        self.own_baselines(&cells, |child, size, origin| {
+            ctx.derived_baselines(child, size, origin)
+        })
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, props: &PropertiesRef<'_>, size: Size) {
         let cache = ctx.property_cache();
-        let gap = props.get::<Gap>(cache);
+        let gap = props.get::<Gap>(cache).gap;
 
-        let gap_length = gap.gap.get();
-
-        self.assign_cell_to_auto_placed_children();
-
-        let mut resolve_track = |grid: &mut Self, axis: Axis, cross: CrossLength<'_>| {
-            grid.resolve_track_lengths(
-                axis,
-                LenReq::FitContent(size.get_coord(axis).px()),
-                cross,
-                gap.gap,
-                Some(size.get_coord(axis).px()),
-                false,
-                |child, auto_length, context_size, axis, cross_length| {
-                    ctx.compute_length(child, auto_length, context_size, axis, cross_length)
-                },
-            )
-        };
-        let offsets = |lengths: &[f64]| {
-            lengths
-                .iter()
-                .scan(0., |offset, length| {
-                    Some(mem::replace(offset, *offset + length + gap_length))
-                })
-                .collect::<Vec<_>>()
-        };
-
-        // Columns first, then each row's children at their columns' widths, so text that wraps
-        // in a column narrower than the grid gets the height it wraps to.
-        let col_lengths = resolve_track(
-            self,
-            Axis::Horizontal,
-            CrossLength::Uniform(Some(size.height.px())),
+        let cells = self.arrange(
+            size,
+            gap,
+            |child, auto_length, context_size, axis, cross| {
+                ctx.compute_length(child, auto_length, context_size, axis, cross)
+            },
         );
-        // A grid with rows but no columns places no child; its rows keep the grid's width.
-        let row_cross = if col_lengths.is_empty() {
-            CrossLength::Uniform(Some(size.width.px()))
-        } else {
-            CrossLength::Tracks(&col_lengths)
-        };
-        let row_lengths = resolve_track(self, Axis::Vertical, row_cross);
-        let col_offsets = offsets(&col_lengths);
-        let row_offsets = offsets(&row_lengths);
-
-        let mut baselines = None::<(u16, u16, f64, u16, u16, f64)>;
-
-        for child in &mut self.children {
-            let col = child.x as usize;
-            let row = child.y as usize;
-            let width = child.params.width as usize;
-            let height = child.params.height as usize;
-
-            if col + width > self.columns.len() || row + height > self.rows.len() {
-                continue;
+        for (child, cell) in self.children.iter_mut().zip(&cells) {
+            if let Some((size, origin)) = *cell {
+                ctx.run_layout(&mut child.widget, size);
+                ctx.place_child(&mut child.widget, origin);
             }
-
-            let size = Size::new(
-                col_offsets
-                    .get(col + width)
-                    .map_or(size.width, |o| o - gap_length)
-                    - col_offsets[col],
-                row_offsets
-                    .get(row + height)
-                    .map_or(size.height, |o| o - gap_length)
-                    - row_offsets[row],
-            )
-            .max(Size::ZERO);
-
-            ctx.run_layout(&mut child.widget, size);
-
-            let origin = Point::new(col_offsets[col], row_offsets[row]);
-            ctx.place_child(&mut child.widget, origin);
-
-            let (first_baseline, last_baseline) = ctx.child_aligned_baselines(&child.widget);
-            let last_row = child.y + child.params.height;
-
-            baselines = Some(match baselines {
-                None => (
-                    child.x,
-                    child.y,
-                    origin.y + first_baseline,
-                    child.x,
-                    last_row,
-                    origin.y + last_baseline,
-                ),
-                Some((mut col0, mut row0, mut base0, mut col1, mut row1, mut base1)) => {
-                    if (child.y, child.x) < (row0, col0) {
-                        (col0, row0, base0) = (child.x, child.y, origin.y + first_baseline);
-                    }
-                    if (last_row, child.x) > (row1, col1) {
-                        (col1, row1, base1) = (child.x, last_row, origin.y + last_baseline);
-                    }
-                    (col0, row0, base0, col1, row1, base1)
-                }
-            });
         }
 
-        if let Some((_, _, first_baseline, _, _, last_baseline)) = baselines {
-            ctx.set_baselines(first_baseline, last_baseline);
-        } else {
-            ctx.clear_baselines();
+        let baselines = self.own_baselines(&cells, |child, _, _| {
+            let (first_baseline, last_baseline) = ctx.child_aligned_baselines(child);
+            let top = ctx.child_origin(child).y;
+            (top + first_baseline, top + last_baseline)
+        });
+        match baselines {
+            Some((first_baseline, last_baseline)) => {
+                ctx.set_baselines(first_baseline, last_baseline);
+            }
+            None => ctx.clear_baselines(),
         }
     }
 

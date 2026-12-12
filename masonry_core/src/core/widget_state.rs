@@ -287,6 +287,9 @@ pub(crate) struct WidgetState {
     pub(crate) widget_name: &'static str,
     #[cfg(debug_assertions)]
     pub(crate) action_type_name: &'static str,
+    /// Whether layout has warned that this widget sets baselines it doesn't measure.
+    #[cfg(debug_assertions)]
+    pub(crate) warned_unmeasured_baselines: bool,
 }
 
 impl WidgetState {
@@ -369,6 +372,8 @@ impl WidgetState {
             widget_name,
             #[cfg(debug_assertions)]
             action_type_name,
+            #[cfg(debug_assertions)]
+            warned_unmeasured_baselines: false,
         }
     }
 

@@ -327,6 +327,50 @@ pub trait Widget: AsDynWidget + Any {
         cross_length: Option<Length>,
     ) -> Length;
 
+    /// Returns the `(first, last)` baselines this widget's [`layout`] would set at content-box
+    /// `size`, or `None` if it would set none.
+    ///
+    /// Like the values given to [`set_baselines`], the distances are from the top of the
+    /// content-box. `None` means the widget's baseline is its bottom edge, which is what
+    /// [`layout`] gives a widget that never sets baselines, so a widget only implements this
+    /// if its `layout` sets or derives them.
+    ///
+    /// Parents call this through [`compute_baselines`] or [`derived_baselines`] while measuring,
+    /// to account for baseline alignment before any layout happens. For example a row aligning
+    /// its children by their first baselines is as tall as the deepest first baseline plus the
+    /// deepest extent below one, so it needs every aligned child's baseline at the size it will
+    /// give that child.
+    ///
+    /// The answer must match what [`layout`] sets at the same size. With debug assertions
+    /// enabled, Masonry compares the two when the widget is laid out at a size a parent asked
+    /// about since its layout was last requested. Containers that place a child and derive
+    /// their baselines from it should use [`derived_baselines`], which rounds the child's origin
+    /// as placing it does. Size children with [`compute_size`] or [`compute_length`] as `layout`
+    /// would. In `ctx`, [`MeasureCtx::context_size`] is `size`, and
+    /// [`MeasureCtx::auto_length`] is fixed at `size`'s height.
+    ///
+    /// The same rules about mutating state apply as for [`measure`]: don't commit any layout
+    /// choices. Masonry caches the result by border-box size alongside the widget's
+    /// measurements, so it is asked again only after the widget requests layout;
+    /// [`MeasureCtx::cache_result`] has no effect here.
+    ///
+    /// [`layout`]: Self::layout
+    /// [`measure`]: Self::measure
+    /// [`set_baselines`]: LayoutCtx::set_baselines
+    /// [`compute_baselines`]: MeasureCtx::compute_baselines
+    /// [`derived_baselines`]: MeasureCtx::derived_baselines
+    /// [`compute_size`]: MeasureCtx::compute_size
+    /// [`compute_length`]: MeasureCtx::compute_length
+    fn measure_baselines(
+        &mut self,
+        ctx: &mut MeasureCtx<'_>,
+        props: &PropertiesRef<'_>,
+        size: Size,
+    ) -> Option<(f64, f64)> {
+        let _ = (ctx, props, size);
+        None
+    }
+
     /// Lays out the widget with the given content-box `size`.
     ///
     /// A container widget must ensure all its direct children are laid out in this method.

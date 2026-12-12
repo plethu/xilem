@@ -27,7 +27,9 @@ use crate::core::{
 };
 use crate::kurbo::{Affine, Axis, Insets, Point, Rect, Size, Vec2};
 use crate::layout::{LayoutSize, LenDef, Length, SizeDef};
-use crate::passes::layout::{place_widget, resolve_length, resolve_size, run_layout_on};
+use crate::passes::layout::{
+    place_widget, resolve_baselines, resolve_length, resolve_size, run_layout_on,
+};
 use crate::peniko::Color;
 use crate::util::{Duration, Instant, ParentLinkedList, get_debug_color};
 
@@ -131,6 +133,8 @@ pub struct MeasureCtx<'a> {
     pub(crate) auto_length: LenDef,
     pub(crate) context_size: LayoutSize,
     pub(crate) cache_result: bool,
+    /// The insets from this widget's border-box to its content-box, for placing children.
+    pub(crate) border_box_insets: Insets,
 }
 
 /// A context provided to [`Widget::layout`] methods.
@@ -688,6 +692,49 @@ impl_context_method!(MeasureCtx<'_>, LayoutCtx<'_>, {
             cross_length,
         )
     }
+
+    /// Computes the `child`'s preferred border-box size.
+    ///
+    /// The returned size will be finite, non-negative, and in logical pixels.
+    ///
+    /// Container widgets usually call this method as part of their [`layout`] logic, but
+    /// ultimately they can disregard the result and pass a different size to [`run_layout`].
+    /// Read [`layout`] docs for more details about that process. They call it as part of
+    /// their [`measure_baselines`] logic to size the child as their `layout` would.
+    ///
+    /// `auto_size` specifies the fallback behavior if the child has any dimension as [`Dim::Auto`].
+    /// Most widgets should use [`SizeDef::fit`] to ask the child to fit inside the
+    /// available space. However sometimes a different fallback makes more sense, e.g.
+    /// `Grid` uses [`SizeDef::fixed`] to fall back to the exact allocated child area size.
+    ///
+    /// `context_size` is the size that is used to resolve relative sizes.
+    /// For example [`Ratio(0.5)`] will result in half the context size.
+    /// This is usually the container widget's content-box size, i.e. excluding borders and padding.
+    /// Examples of exceptions include `Grid` which will provide the child's area size,
+    /// i.e. the union of cell sizes that the child occupies, and `Portal` which will provide
+    /// its viewport size.
+    ///
+    /// [`layout`]: Widget::layout
+    /// [`Ratio(0.5)`]: crate::layout::Dim::Ratio
+    /// [`Dim::Auto`]: crate::layout::Dim::Auto
+    /// [`run_layout`]: LayoutCtx::run_layout
+    /// [`measure_baselines`]: Widget::measure_baselines
+    pub fn compute_size(
+        &mut self,
+        child: &mut WidgetPod<impl Widget + ?Sized>,
+        auto_size: SizeDef,
+        context_size: LayoutSize,
+    ) -> Size {
+        let id = child.id();
+        let node = self.children.item_mut(id).unwrap();
+        resolve_size(
+            self.global_state,
+            self.property_arena,
+            node,
+            auto_size,
+            context_size,
+        )
+    }
 });
 
 // --- MARK: MEASURE
@@ -764,6 +811,62 @@ impl MeasureCtx<'_> {
         self.cache_result = cache_result;
     }
 
+    /// Computes the `child`'s `(first, last)` baselines were it laid out at border-box `size`.
+    ///
+    /// The distances are from the top of the child's border-box to its baselines,
+    /// or its bottom edge where it would set none, like [`child_layout_baselines`].
+    ///
+    /// Container widgets that align children by their baselines call this as part of their
+    /// [`measure`] logic, so that their measured length accounts for the alignment.
+    /// The result is cached, keyed by `size`, alongside the child's measurements.
+    ///
+    /// [`measure`]: Widget::measure
+    /// [`child_layout_baselines`]: LayoutCtx::child_layout_baselines
+    pub fn compute_baselines(
+        &mut self,
+        child: &mut WidgetPod<impl Widget + ?Sized>,
+        size: Size,
+    ) -> (f64, f64) {
+        let id = child.id();
+        let node = self.children.item_mut(id).unwrap();
+        let (size, baselines) =
+            resolve_baselines(self.global_state, self.property_arena, node, size);
+        baselines.unwrap_or((size.height, size.height))
+    }
+
+    /// Returns the baselines [`LayoutCtx::derive_baselines`] would set for this widget,
+    /// were the `child` laid out at border-box `size` and placed at `origin`.
+    ///
+    /// `origin` is in this widget's content-box coordinate space, as for
+    /// [`LayoutCtx::place_child`], and the returned distances are from the top of this widget's
+    /// content-box, as [`measure_baselines`] returns them. The child's origin is rounded as
+    /// placing it would, so a wrapper that places its child at a fractional offset reports the
+    /// baselines its `layout` will.
+    ///
+    /// This is meant for [`measure_baselines`] of container widgets whose `layout` uses
+    /// [`LayoutCtx::derive_baselines`].
+    ///
+    /// [`measure_baselines`]: Widget::measure_baselines
+    pub fn derived_baselines(
+        &mut self,
+        child: &mut WidgetPod<impl Widget + ?Sized>,
+        size: Size,
+        origin: Point,
+    ) -> (f64, f64) {
+        let insets = self.border_box_insets;
+        let id = child.id();
+        let node = self.children.item_mut(id).unwrap();
+        let (size, baselines) =
+            resolve_baselines(self.global_state, self.property_arena, node, size);
+        // As `place_widget` rounds the child's box in this widget's border-box space.
+        let top = (origin.y + insets.y0).round();
+        let (first, last) = baselines.unwrap_or_else(|| {
+            let bottom = (origin.y + insets.y0 + size.height).round() - top;
+            (bottom, bottom)
+        });
+        (top + first - insets.y0, top + last - insets.y0)
+    }
+
     /// Redirects the measurement request to a `child`.
     ///
     /// This is meant for thin wrapper widgets that want their children measured instead.
@@ -829,47 +932,6 @@ impl LayoutCtx<'_> {
                 child.id(),
             );
         }
-    }
-
-    /// Computes the `child`'s preferred border-box size.
-    ///
-    /// The returned size will be finite, non-negative, and in logical pixels.
-    ///
-    /// Container widgets usually call this method as part of their [`layout`] logic, but
-    /// ultimately they can disregard the result and pass a different size to [`run_layout`].
-    /// Read [`layout`] docs for more details about that process.
-    ///
-    /// `auto_size` specifies the fallback behavior if the child has any dimension as [`Dim::Auto`].
-    /// Most widgets should use [`SizeDef::fit`] to ask the child to fit inside the
-    /// available space. However sometimes a different fallback makes more sense, e.g.
-    /// `Grid` uses [`SizeDef::fixed`] to fall back to the exact allocated child area size.
-    ///
-    /// `context_size` is the size that is used to resolve relative sizes.
-    /// For example [`Ratio(0.5)`] will result in half the context size.
-    /// This is usually the container widget's content-box size, i.e. excluding borders and padding.
-    /// Examples of exceptions include `Grid` which will provide the child's area size,
-    /// i.e. the union of cell sizes that the child occupies, and `Portal` which will provide
-    /// its viewport size.
-    ///
-    /// [`layout`]: Widget::layout
-    /// [`Ratio(0.5)`]: crate::layout::Dim::Ratio
-    /// [`Dim::Auto`]: crate::layout::Dim::Auto
-    /// [`run_layout`]: Self::run_layout
-    pub fn compute_size(
-        &mut self,
-        child: &mut WidgetPod<impl Widget + ?Sized>,
-        auto_size: SizeDef,
-        context_size: LayoutSize,
-    ) -> Size {
-        let id = child.id();
-        let node = self.children.item_mut(id).unwrap();
-        resolve_size(
-            self.global_state,
-            self.property_arena,
-            node,
-            auto_size,
-            context_size,
-        )
     }
 
     /// Lays out the `child` widget with a chosen border-box `size`.

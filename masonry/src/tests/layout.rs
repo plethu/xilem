@@ -513,3 +513,129 @@ fn content_box_clamps_when_insets_exceed_size() {
     );
     assert_rect_approx_eq("content_box", ctx.content_box(), Rect::ZERO);
 }
+
+// Every widget that sets or derives baselines in `layout` answers the same while measuring, so a
+// row aligned by baselines is sized by where they will be. With debug assertions on, layout
+// panics when the two disagree; fractional sizes and padding make wrappers place children at
+// fractional offsets. Subwindow widgets aren't row children and aren't covered here.
+#[test]
+fn measured_baselines_match_laid_out_ones() {
+    use crate::layout::UnitPoint;
+    use crate::properties::types::CrossAxisAlignment;
+    use crate::widgets::{
+        Align, Badge, Badged, Checkbox, CollapsePanel, Divider, Grid, GridParams, IndexedStack,
+        Label, Passthrough, ProgressBar, Prose, RadioButton, RadioGroup, ResizeObserver, Selector,
+        SelectorItem, StepInput, TextInput,
+    };
+
+    let wrapped = || Label::new("Two\nlines").prepare();
+    let odd = || Dimensions::height(41.5.px());
+    let widgets = || -> Vec<NewWidget<dyn Widget>> {
+        vec![
+            Label::new("Label").prepare().erased(),
+            Button::new(wrapped()).prepare().with_props(odd()).erased(),
+            Align::new(UnitPoint::CENTER, wrapped())
+                .prepare()
+                .with_props(odd())
+                .erased(),
+            Badge::with_text("3").prepare().with_props(odd()).erased(),
+            Badged::new(wrapped(), Badge::with_text("3").prepare())
+                .prepare()
+                .erased(),
+            SizedBox::new(wrapped()).prepare().erased(),
+            Passthrough::new(wrapped()).prepare().erased(),
+            ResizeObserver::new(wrapped()).prepare().erased(),
+            RadioGroup::new(RadioButton::new(false, "Radio").prepare())
+                .prepare()
+                .erased(),
+            Checkbox::new(false, "Check\nbox").prepare().erased(),
+            CollapsePanel::new(false, "Panel", wrapped())
+                .prepare()
+                .erased(),
+            ProgressBar::new(Some(0.5))
+                .prepare()
+                .with_props(odd())
+                .erased(),
+            Divider::horizontal()
+                .content(wrapped())
+                .prepare()
+                .with_props(odd())
+                .erased(),
+            IndexedStack::new().with(wrapped()).prepare().erased(),
+            ZStack::new()
+                .with(wrapped(), ChildAlignment::ParentAligned)
+                .prepare()
+                .erased(),
+            Grid::with_dimensions(1, 2)
+                .with(wrapped(), GridParams::pos(0, 0))
+                .with(Label::new("Below").prepare(), GridParams::pos(0, 1))
+                .prepare()
+                .erased(),
+            Flex::column()
+                .with_fixed(wrapped())
+                .with_fixed(Label::new("Below").prepare())
+                .prepare()
+                .erased(),
+            TextInput::new("Field").prepare().erased(),
+            Prose::new("Prose\ntext").prepare().erased(),
+            StepInput::new(1., 1., 0., 10.)
+                .prepare()
+                .with_props(odd())
+                .erased(),
+            SelectorItem::new("Item".into())
+                .prepare()
+                .with_props(odd())
+                .erased(),
+            SizedBox::new(wrapped())
+                .prepare()
+                .with_props(Padding::top(3.3.px()))
+                .erased(),
+            Align::new(UnitPoint::BOTTOM, wrapped())
+                .prepare()
+                .with_props((odd(), Padding::from_vh(0.7.px(), 1.5.px())))
+                .erased(),
+            Flex::column()
+                .with_fixed(wrapped())
+                .prepare()
+                .with_props(Padding::top(2.25.px()))
+                .erased(),
+            Selector::new(vec!["One".into(), "Two".into()])
+                .prepare()
+                .with_props(odd())
+                .erased(),
+        ]
+    };
+    for alignment in [
+        CrossAxisAlignment::FirstBaseline,
+        CrossAxisAlignment::LastBaseline,
+    ] {
+        let row_tag = WidgetTag::unique();
+        let mut row = Flex::row()
+            .cross_axis_alignment(alignment)
+            .with_fixed(Label::new("Out").prepare());
+        for widget in widgets() {
+            row = row.with_fixed(widget);
+        }
+        let root = Flex::column()
+            .with_fixed(row.prepare().with_tag(row_tag))
+            .prepare();
+        let harness = TestHarness::create_with_size(test_property_set(), root, (2400, 400));
+
+        // And the row, measured with those baselines, holds every child it aligns.
+        let row = harness.get_widget(row_tag);
+        let bounds = row
+            .ctx()
+            .window_transform()
+            .transform_rect_bbox(row.ctx().border_box());
+        for child in row.children() {
+            let child = child
+                .ctx()
+                .window_transform()
+                .transform_rect_bbox(child.ctx().border_box());
+            assert!(
+                child.y0 >= bounds.y0 - 0.5 && child.y1 <= bounds.y1 + 0.5,
+                "{alignment:?}: {child:?} outside {bounds:?}"
+            );
+        }
+    }
+}

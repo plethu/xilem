@@ -98,6 +98,15 @@ impl Widget for Passthrough {
         ctx.redirect_measurement(&mut self.inner, axis, cross_length)
     }
 
+    fn measure_baselines(
+        &mut self,
+        ctx: &mut MeasureCtx<'_>,
+        _props: &PropertiesRef<'_>,
+        size: Size,
+    ) -> Option<(f64, f64)> {
+        Some(ctx.derived_baselines(&mut self.inner, size, Point::ORIGIN))
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, _props: &PropertiesRef<'_>, size: Size) {
         ctx.run_layout(&mut self.inner, size);
         ctx.place_child(&mut self.inner, Point::ORIGIN);

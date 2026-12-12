@@ -114,6 +114,16 @@ impl Widget for WrapperWidget {
         )
     }
 
+    fn measure_baselines(
+        &mut self,
+        ctx: &mut MeasureCtx<'_>,
+        _props: &PropertiesRef<'_>,
+        size: Size,
+    ) -> Option<(f64, f64)> {
+        let child_size = ctx.compute_size(&mut self.child, SizeDef::fit(size), size.into());
+        Some(ctx.derived_baselines(&mut self.child, child_size, Point::ORIGIN))
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, _props: &PropertiesRef<'_>, size: Size) {
         let child_size = ctx.compute_size(&mut self.child, SizeDef::fit(size), size.into());
         ctx.run_layout(&mut self.child, child_size);

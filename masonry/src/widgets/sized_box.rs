@@ -267,6 +267,16 @@ impl Widget for SizedBox {
         }
     }
 
+    fn measure_baselines(
+        &mut self,
+        ctx: &mut MeasureCtx<'_>,
+        _props: &PropertiesRef<'_>,
+        size: Size,
+    ) -> Option<(f64, f64)> {
+        let child = self.child.as_mut()?;
+        Some(ctx.derived_baselines(child, size, Point::ORIGIN))
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, _props: &PropertiesRef<'_>, size: Size) {
         let Some(child) = self.child.as_mut() else {
             // No child, so no layout work beyond resetting baselines
