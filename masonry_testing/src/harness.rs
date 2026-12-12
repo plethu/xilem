@@ -595,12 +595,21 @@ impl<W: Widget> TestHarness<W> {
 
     /// Redraws the window.
     ///
+    /// Actions the passes it runs submit, such as a virtual list asking for the items its layout
+    /// shows, are queued as an app's event loop receives them after a redraw.
+    ///
+    /// # Panics
+    ///
+    /// If the rewrite passes loop and the harness's parameters ask it to panic on that, as every
+    /// input method does.
+    ///
     /// If you want to get a bitmap image of the contents, use [`Self::render`] instead.
     pub fn redraw(&mut self) -> (VisualLayerPlan, TreeUpdate) {
         let (visual_layers, tree_update) = self.render_root.redraw();
         let tree_update = tree_update.unwrap();
         self.access_tree
             .update_and_process_changes(tree_update.clone(), &mut NoOpTreeChangeHandler);
+        self.process_signals();
 
         (visual_layers, tree_update)
     }
@@ -1180,7 +1189,7 @@ impl<W: Widget> TestHarness<W> {
     ) {
         if std::env::var("SKIP_RENDER_TESTS").is_ok_and(|it| !it.is_empty()) {
             // We still redraw to get some coverage in the paint code.
-            let _ = self.render_root.redraw();
+            let _ = self.redraw();
 
             return;
         }
