@@ -10,10 +10,12 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Debug;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::Duration;
 
 use accesskit_consumer::{FullNodeId, NodeRef};
 use masonry::accesskit::{Role, TreeId};
+use masonry::app::RenderRoot;
 use masonry::core::{Widget, WidgetId, WidgetRef, WidgetTag};
 use masonry::testing::{TestHarness, TestHarnessParams};
 use masonry::theme::default_property_set;
@@ -26,19 +28,26 @@ use crate::core::{
 use crate::masonry_root::MasonryRootState;
 use crate::{MasonryRoot, ViewCtx, WidgetView};
 
-/// Messages a view's tasks and workers sent, waiting for [`ViewHarness::settle`].
-type Outbox = Arc<Mutex<VecDeque<(Arc<[ViewId]>, SendMessage)>>>;
+/// Messages a view's tasks and workers sent, waiting for [`ViewHarness::settle`], and the signal
+/// that wakes a test waiting for the next.
+#[derive(Debug, Default)]
+struct Outbox {
+    messages: Mutex<VecDeque<(Arc<[ViewId]>, SendMessage)>>,
+    sent: Condvar,
+}
 
 /// A proxy that keeps messages for the harness to deliver.
 #[derive(Debug)]
-struct QueueProxy(Outbox);
+struct QueueProxy(Arc<Outbox>);
 
 impl RawProxy for QueueProxy {
     fn send_message(&self, path: Arc<[ViewId]>, message: SendMessage) -> Result<(), ProxyError> {
         self.0
+            .messages
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push_back((path, message));
+        self.0.sent.notify_all();
         Ok(())
     }
 
@@ -63,7 +72,9 @@ fn accessible_name(node: &NodeRef<'_>) -> Option<String> {
 /// or `String` converts to a query for that exact name, the most common lookup.
 ///
 /// A lookup searches the view's own subwindow, the one an app's window shows it in, and finds only
-/// nodes a widget built: not the runs of a text, nor a subwindow a widget opens over the view.
+/// nodes a widget built that assistive technology presents: not the runs of a text, nor a
+/// subwindow a widget opens over the view, nor a generic container without focus, which platform
+/// adapters skip, as they skip a text input's own node around the text area that carries its name.
 ///
 /// # Example
 ///
@@ -143,6 +154,9 @@ impl<'a> Query<'a> {
     }
 
     /// Only nodes inside `scope`, not `scope` itself, such as the controls of one dialog.
+    ///
+    /// A scope found by a query needs a role, as a dialog has: a plain container, even a named
+    /// one, is never found.
     pub fn within(mut self, scope: WidgetTag<dyn Widget>) -> Self {
         self.scopes.push(scope);
         self
@@ -248,7 +262,7 @@ pub struct ViewHarness<State: 'static, Logic> {
     view_state: MasonryRootState,
     ctx: ViewCtx,
     harness: TestHarness<Passthrough>,
-    outbox: Outbox,
+    outbox: Arc<Outbox>,
 }
 
 impl<State, Logic, V> ViewHarness<State, Logic>
@@ -265,7 +279,7 @@ where
     /// Mounts the view `logic` builds from `state`, in a window with the given size, scale and
     /// background.
     pub fn with_params(mut state: State, mut logic: Logic, params: TestHarnessParams) -> Self {
-        let outbox = Outbox::default();
+        let outbox = Arc::<Outbox>::default();
         // Tasks and workers run on their own thread, as in an app, and send their messages to
         // the outbox for `settle` to deliver.
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -322,19 +336,68 @@ where
     ///
     /// # Panics
     ///
-    /// If the view hasn't settled after 64 rounds, each raising more actions.
+    /// If the view hasn't settled after 64 rounds, each raising more actions or messages.
+    #[track_caller]
     pub fn settle(&mut self) {
+        self.settle_rounds(None);
+    }
+
+    /// Settles as [`settle`](Self::settle) does, running `upkeep` on the render root as a host
+    /// that wraps Masonry's event loop runs its own upkeep around the events it forwards, such as
+    /// keeping focus inside a dialog.
+    ///
+    /// The upkeep runs before the first delivery, where it sees what input did before the actions
+    /// it raised arrive, and again after each rebuild is redrawn, so at least once. What it changes
+    /// is laid out and what it raises delivered in the same settle, as a host flushes Masonry's
+    /// signals after its upkeep.
+    ///
+    /// # Panics
+    ///
+    /// If the view hasn't settled after 64 rounds, each raising more actions or messages, which
+    /// the upkeep may be what raises.
+    #[track_caller]
+    pub fn settle_with(&mut self, mut upkeep: impl FnMut(&mut RenderRoot)) {
+        self.settle_rounds(Some(&mut upkeep));
+    }
+
+    #[track_caller]
+    fn settle_rounds(&mut self, mut upkeep: Option<&mut dyn FnMut(&mut RenderRoot)>) {
+        let mut keep_up = |harness: &mut TestHarness<Passthrough>| {
+            if let Some(upkeep) = upkeep.as_mut() {
+                upkeep(harness.render_root());
+                let _ = harness.redraw();
+            }
+        };
+        keep_up(&mut self.harness);
         let mut delivered = self.deliver_pending();
         for _ in 0..64 {
             self.run_logic();
             let _ = self.harness.redraw();
+            keep_up(&mut self.harness);
             let raised = self.deliver_pending();
             if !delivered && !raised {
                 return;
             }
             delivered = raised;
         }
-        panic!("the view did not settle: each redraw raised more actions");
+        panic!("the view did not settle: each round raised more actions or messages");
+    }
+
+    /// Waits up to `timeout` for a task or worker to send a message, as an app's event loop
+    /// sleeps until one wakes it, and returns whether one is waiting for
+    /// [`settle`](Self::settle) to deliver.
+    pub fn wait_for_message(&self, timeout: Duration) -> bool {
+        let messages = self
+            .outbox
+            .messages
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let (messages, _) = self
+            .outbox
+            .sent
+            .wait_timeout_while(messages, timeout, |messages| messages.is_empty())
+            .unwrap_or_else(PoisonError::into_inner);
+        !messages.is_empty()
     }
 
     /// The widget the view built: the root of what `logic` returns, inside the root the harness
@@ -437,7 +500,9 @@ where
             });
         }
         // A node's id within its tree is the id of the widget that built it. Nodes no widget
-        // built, such as the runs of a text, aren't found.
+        // built, such as the runs of a text, aren't found, nor generic containers, which
+        // AccessKit's platform adapters present only while they have focus. The harness's window
+        // counts as focused, as an app's is while it is used.
         let mut widgets = HashMap::new();
         collect_widgets(root, &mut widgets);
         let shown = shown_nodes(root_node);
@@ -454,6 +519,7 @@ where
                     .as_ref()
                     .is_none_or(|inside| inside.contains(&node.id()))
             })
+            .filter(|node| node.role() != Role::GenericContainer || node.is_focused_in_tree())
             .filter_map(|node| Some((node, *widgets.get(&node.locate().0.0)?)))
             .filter(|(node, _)| query.matches(node, names_another.contains(&node.id())))
             .map(|(_, widget)| widget)
@@ -481,6 +547,7 @@ where
 
     fn next_message(&self) -> Option<(Arc<[ViewId]>, SendMessage)> {
         self.outbox
+            .messages
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .pop_front()
@@ -568,10 +635,10 @@ mod tests {
     use super::{Query, ViewHarness};
     use crate::accessibility::Accessibility as _;
     use crate::core::fork;
-    use masonry::accesskit::Role;
+    use masonry::accesskit::{Action, ActionRequest, Role, TreeId};
     use masonry::widgets::{self, InsertNewline};
 
-    use crate::view::{button, flex_col, label, task, text_input};
+    use crate::view::{button, flex_col, label, task, text_input, virtual_scroll};
 
     #[test]
     fn content_hidden_from_assistive_technology_is_not_found() {
@@ -653,6 +720,18 @@ mod tests {
     }
 
     #[test]
+    fn a_virtual_list_opened_later_shows_the_items_its_layout_asks_for() {
+        let mut mounted = ViewHarness::new(false, |open: &mut bool| {
+            let list = virtual_scroll(3, |_: &mut bool, index| label(format!("Item {index}")));
+            flex_col((*open).then_some(list))
+        });
+        *mounted.state_mut() = true;
+        mounted.settle();
+        let items = Query::new().value_matching(|text| text.starts_with("Item"));
+        assert_eq!(mounted.all(items).len(), 3);
+    }
+
+    #[test]
     fn a_scope_that_is_gone_contains_nothing() {
         let mut mounted = ViewHarness::new(true, |open: &mut bool| {
             flex_col((
@@ -691,17 +770,49 @@ mod tests {
         });
         let found = mounted.all(everything);
         let offered = offered.take();
-        let view = mounted.root_widget().id();
+        assert_eq!(offered, [Role::Label, Role::TextInput]);
+        assert_eq!(found.len(), offered.len());
+    }
+
+    #[test]
+    fn a_named_field_is_one_match_as_assistive_technology_hears_it() {
+        let mut mounted = ViewHarness::new((), |_: &mut ()| {
+            text_input("".into(), |_: &mut (), _| {}).accessible_label("Scene name")
+        });
+        let field = mounted.get("Scene name");
+        let node = mounted.harness().access_node(field).unwrap();
+        assert_eq!(
+            node.role(),
+            Role::TextInput,
+            "the text area, not the input around it"
+        );
+    }
+
+    #[test]
+    fn a_plain_container_is_found_only_while_it_has_focus() {
+        let mut mounted = ViewHarness::new((), |_: &mut ()| {
+            flex_col((label("Shown"),)).accessible_label("Toolbar")
+        });
+        assert!(mounted.try_get("Toolbar").is_none());
+        let container = mounted.root_widget().id();
+        let container = mounted.harness_mut().make_dyn_tag_for_widget(container);
+        mounted.harness_mut().focus_on(container);
+        mounted.settle();
+        assert!(
+            mounted.try_get("Toolbar").is_some(),
+            "as a screen reader announces it"
+        );
+    }
+
+    #[test]
+    fn the_view_s_own_widget_is_searched_not_the_root_around_it() {
+        let mut mounted = ViewHarness::new((), |_: &mut ()| label("Shown"));
+        let found = mounted.all(Query::new());
+        assert_eq!(found.len(), 1);
         assert_eq!(
             mounted.harness().get_widget(found[0]).id(),
-            view,
-            "the view's own widget comes first, not the root around it"
+            mounted.root_widget().id()
         );
-        assert!(
-            !offered.contains(&Role::TextRun) && !offered.contains(&Role::Window),
-            "offered {offered:?}"
-        );
-        assert_eq!(found.len(), offered.len(), "offered {offered:?}");
     }
 
     #[test]
@@ -861,6 +972,55 @@ mod tests {
     }
 
     #[test]
+    fn what_a_host_s_upkeep_raises_is_delivered_in_the_same_settle() {
+        let mut mounted = ViewHarness::new(0_u32, |count: &mut u32| {
+            button(label(format!("Pressed {count}")), |count: &mut u32| {
+                *count += 1;
+            })
+        });
+        let pressed = mounted.root_widget().id();
+        let mut rounds = 0;
+        mounted.settle_with(|root| {
+            rounds += 1;
+            // A host's upkeep acts on the tree directly, as Writer's asks to scroll a control
+            // into view.
+            if rounds == 1 {
+                root.handle_access_event(ActionRequest {
+                    action: Action::Click,
+                    target_tree: TreeId::ROOT,
+                    target_node: pressed.into(),
+                    data: None,
+                });
+            }
+        });
+        assert_eq!(*mounted.state(), 1);
+        assert!(mounted.try_get("Pressed 1").is_some());
+        assert!(
+            rounds >= 2,
+            "the upkeep runs again after the press's rebuild"
+        );
+    }
+
+    #[test]
+    fn a_host_s_upkeep_sees_what_input_did_before_its_actions_arrive() {
+        let mut mounted = ViewHarness::new(0_u32, |count: &mut u32| {
+            button(label(format!("Pressed {count}")), |count: &mut u32| {
+                *count += 1;
+            })
+        });
+        let press = mounted.get("Pressed 0");
+        mounted.harness_mut().accessibility_click_on(press);
+        let mut seen = Vec::new();
+        mounted.settle_with(|root| {
+            let shown = root.get_widget_with_tag(press).unwrap();
+            let caption = shown.children()[0].downcast::<widgets::Label>().unwrap();
+            seen.push(caption.inner().text().to_string());
+        });
+        assert_eq!(seen.first().map(String::as_str), Some("Pressed 0"));
+        assert_eq!(seen.last().map(String::as_str), Some("Pressed 1"));
+    }
+
+    #[test]
     fn a_task_message_reaches_the_state_when_settled() {
         let mut mounted = ViewHarness::new(0_u32, |count: &mut u32| {
             fork(
@@ -874,12 +1034,11 @@ mod tests {
             )
         });
         // The task runs on the harness's runtime thread, so wait for its message to be sent.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while *mounted.state() != 7 && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
-            mounted.settle();
-        }
+        assert!(mounted.wait_for_message(Duration::from_secs(5)));
+        mounted.settle();
         assert_eq!(*mounted.state(), 7);
         assert!(mounted.try_get("Loaded 7").is_some());
+        // Its one message delivered, nothing more comes.
+        assert!(!mounted.wait_for_message(Duration::from_millis(50)));
     }
 }
