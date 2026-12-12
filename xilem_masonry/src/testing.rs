@@ -30,10 +30,20 @@ use crate::{MasonryRoot, ViewCtx, WidgetView};
 
 /// Messages a view's tasks and workers sent, waiting for [`ViewHarness::settle`], and the signal
 /// that wakes a test waiting for the next.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Outbox {
-    messages: Mutex<VecDeque<(Arc<[ViewId]>, SendMessage)>>,
+    /// `None` once the harness is gone, as an app's event loop ends.
+    messages: Mutex<Option<VecDeque<(Arc<[ViewId]>, SendMessage)>>>,
     sent: Condvar,
+}
+
+impl Default for Outbox {
+    fn default() -> Self {
+        Self {
+            messages: Mutex::new(Some(VecDeque::new())),
+            sent: Condvar::new(),
+        }
+    }
 }
 
 /// A proxy that keeps messages for the harness to deliver.
@@ -42,11 +52,15 @@ struct QueueProxy(Arc<Outbox>);
 
 impl RawProxy for QueueProxy {
     fn send_message(&self, path: Arc<[ViewId]>, message: SendMessage) -> Result<(), ProxyError> {
-        self.0
+        let mut messages = self
+            .0
             .messages
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push_back((path, message));
+            .unwrap_or_else(PoisonError::into_inner);
+        let Some(messages) = messages.as_mut() else {
+            return Err(ProxyError::DriverFinished(message));
+        };
+        messages.push_back((path, message));
         self.0.sent.notify_all();
         Ok(())
     }
@@ -255,6 +269,9 @@ impl Debug for Query<'_> {
 /// assert_eq!(*mounted.state(), 1);
 /// assert!(mounted.try_get("Pressed 1 times").is_some());
 /// ```
+///
+/// Dropping the harness ends it as an app's event loop ends: messages not yet delivered are
+/// dropped, and tasks that send later get [`ProxyError::DriverFinished`].
 pub struct ViewHarness<State: 'static, Logic> {
     state: State,
     logic: Logic,
@@ -263,6 +280,22 @@ pub struct ViewHarness<State: 'static, Logic> {
     ctx: ViewCtx,
     harness: TestHarness<Passthrough>,
     outbox: Arc<Outbox>,
+}
+
+impl<State: 'static, Logic> Drop for ViewHarness<State, Logic> {
+    fn drop(&mut self) {
+        // As an app's event loop ends, undelivered messages go and later ones are refused. A task
+        // waiting on a reply that one of them carries then stops waiting, rather than keeping the
+        // runtime, which waits for its blocking tasks, from shutting down.
+        // Dropped once the lock is released, since their destructors may send.
+        let undelivered = self
+            .outbox
+            .messages
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        drop(undelivered);
+    }
 }
 
 impl<State, Logic, V> ViewHarness<State, Logic>
@@ -395,9 +428,13 @@ where
         let (messages, _) = self
             .outbox
             .sent
-            .wait_timeout_while(messages, timeout, |messages| messages.is_empty())
+            .wait_timeout_while(messages, timeout, |messages| {
+                messages.as_ref().is_some_and(VecDeque::is_empty)
+            })
             .unwrap_or_else(PoisonError::into_inner);
-        !messages.is_empty()
+        messages
+            .as_ref()
+            .is_some_and(|messages| !messages.is_empty())
     }
 
     /// The widget the view built: the root of what `logic` returns, inside the root the harness
@@ -550,6 +587,7 @@ where
             .messages
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()?
             .pop_front()
     }
 
@@ -630,6 +668,7 @@ fn describe(harness: &TestHarness<Passthrough>, widget: WidgetId) -> String {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::sync::mpsc::{self, RecvTimeoutError};
     use std::time::{Duration, Instant};
 
     use super::{Query, ViewHarness};
@@ -1040,5 +1079,38 @@ mod tests {
         assert!(mounted.try_get("Loaded 7").is_some());
         // Its one message delivered, nothing more comes.
         assert!(!mounted.wait_for_message(Duration::from_millis(50)));
+    }
+
+    #[test]
+    fn dropping_the_harness_releases_a_task_waiting_on_a_reply_it_sent() {
+        type Released = mpsc::Sender<bool>;
+        let (released, outcome) = mpsc::channel();
+        let mounted = ViewHarness::new(released, |_: &mut Released| {
+            fork(
+                label("Waiting"),
+                task(
+                    |proxy, released: &mut Released| {
+                        let released = released.clone();
+                        async move {
+                            // A worker hands its result over with a way to reply, then waits for the
+                            // reply on a blocking thread.
+                            let (reply, replied) = mpsc::sync_channel::<()>(1);
+                            let waiting = tokio::task::spawn_blocking(move || {
+                                drop(proxy.message(reply));
+                                let reply = replied.recv_timeout(Duration::from_secs(10));
+                                released
+                                    .send(reply == Err(RecvTimeoutError::Disconnected))
+                                    .expect("the test waits for the outcome");
+                            });
+                            drop(waiting.await);
+                        }
+                    },
+                    |_: &mut Released, _: mpsc::SyncSender<()>| {},
+                ),
+            )
+        });
+        assert!(mounted.wait_for_message(Duration::from_secs(5)));
+        drop(mounted);
+        assert_eq!(outcome.try_recv(), Ok(true));
     }
 }
