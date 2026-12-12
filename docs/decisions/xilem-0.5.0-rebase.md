@@ -197,4 +197,12 @@ Agent decisions under that direction, 2026-12-10:
   plethu/accesskit `609814f`), with the old series tips tagged `series-before-xilem-0.5.0` and
   `series-before-accesskit-0.25`. plethu/recite#503 merged on the pre-squash revision, kept
   reachable by the `recite-503-pin` tag until plethu/recite#506 pins `main`.
+- Added a theme for baseline-aligned rows (plethu/recite#486) on 2026-12-12. Previously, a
+  baseline-aligned row was measured at its tallest child's height, so wrapped speaker names in
+  Writer's margin ran into the next speaker. Rows now measure where their children's baselines fall
+  using a new `Widget::measure_baselines`; PLETHU.md describes the change and its tests. The theme
+  is not being raised upstream for now because it overlaps linebender/xilem#1803 and the release
+  cannot wait on that discussion. It sits on top of `main` as its own commit rather than being
+  folded into the flex and grid sizing theme, so `main` is not rewritten and the revisions Writer
+  has pinned stay reachable.
 - Then slice 5: cuebook's lab and dapple's lab, once their CI starts jobs again.
