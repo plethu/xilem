@@ -14,7 +14,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use accesskit_consumer::{FullNodeId, NodeRef};
-use masonry::accesskit::{Role, TreeId};
+use masonry::accesskit::{Role, TreeId, TreeUpdate};
 use masonry::app::RenderRoot;
 use masonry::core::{Widget, WidgetId, WidgetRef, WidgetTag};
 use masonry::testing::{TestHarness, TestHarnessParams};
@@ -44,6 +44,17 @@ impl Default for Outbox {
             sent: Condvar::new(),
         }
     }
+}
+
+/// What a [`settle`](ViewHarness::settle) did, for a test that bounds the work its input caused.
+#[derive(Debug)]
+pub struct Settled {
+    /// How many actions and messages were delivered to the view, including any it found stale.
+    pub delivered: usize,
+    /// The accessibility update each of its redraws produced, in order, as
+    /// [`TestHarness::redraw`] returns them. A round that delivered anything is followed by one
+    /// more rebuild and redraw, which finds nothing new.
+    pub tree_updates: Vec<TreeUpdate>,
 }
 
 /// A proxy that keeps messages for the harness to deliver.
@@ -367,12 +378,14 @@ where
     /// isn't overwritten by the state it hasn't reached yet. Tasks and workers run on another
     /// thread, so only the messages they have already sent are delivered.
     ///
+    /// What it delivered and what its redraws exposed come back as a [`Settled`].
+    ///
     /// # Panics
     ///
     /// If the view hasn't settled after 64 rounds, each raising more actions or messages.
     #[track_caller]
-    pub fn settle(&mut self) {
-        self.settle_rounds(None);
+    pub fn settle(&mut self) -> Settled {
+        self.settle_rounds(None)
     }
 
     /// Settles as [`settle`](Self::settle) does, running `upkeep` on the render root as a host
@@ -389,29 +402,37 @@ where
     /// If the view hasn't settled after 64 rounds, each raising more actions or messages, which
     /// the upkeep may be what raises.
     #[track_caller]
-    pub fn settle_with(&mut self, mut upkeep: impl FnMut(&mut RenderRoot)) {
-        self.settle_rounds(Some(&mut upkeep));
+    pub fn settle_with(&mut self, mut upkeep: impl FnMut(&mut RenderRoot)) -> Settled {
+        self.settle_rounds(Some(&mut upkeep))
     }
 
     #[track_caller]
-    fn settle_rounds(&mut self, mut upkeep: Option<&mut dyn FnMut(&mut RenderRoot)>) {
-        let mut keep_up = |harness: &mut TestHarness<Passthrough>| {
+    fn settle_rounds(&mut self, mut upkeep: Option<&mut dyn FnMut(&mut RenderRoot)>) -> Settled {
+        let mut settled = Settled {
+            delivered: 0,
+            tree_updates: Vec::new(),
+        };
+        let mut keep_up = |harness: &mut TestHarness<Passthrough>, settled: &mut Settled| {
             if let Some(upkeep) = upkeep.as_mut() {
                 upkeep(harness.render_root());
-                let _ = harness.redraw();
+                settled.tree_updates.push(harness.redraw().1);
             }
         };
-        keep_up(&mut self.harness);
-        let mut delivered = self.deliver_pending();
+        keep_up(&mut self.harness, &mut settled);
+        // What was delivered before this round's rebuild, which a round that raises nothing new
+        // follows with one more.
+        let mut before_rebuild = self.deliver_pending();
+        settled.delivered += before_rebuild;
         for _ in 0..64 {
             self.run_logic();
-            let _ = self.harness.redraw();
-            keep_up(&mut self.harness);
+            settled.tree_updates.push(self.harness.redraw().1);
+            keep_up(&mut self.harness, &mut settled);
             let raised = self.deliver_pending();
-            if !delivered && !raised {
-                return;
+            settled.delivered += raised;
+            if before_rebuild == 0 && raised == 0 {
+                return settled;
             }
-            delivered = raised;
+            before_rebuild = raised;
         }
         panic!("the view did not settle: each round raised more actions or messages");
     }
@@ -563,9 +584,9 @@ where
             .collect()
     }
 
-    /// Delivers every queued widget action and task message; whether there were any.
-    fn deliver_pending(&mut self) -> bool {
-        let mut delivered = false;
+    /// Delivers every queued widget action and task message; how many there were.
+    fn deliver_pending(&mut self) -> usize {
+        let mut delivered = 0;
         loop {
             if let Some((action, widget)) = self.harness.pop_action_erased() {
                 let Some(path) = self.ctx.get_id_path(widget).cloned() else {
@@ -578,7 +599,7 @@ where
             } else {
                 return delivered;
             }
-            delivered = true;
+            delivered += 1;
         }
     }
 
@@ -678,6 +699,60 @@ mod tests {
     use masonry::widgets::{self, InsertNewline};
 
     use crate::view::{button, flex_col, label, task, text_input, virtual_scroll};
+
+    #[test]
+    fn a_settle_reports_what_its_input_caused() {
+        let mut mounted = ViewHarness::new(0_u32, |count: &mut u32| {
+            flex_col((
+                label(format!("Pressed {count}")),
+                button(label("Press"), |count: &mut u32| *count += 1),
+            ))
+        });
+        let idle = mounted.settle();
+        assert_eq!(idle.delivered, 0);
+        assert_eq!(idle.tree_updates.len(), 1);
+        // Only the window, which every redraw sends, is in the update.
+        assert!(
+            idle.tree_updates
+                .iter()
+                .flat_map(|update| &update.nodes)
+                .all(|(_, node)| node.role() == Role::Window),
+            "{:?}",
+            idle.tree_updates
+        );
+        let press = mounted.get("Press");
+        mounted.harness_mut().accessibility_click_on(press);
+        let pressed = mounted.settle();
+        assert_eq!(pressed.delivered, 1);
+        // The press's rebuild, then the closing round that finds nothing new.
+        assert_eq!(pressed.tree_updates.len(), 2);
+        assert!(
+            pressed
+                .tree_updates
+                .iter()
+                .flat_map(|update| &update.nodes)
+                .any(|(_, node)| node.value() == Some("Pressed 1")),
+            "{:?}",
+            pressed.tree_updates
+        );
+    }
+
+    #[test]
+    fn a_press_on_a_button_an_earlier_press_removed_is_not_delivered() {
+        let mut mounted = ViewHarness::new(true, |shown: &mut bool| {
+            flex_col((
+                button(label("Remove"), |shown: &mut bool| *shown = false),
+                shown.then(|| button(label("Restore"), |shown: &mut bool| *shown = true)),
+            ))
+        });
+        for name in ["Remove", "Restore"] {
+            let button = mounted.get(name);
+            mounted.harness_mut().accessibility_click_on(button);
+        }
+        let settled = mounted.settle();
+        assert!(!*mounted.state(), "the removed button's press is dropped");
+        assert_eq!(settled.delivered, 1);
+    }
 
     #[test]
     fn content_hidden_from_assistive_technology_is_not_found() {
@@ -1019,11 +1094,11 @@ mod tests {
         });
         let pressed = mounted.root_widget().id();
         let mut rounds = 0;
-        mounted.settle_with(|root| {
+        let settled = mounted.settle_with(|root| {
             rounds += 1;
             // A host's upkeep acts on the tree directly, as Writer's asks to scroll a control
-            // into view.
-            if rounds == 1 {
+            // into view; this one after the first rebuild, so a later round delivers what it raises.
+            if rounds == 2 {
                 root.handle_access_event(ActionRequest {
                     action: Action::Click,
                     target_tree: TreeId::ROOT,
@@ -1035,9 +1110,12 @@ mod tests {
         assert_eq!(*mounted.state(), 1);
         assert!(mounted.try_get("Pressed 1").is_some());
         assert!(
-            rounds >= 2,
+            rounds >= 3,
             "the upkeep runs again after the press's rebuild"
         );
+        assert_eq!(settled.delivered, 1);
+        // Every upkeep's redraw is reported, besides each round's own.
+        assert_eq!(settled.tree_updates.len(), rounds + (rounds - 1));
     }
 
     #[test]
@@ -1074,7 +1152,7 @@ mod tests {
         });
         // The task runs on the harness's runtime thread, so wait for its message to be sent.
         assert!(mounted.wait_for_message(Duration::from_secs(5)));
-        mounted.settle();
+        assert_eq!(mounted.settle().delivered, 1);
         assert_eq!(*mounted.state(), 7);
         assert!(mounted.try_get("Loaded 7").is_some());
         // Its one message delivered, nothing more comes.
