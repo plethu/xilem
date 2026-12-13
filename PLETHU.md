@@ -71,7 +71,9 @@ length like CSS `flex-shrink` with an auto basis, never below the child's min-co
 measures each child at the width of the columns it spans, not the grid's full width, so wrapped text
 no longer overruns its row. Baseline-aligned rows are as tall as their aligned children reach, as in
 CSS, through `Widget::measure_baselines`. Upstream uses the tallest child's height, so a
-shallow-baseline child runs into the next row. That change overlaps linebender/xilem#1803.
+shallow-baseline child runs into the next row. That change overlaps linebender/xilem#1803. `OneOf`
+widgets pass their child's baselines up, so an `Either` in a baseline-aligned row lines up with its
+neighbours; upstream's set no baselines and align by their bottom edge.
 
 ## Slider and split values
 

@@ -95,25 +95,12 @@ mod tests {
     use masonry::accesskit::{NodeId, Role, TreeId};
     use masonry::core::WidgetId;
     use masonry::testing::TestHarness;
-    use masonry::theme::default_property_set;
     use masonry::widgets::Flex;
 
     use super::passthrough;
-    use crate::WidgetView;
     use crate::accessibility::Accessibility as _;
-    use crate::core::View;
-    use crate::test_util::view_ctx;
+    use crate::test_util::mount;
     use crate::view::{FlexExt as _, flex_row, label, portal};
-
-    /// Mounts `view` and returns the harness and the id of its first child widget.
-    fn mount(view: impl WidgetView<(), Widget = Flex>) -> (TestHarness<Flex>, WidgetId) {
-        let mut ctx = view_ctx();
-        let (pod, _) = View::<(), (), _>::build(&view, &mut ctx, &mut ());
-        let harness =
-            TestHarness::create_with_size(default_property_set(), pod.new_widget, (300, 100));
-        let id = harness.root_widget().children()[0].id();
-        (harness, id)
-    }
 
     #[test]
     fn a_wrapped_child_lays_out_as_it_would_unwrapped() {
