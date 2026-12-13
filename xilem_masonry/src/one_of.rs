@@ -271,43 +271,71 @@ impl<
         }
     }
 
+    fn measure_baselines(
+        &mut self,
+        ctx: &mut MeasureCtx<'_>,
+        _props: &PropertiesRef<'_>,
+        size: Size,
+    ) -> Option<(f64, f64)> {
+        Some(match self {
+            Self::A(w) => ctx.derived_baselines(w, size, Point::ORIGIN),
+            Self::B(w) => ctx.derived_baselines(w, size, Point::ORIGIN),
+            Self::C(w) => ctx.derived_baselines(w, size, Point::ORIGIN),
+            Self::D(w) => ctx.derived_baselines(w, size, Point::ORIGIN),
+            Self::E(w) => ctx.derived_baselines(w, size, Point::ORIGIN),
+            Self::F(w) => ctx.derived_baselines(w, size, Point::ORIGIN),
+            Self::G(w) => ctx.derived_baselines(w, size, Point::ORIGIN),
+            Self::H(w) => ctx.derived_baselines(w, size, Point::ORIGIN),
+            Self::I(w) => ctx.derived_baselines(w, size, Point::ORIGIN),
+        })
+    }
+
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, _props: &PropertiesRef<'_>, size: Size) {
         match self {
             Self::A(w) => {
                 ctx.run_layout(w, size);
                 ctx.place_child(w, Point::ORIGIN);
+                ctx.derive_baselines(w);
             }
             Self::B(w) => {
                 ctx.run_layout(w, size);
                 ctx.place_child(w, Point::ORIGIN);
+                ctx.derive_baselines(w);
             }
             Self::C(w) => {
                 ctx.run_layout(w, size);
                 ctx.place_child(w, Point::ORIGIN);
+                ctx.derive_baselines(w);
             }
             Self::D(w) => {
                 ctx.run_layout(w, size);
                 ctx.place_child(w, Point::ORIGIN);
+                ctx.derive_baselines(w);
             }
             Self::E(w) => {
                 ctx.run_layout(w, size);
                 ctx.place_child(w, Point::ORIGIN);
+                ctx.derive_baselines(w);
             }
             Self::F(w) => {
                 ctx.run_layout(w, size);
                 ctx.place_child(w, Point::ORIGIN);
+                ctx.derive_baselines(w);
             }
             Self::G(w) => {
                 ctx.run_layout(w, size);
                 ctx.place_child(w, Point::ORIGIN);
+                ctx.derive_baselines(w);
             }
             Self::H(w) => {
                 ctx.run_layout(w, size);
                 ctx.place_child(w, Point::ORIGIN);
+                ctx.derive_baselines(w);
             }
             Self::I(w) => {
                 ctx.run_layout(w, size);
                 ctx.place_child(w, Point::ORIGIN);
+                ctx.derive_baselines(w);
             }
         }
     }
@@ -344,5 +372,40 @@ impl<
             Self::H(w) => ChildrenIds::from_slice(&[w.id()]),
             Self::I(w) => ChildrenIds::from_slice(&[w.id()]),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use masonry::properties::types::CrossAxisAlignment;
+    use masonry::testing::TestHarness;
+    use masonry::widgets::Flex;
+
+    use crate::core::one_of::Either;
+    use crate::test_util::mount;
+    use crate::view::{FlexExt as _, Label, flex_col, flex_row, label};
+
+    #[test]
+    fn a_chosen_child_aligns_by_its_baselines_as_it_would_alone() {
+        let large = || label("Saved").text_size(28.);
+        // The column sizes the row by its content, which measures the row's baselines.
+        let (bare, bare_row) = mount(flex_col((flex_row((
+            label("NOTE").text_size(12.),
+            large(),
+        ))
+        .cross_axis_alignment(CrossAxisAlignment::FirstBaseline)
+        .flex(0.),)));
+        let (chosen, chosen_row) = mount(flex_col((flex_row((
+            label("NOTE").text_size(12.),
+            Either::<Label, Label>::B(large()),
+        ))
+        .cross_axis_alignment(CrossAxisAlignment::FirstBaseline)
+        .flex(0.),)));
+        let layout = |harness: &TestHarness<Flex>, row| {
+            let row = harness.get_widget_with_id(row);
+            let small = row.children()[0].ctx().window_transform().translation().y;
+            (row.ctx().border_box().height(), small)
+        };
+        assert_eq!(layout(&chosen, chosen_row), layout(&bare, bare_row));
     }
 }

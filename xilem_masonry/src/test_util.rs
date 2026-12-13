@@ -6,8 +6,13 @@
 use std::fmt::Debug;
 use std::sync::Arc;
 
-use crate::ViewCtx;
-use crate::core::{ProxyError, RawProxy, SendMessage, ViewId};
+use masonry::core::WidgetId;
+use masonry::testing::TestHarness;
+use masonry::theme::default_property_set;
+use masonry::widgets::Flex;
+
+use crate::core::{ProxyError, RawProxy, SendMessage, View, ViewId};
+use crate::{ViewCtx, WidgetView};
 
 #[derive(Debug)]
 struct NoProxy;
@@ -28,4 +33,13 @@ pub(crate) fn view_ctx() -> ViewCtx {
         .build()
         .expect("build a test runtime");
     ViewCtx::new(Arc::new(NoProxy), Arc::new(runtime))
+}
+
+/// Mounts `view` and returns the harness and the id of its first child widget.
+pub(crate) fn mount(view: impl WidgetView<(), Widget = Flex>) -> (TestHarness<Flex>, WidgetId) {
+    let mut ctx = view_ctx();
+    let (pod, _) = View::<(), (), _>::build(&view, &mut ctx, &mut ());
+    let harness = TestHarness::create_with_size(default_property_set(), pod.new_widget, (300, 100));
+    let id = harness.root_widget().children()[0].id();
+    (harness, id)
 }
