@@ -834,6 +834,37 @@ fn is_baseline(alignment: CrossAxisAlignment) -> bool {
     )
 }
 
+/// Measures `widget`'s `main` length with `auto` as its fallback, in `cross_space` of cross-axis
+/// space.
+///
+/// A child whose dimensions give it a cross length is measured at that length, as CSS measures a
+/// flex item with a definite cross size; any other child is measured at `cross_space`.
+fn measure_main(
+    compute_length: &mut impl FnMut(
+        &mut WidgetPod<dyn Widget>,
+        LenDef,
+        LayoutSize,
+        Axis,
+        Option<Length>,
+    ) -> Length,
+    widget: &mut WidgetPod<dyn Widget>,
+    auto: LenDef,
+    context_size: LayoutSize,
+    main: Axis,
+    cross_space: Option<Length>,
+) -> Length {
+    let cross_length = cross_space.map(|space| {
+        compute_length(
+            widget,
+            LenDef::Fixed(space),
+            context_size,
+            main.cross(),
+            None,
+        )
+    });
+    compute_length(widget, auto, context_size, main, cross_length)
+}
+
 // --- MARK: ARRANGE
 // Measuring baselines and laying out share these steps, so that what one answers the other does.
 impl Flex {
@@ -877,7 +908,8 @@ impl Flex {
                 } => {
                     *basis_resolved = match effective_basis(*basis, *flex) {
                         // Basis is always resolved with a MaxContent fallback
-                        FlexBasis::Auto => compute_length(
+                        FlexBasis::Auto => measure_main(
+                            &mut compute_length,
                             widget,
                             LenDef::MaxContent,
                             size.into(),
@@ -899,7 +931,8 @@ impl Flex {
         }
 
         let main_space = self.main_lengths(main_space_for_children, |widget| {
-            compute_length(
+            measure_main(
+                &mut compute_length,
                 widget,
                 LenDef::MinContent,
                 size.into(),
@@ -1192,6 +1225,18 @@ impl Widget for Flex {
             (None, perp_length)
         };
         let context_size = LayoutSize::maybe(perp, perp_length);
+        let main_length = |ctx: &mut MeasureCtx<'_>, widget: &mut WidgetPod<dyn Widget>, auto| {
+            measure_main(
+                &mut |widget, auto, context, axis, cross| {
+                    ctx.compute_length(widget, auto, context, axis, cross)
+                },
+                widget,
+                auto,
+                context_size,
+                main,
+                cross_space,
+            )
+        };
 
         let (len_req, min_result) = match len_req {
             LenReq::MinContent | LenReq::MaxContent => (len_req, Length::ZERO),
@@ -1219,13 +1264,7 @@ impl Widget for Flex {
                         ..
                     } => match effective_basis(*basis, *flex) {
                         FlexBasis::Auto => {
-                            *basis_resolved = ctx.compute_length(
-                                widget,
-                                main_auto,
-                                context_size,
-                                main,
-                                cross_space,
-                            );
+                            *basis_resolved = main_length(ctx, widget, main_auto);
                         }
                         FlexBasis::Zero => {
                             // TODO: When min/max constraints become a real thing,
@@ -1263,13 +1302,7 @@ impl Widget for Flex {
                     } = child
                         && *shrink > 0.
                     {
-                        let min_content = ctx.compute_length(
-                            widget,
-                            LenDef::MinContent,
-                            context_size,
-                            main,
-                            cross_space,
-                        );
+                        let min_content = main_length(ctx, widget, LenDef::MinContent);
                         *basis_resolved = min_content.min(*basis_resolved);
                     }
                 }
@@ -1295,25 +1328,13 @@ impl Widget for Flex {
                                     0.
                                 }
                                 FlexBasis::Zero => {
-                                    let child_length = ctx.compute_length(
-                                        widget,
-                                        main_auto,
-                                        context_size,
-                                        main,
-                                        cross_space,
-                                    );
+                                    let child_length = main_length(ctx, widget, main_auto);
                                     // Flexible children with a zero basis want to reach
                                     // their target length purely with flex space.
                                     child_length.get() / *flex
                                 }
                                 FlexBasis::Length(length) => {
-                                    let child_length = ctx.compute_length(
-                                        widget,
-                                        main_auto,
-                                        context_size,
-                                        main,
-                                        cross_space,
-                                    );
+                                    let child_length = main_length(ctx, widget, main_auto);
                                     // Flexible children with a length basis want flex space
                                     // only for the part of their target the basis leaves out.
                                     child_length.saturating_sub(length).get() / *flex
@@ -1367,7 +1388,7 @@ impl Widget for Flex {
             if let Some(main_space) = main_space {
                 let gap_lengths = (gap_count as f64 * gap_length).px();
                 self.main_lengths(main_space.saturating_sub(gap_lengths), |widget| {
-                    ctx.compute_length(widget, LenDef::MinContent, context_size, main, cross_space)
+                    main_length(ctx, widget, LenDef::MinContent)
                 });
             }
 
@@ -2630,6 +2651,122 @@ mod tests {
                     "{alignment:?}: {child:?} outside {bounds:?}"
                 );
             }
+        }
+    }
+
+    const WRAPPING: &str = "Words that wrap when they are given less than their natural width";
+
+    /// The height of `WRAPPING` set across a column `width` wide.
+    fn wrapped_height(width: u32) -> f64 {
+        let label = WidgetTag::unique();
+        let widget = Flex::column()
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_fixed(
+                Label::new(WRAPPING)
+                    .prepare()
+                    .with_tag(label)
+                    .with_props(LineBreaking::WordWrap),
+            )
+            .prepare();
+        let harness = TestHarness::create_with_size(test_property_set(), widget, (width, 400));
+        harness.get_widget(label).ctx().border_box().height()
+    }
+
+    // A column measures a child with a fixed width at that width, so its wrapped text keeps
+    // every line rather than the fewer it would take across the whole column, both when the
+    // column is laid out and when a parent measures it.
+    #[test]
+    fn columns_measure_children_at_their_fixed_widths() {
+        let expected = wrapped_height(120);
+        for nested in [false, true] {
+            let wrapped = WidgetTag::unique();
+            let below = WidgetTag::unique();
+            let column = Flex::column()
+                .cross_axis_alignment(CrossAxisAlignment::Start)
+                .with_fixed(
+                    Label::new(WRAPPING)
+                        .prepare()
+                        .with_props((LineBreaking::WordWrap, Dimensions::width(120.px())))
+                        .with_tag(wrapped),
+                )
+                .with_fixed(Label::new("Below").prepare().with_tag(below))
+                .prepare()
+                .with_props(Gap::ZERO);
+            let root = if nested {
+                Flex::column()
+                    .with_fixed(column)
+                    .with_fixed(Label::new("After").prepare())
+                    .prepare()
+            } else {
+                column
+            };
+            let harness = TestHarness::create_with_size(test_property_set(), root, (400, 400));
+            let bounds = |tag: WidgetTag<Label>| {
+                let widget = harness.get_widget(tag);
+                widget
+                    .ctx()
+                    .window_transform()
+                    .transform_rect_bbox(widget.ctx().border_box())
+            };
+            let (wrapped, below) = (bounds(wrapped), bounds(below));
+            assert_eq!(
+                (wrapped.width(), wrapped.height()),
+                (120., expected),
+                "nested: {nested}"
+            );
+            assert_eq!(below.y0, wrapped.y1, "nested: {nested}");
+        }
+    }
+
+    // A row measures a child whose dimensions fix its height at that height, so a width that
+    // follows the height comes from the height the child is laid out at.
+    #[test]
+    fn rows_measure_children_at_their_fixed_heights() {
+        let tag = WidgetTag::unique();
+        let twice_as_wide = ModularWidget::new(())
+            .measure_fn(|_, _, _, axis, _, cross_length| match axis {
+                Axis::Horizontal => {
+                    cross_length.map_or(Length::ZERO, |height| (height.get() * 2.).px())
+                }
+                Axis::Vertical => Length::ZERO,
+            })
+            .prepare()
+            .with_props(Dimensions::height(30.px()))
+            .with_tag(tag);
+        let root = Flex::row().with_fixed(twice_as_wide).prepare();
+        let harness = TestHarness::create_with_size(test_property_set(), root, (400, 400));
+        let size = harness.get_widget(tag).ctx().border_box().size();
+        assert_eq!((size.width, size.height), (60., 30.));
+    }
+
+    // A row measures a flexible child's height at the width it lays the child out at, whether
+    // or not its dimensions fix a width.
+    #[test]
+    fn rows_measure_flexible_children_at_their_laid_out_widths() {
+        for (fixed, laid_out) in [(None, 100), (Some(300), 300), (Some(40), 100)] {
+            let wrapped = WidgetTag::unique();
+            let label = Label::new(WRAPPING)
+                .prepare()
+                .with_props(LineBreaking::WordWrap)
+                .with_tag(wrapped);
+            let label = match fixed {
+                Some(width) => label.with_props(Dimensions::width(width.px())),
+                None => label,
+            };
+            let row = Flex::row()
+                .cross_axis_alignment(CrossAxisAlignment::Start)
+                .with(label, 1.)
+                .with(SizedBox::empty().prepare(), 1.)
+                .prepare()
+                .with_props(Gap::ZERO);
+            let root = Flex::column().with_fixed(row).prepare();
+            let harness = TestHarness::create_with_size(test_property_set(), root, (200, 400));
+            let wrapped = harness.get_widget(wrapped).ctx().border_box();
+            assert_eq!(
+                (wrapped.width(), wrapped.height()),
+                (f64::from(laid_out), wrapped_height(laid_out)),
+                "{fixed:?}"
+            );
         }
     }
 

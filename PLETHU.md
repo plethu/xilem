@@ -73,7 +73,9 @@ no longer overruns its row. Baseline-aligned rows are as tall as their aligned c
 CSS, through `Widget::measure_baselines`. Upstream uses the tallest child's height, so a
 shallow-baseline child runs into the next row. That change overlaps linebender/xilem#1803. `OneOf`
 widgets pass their child's baselines up, so an `Either` in a baseline-aligned row lines up with its
-neighbours; upstream's set no baselines and align by their bottom edge.
+neighbours; upstream's set no baselines and align by their bottom edge. Flex measures a child whose
+dimensions fix its cross length at that length, as CSS does, so a fixed-width label in a column
+wraps where it is laid out; upstream measures it at the column's width.
 
 ## Slider and split values
 
