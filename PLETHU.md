@@ -109,6 +109,30 @@ With `softbuffer_fallback`, `masonry_winit` presents through softbuffer when eve
 CPU implementation or wgpu can't present, re-rasterising only damaged regions through any
 `imaging::ImageRenderer`. `MASONRY_PRESENTER=softbuffer|wgpu` overrides the choice.
 
+## External images
+
+An app can show its own wgpu texture as an image, for dapple's lab, which renders its viewport on
+Masonry's device (plethu/dapple#249). Masonry's `Image` widget paints an `imaging::ImageBrush`, so
+its image may be an `imaging::ExternalImage`: `Image::from_brush` and `set_brush` take one, while
+`new` keeps taking peniko's brush. Xilem's `image_from_brush` view does the same. `WgpuContext` gains
+`ExternalImages`, a cloneable handle that binds textures to images from any thread. Its requests
+travel through the event loop in order with the app's other events, the loop applies them to the
+renderer (`imaging_wgpu::TextureImageRenderer`), and `contents_changed` draws the windows again. A
+texture the renderer refuses shows as a blank image, because one image painted unbound fails the
+whole frame. `Xilem::with_on_wgpu_ready` passes the context to Xilem apps, and
+`MasonryState::set_wgpu_power_preference` lets such an app ask for the adapter it would choose,
+where wgpu's default takes the first one enumerated. The software presenter
+has no `WgpuContext`, so an app falls back to pixels there.
+
+Upstream would likely push back on two choices. `run_with` and `MasonryState::new` require a
+renderer that can bind images, which Vello's can; making that optional needs a capability query in
+`imaging`. And a refused texture is found only when the event loop applies the request, since
+`imaging_wgpu` has no way to ask a renderer which textures it samples.
+
+This follows upstream's direction: linebender/xilem#1745 removed Vello's image override and named
+external-texture handling as its replacement, which `imaging`'s `ExternalImage` now provides;
+linebender/xilem#1319 discusses the same need. Drop it when upstream Masonry binds external images.
+
 ## Mounting views in tests
 
 `xilem::testing::ViewHarness`, behind the `testing` feature, mounts a view from app state in

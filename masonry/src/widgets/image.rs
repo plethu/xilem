@@ -11,7 +11,7 @@ use crate::core::{
     PropertiesRef, Property, RegisterCtx, Update, UpdateCtx, UsesProperty, Widget, WidgetId,
     WidgetMut,
 };
-use crate::imaging::Painter;
+use crate::imaging::{self, Painter};
 use crate::kurbo::{Axis, Size};
 use crate::layout::{LenReq, Length};
 use crate::peniko::ImageBrush;
@@ -30,7 +30,8 @@ const IMAGE_SCALE: f64 = 1.0;
 
 // TODO - Resolve name collision between masonry::Image and peniko::Image
 
-/// A widget that renders a bitmap Image.
+/// A widget that renders a bitmap Image, or an [external image](imaging::ExternalImage)
+/// the host binds to a texture.
 ///
 /// The underlying image uses `Arc` for buffer data, making it cheap to clone.
 ///
@@ -40,7 +41,7 @@ const IMAGE_SCALE: f64 = 1.0;
 ///
 /// You can change the sizing of the image with the [`ObjectFit`] property.
 pub struct Image {
-    image_data: ImageBrush,
+    brush: imaging::ImageBrush,
     decorative: bool,
     alt_text: Option<ArcStr>,
 }
@@ -53,8 +54,17 @@ impl Image {
     /// ([`ObjectFit::Contain`]).
     #[inline]
     pub fn new(image_data: impl Into<ImageBrush>) -> Self {
+        Self::from_brush(raster_brush(image_data.into()))
+    }
+
+    /// Creates an image drawing widget from an imaging brush, whose image may be
+    /// pixels or an [`ExternalImage`](imaging::ExternalImage).
+    ///
+    /// The host binds a texture to an external image through
+    /// `masonry_winit`'s `ExternalImages` before the widget paints it.
+    pub fn from_brush(brush: imaging::ImageBrush) -> Self {
         Self {
-            image_data: image_data.into(),
+            brush,
             decorative: false,
             alt_text: None,
         }
@@ -88,7 +98,14 @@ impl Image {
     /// Sets new `ImageBrush`.
     #[inline]
     pub fn set_image_data(this: &mut WidgetMut<'_, Self>, image_data: impl Into<ImageBrush>) {
-        this.widget.image_data = image_data.into();
+        Self::set_brush(this, raster_brush(image_data.into()));
+    }
+
+    /// Sets a new imaging brush.
+    ///
+    /// See [`Image::from_brush`] for details.
+    pub fn set_brush(this: &mut WidgetMut<'_, Self>, brush: imaging::ImageBrush) {
+        this.widget.brush = brush;
         this.ctx.request_layout();
     }
 
@@ -119,10 +136,15 @@ impl Image {
     /// have a stable preferred logical size.
     fn preferred_size(&self) -> Size {
         Size::new(
-            self.image_data.image.width as f64 / IMAGE_SCALE,
-            self.image_data.image.height as f64 / IMAGE_SCALE,
+            self.brush.image.width() as f64 / IMAGE_SCALE,
+            self.brush.image.height() as f64 / IMAGE_SCALE,
         )
     }
+}
+
+/// Imaging's brush for peniko's, which has no conversion into it.
+fn raster_brush(brush: ImageBrush) -> imaging::ImageBrush {
+    imaging::ImageBrushRef::from(&brush).to_owned()
 }
 
 impl UsesProperty<ObjectFit> for Image {}
@@ -176,13 +198,13 @@ impl Widget for Image {
         // For drawing we want to scale the actual image data lengths, which means
         // we need to avoid using Image::preferred_size which does not match the data.
         let image_size = Size::new(
-            self.image_data.image.width as f64,
-            self.image_data.image.height as f64,
+            self.brush.image.width() as f64,
+            self.brush.image.height() as f64,
         );
         let transform = object_fit.affine(content_box, image_size.to_rect());
 
         painter.with_fill_clip(content_box, |painter| {
-            painter.draw_image(&self.image_data, transform);
+            painter.draw_image(&self.brush, transform);
         });
     }
 
@@ -368,5 +390,29 @@ mod tests {
             image.insert_prop(ObjectFit::Stretch);
         });
         assert_render_snapshot!(harness, "image_layout_stretch");
+    }
+
+    #[test]
+    fn an_external_image_is_sized_by_its_handle() {
+        let external = imaging::ExternalImage::new(30, 20, ImageAlphaType::AlphaPremultiplied);
+        let image = Image::from_brush(imaging::ImageBrush::new(external));
+        assert_eq!(image.preferred_size(), Size::new(30., 20.));
+    }
+
+    #[test]
+    fn a_peniko_brush_keeps_its_sampler() {
+        let pixels = ImageData {
+            data: vec![0; 4].into(),
+            format: ImageFormat::Rgba8,
+            alpha_type: ImageAlphaType::Alpha,
+            width: 1,
+            height: 1,
+        };
+        let brush = ImageBrush::new(pixels.clone())
+            .with_quality(crate::peniko::ImageQuality::Low)
+            .with_alpha(0.5);
+        let image = Image::new(brush.clone());
+        assert_eq!(image.brush.sampler, brush.sampler);
+        assert_eq!(image.brush.image, imaging::Image::Raster(pixels));
     }
 }

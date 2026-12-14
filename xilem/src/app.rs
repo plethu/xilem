@@ -8,7 +8,9 @@ use imaging_vello::VelloRenderer;
 use masonry::core::DefaultProperties;
 use masonry::peniko::{Blob, Color};
 use masonry::theme::{BACKGROUND_COLOR, default_property_set};
-use masonry_winit::app::{EventLoopBuilder, MasonryState, MasonryUserEvent, NewWindow, WindowId};
+use masonry_winit::app::{
+    EventLoopBuilder, MasonryState, MasonryUserEvent, NewWindow, WgpuContext, WindowId,
+};
 use tokio::runtime::Runtime as TokioRuntime;
 use winit::error::EventLoopError;
 
@@ -30,6 +32,8 @@ pub struct Xilem<State, Logic> {
     fonts: Vec<Blob<u8>>,
     // Callback invoked once on startup, after windows creation.
     on_start: Option<Box<dyn FnOnce(&mut MasonryState)>>,
+    // Callback invoked each time Masonry creates its wgpu device.
+    on_wgpu_ready: Option<Box<dyn FnMut(&WgpuContext<'_>)>>,
 }
 
 /// State type used by [`Xilem::new_simple`].
@@ -151,6 +155,7 @@ where
             default_base_color: BACKGROUND_COLOR,
             fonts: Vec::new(),
             on_start: None,
+            on_wgpu_ready: None,
         }
     }
 
@@ -179,6 +184,18 @@ where
     /// Registers a callback to be called once the application has started
     pub fn with_on_start(mut self, callback: impl FnOnce(&mut MasonryState) + 'static) -> Self {
         self.on_start = Some(Box::new(callback));
+        self
+    }
+
+    /// Registers a callback to be called once Masonry has created its wgpu device,
+    /// when windows first render through wgpu.
+    ///
+    /// The [`WgpuContext`] gives the device and queue, and the
+    /// [`ExternalImages`](masonry_winit::app::ExternalImages) that show the app's own
+    /// textures through [`image_from_brush`](crate::view::image_from_brush).
+    /// It isn't called when windows present without wgpu.
+    pub fn with_on_wgpu_ready(mut self, callback: impl FnMut(&WgpuContext<'_>) + 'static) -> Self {
+        self.on_wgpu_ready = Some(Box::new(callback));
         self
     }
 
@@ -216,6 +233,7 @@ where
             self.default_base_color,
             self.fonts,
             self.on_start,
+            self.on_wgpu_ready,
         )
     }
 }

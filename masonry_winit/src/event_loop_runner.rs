@@ -11,7 +11,7 @@ use accesskit_winit::Adapter;
 use copypasta::ClipboardContext;
 use copypasta::ClipboardProvider;
 use copypasta::nop_clipboard::NopClipboardContext;
-use imaging_wgpu::{TextureRenderer, TextureViewTarget};
+use imaging_wgpu::{TextureImageRenderer, TextureRenderer, TextureViewTarget};
 use masonry_core::app::{RenderRoot, RenderRootSignal, VisualLayerKind, VisualLayerPlan};
 use masonry_core::core::keyboard::{Key, KeyState};
 use masonry_core::core::{DefaultProperties, ErasedAction, TextEvent, WindowEvent};
@@ -34,12 +34,24 @@ use crate::app::{
     AppDriver, DriverCtx, WgpuContext, WgpuLimits, masonry_resize_direction_to_winit,
     winit_ime_to_masonry,
 };
+use crate::external_images::{ExternalImageRequest, ExternalImages};
 #[cfg(feature = "softbuffer_fallback")]
 use crate::software_presenter::{self, SoftwarePresenter};
 use crate::vello_util::{DeviceHandle, RenderContext, RenderSurface, RenderSurfaceError};
 use crate::window::{NewWindow, Window, WindowId};
 
-type DynRenderer = Box<dyn TextureRenderer<TextureTarget = TextureViewTarget>>;
+/// What renders windows: a texture renderer that can also sample an app's own textures.
+trait WindowRenderer:
+    TextureRenderer<TextureTarget = TextureViewTarget> + TextureImageRenderer
+{
+}
+
+impl<R: TextureRenderer<TextureTarget = TextureViewTarget> + TextureImageRenderer> WindowRenderer
+    for R
+{
+}
+
+type DynRenderer = Box<dyn WindowRenderer>;
 
 /// The state of the Masonry application.
 ///
@@ -121,6 +133,8 @@ pub enum MasonryUserEvent {
     ///
     /// Higher-level GUI frameworks may send these to winit from background threads to wake up the event loop.
     AsyncAction(WindowId, ErasedAction),
+    /// A request from [`ExternalImages`], from any thread.
+    ExternalImage(ExternalImageRequest),
 }
 
 impl From<accesskit_winit::Event> for MasonryUserEvent {
@@ -152,7 +166,7 @@ pub fn run(
 
 /// Runs the app with the provided event loop to completion.
 pub fn run_with<
-    Renderer: TextureRenderer<TextureTarget = TextureViewTarget> + 'static,
+    Renderer: TextureRenderer<TextureTarget = TextureViewTarget> + TextureImageRenderer + 'static,
     Driver: AppDriver + 'static,
 >(
     // This is passed in mostly to allow configuring the Android app
@@ -274,7 +288,9 @@ impl MasonryState {
     /// - `display`: the display of your event loop, provided by [`EventLoop::owned_display_handle`](winit::event_loop::EventLoop::owned_display_handle).
     /// - `new_windows`: the initial list of windows.
     /// - `default_properties`: the default properties for all the widgets of the app.
-    pub fn new<Renderer: TextureRenderer<TextureTarget = TextureViewTarget> + 'static>(
+    pub fn new<
+        Renderer: TextureRenderer<TextureTarget = TextureViewTarget> + TextureImageRenderer + 'static,
+    >(
         event_loop_proxy: EventLoopProxy,
         display: OwnedDisplayHandle,
         new_windows: Vec<NewWindow>,
@@ -347,6 +363,23 @@ impl MasonryState {
             return false;
         }
         self.render_cx.set_wgpu_device_options(features, limits);
+        true
+    }
+
+    /// Choose which adapter Masonry prefers when the environment
+    /// (`WGPU_ADAPTER_NAME` or `WGPU_POWER_PREF`) names none, such as the high-performance
+    /// one for an app that renders its own content on Masonry's device.
+    ///
+    /// This must be called before the first surface/device is created (i.e. before the first
+    /// redraw). A good place is [`AppDriver::on_start`].
+    ///
+    /// This method will return `false` if it was called too late and a device had already been
+    /// created.
+    pub fn set_wgpu_power_preference(&mut self, preference: wgpu::PowerPreference) -> bool {
+        if self.device.is_some() {
+            return false;
+        }
+        self.render_cx.power_preference = preference;
         true
     }
 
@@ -478,6 +511,7 @@ impl MasonryState {
             adapter: &device_handle.adapter,
             device: &device_handle.device,
             queue: &device_handle.queue,
+            external_images: ExternalImages::new(self.event_loop_proxy.clone()),
         };
         app_driver.on_wgpu_ready(&wgpu);
 
@@ -962,24 +996,12 @@ impl MasonryState {
         event: MasonryUserEvent,
         app_driver: &mut dyn AppDriver,
     ) {
-        let window = match &event {
-            MasonryUserEvent::AccessKit(handle_id, ..) => {
-                let Some(state) = self.windows.get_mut(handle_id) else {
+        match event {
+            MasonryUserEvent::AccessKit(handle_id, event) => {
+                let Some(window) = self.windows.get_mut(&handle_id) else {
                     tracing::warn!(handle = ?handle_id, "Got accesskit user event for unknown window");
                     return;
                 };
-                state
-            }
-            MasonryUserEvent::AsyncAction(window_id, ..) => {
-                let Some(window_id) = self.window_id_to_handle_id.get(window_id) else {
-                    tracing::warn!(id = ?window_id, "Got action user event for unknown window");
-                    return;
-                };
-                self.windows.get_mut(window_id).unwrap()
-            }
-        };
-        match event {
-            MasonryUserEvent::AccessKit(_, event) => {
                 match event {
                     // Note that this event can be called at any time, even multiple times if
                     // the user restarts their screen reader.
@@ -998,12 +1020,29 @@ impl MasonryState {
                     }
                 }
             }
-            MasonryUserEvent::AsyncAction(_, action) => {
+            MasonryUserEvent::AsyncAction(window_id, action) => {
+                if !self.window_id_to_handle_id.contains_key(&window_id) {
+                    tracing::warn!(id = ?window_id, "Got action user event for unknown window");
+                    return;
+                }
                 app_driver.on_async_action(
-                    window.id,
+                    window_id,
                     &mut DriverCtx::new(self, event_loop),
                     action,
                 );
+            }
+            MasonryUserEvent::ExternalImage(request) => {
+                // Requests come from a context made only where a renderer is made.
+                if let (Some(renderer), Some(device)) = (&mut self.renderer, &self.device) {
+                    let renderer: &mut dyn TextureImageRenderer = renderer.as_mut();
+                    if request.apply(renderer, &device.device) {
+                        for window in self.windows.values() {
+                            window.handle.request_redraw();
+                        }
+                    }
+                } else {
+                    tracing::warn!("External image request without a wgpu renderer");
+                }
             }
         }
 

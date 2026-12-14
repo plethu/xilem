@@ -22,6 +22,7 @@ pub(crate) struct RenderContext {
     pub(crate) instance: Instance,
     pub(crate) requested_features: Features,
     pub(crate) requested_limits: WgpuLimits,
+    pub(crate) power_preference: wgpu::PowerPreference,
 }
 
 #[derive(Debug, Clone)]
@@ -70,6 +71,7 @@ impl RenderContext {
             instance,
             requested_features: Features::empty(),
             requested_limits: WgpuLimits::Default,
+            power_preference: wgpu::PowerPreference::default(),
         }
     }
 
@@ -271,10 +273,22 @@ impl RenderContext {
             .map_err(RenderSurfaceError::CreateSurface)?;
         let compatible_surface = Some(&surface);
 
+        // wgpu's `initialize_adapter_from_env_or_default`, with the app's power preference.
         let adapter =
-            wgpu::util::initialize_adapter_from_env_or_default(&self.instance, compatible_surface)
-                .await
-                .map_err(|_| RenderSurfaceError::NoCompatibleDevice)?;
+            match wgpu::util::initialize_adapter_from_env(&self.instance, compatible_surface).await
+            {
+                Ok(adapter) => adapter,
+                Err(_) => self
+                    .instance
+                    .request_adapter(&wgpu::RequestAdapterOptions {
+                        power_preference: wgpu::PowerPreference::from_env()
+                            .unwrap_or(self.power_preference),
+                        compatible_surface,
+                        ..wgpu::RequestAdapterOptions::default()
+                    })
+                    .await
+                    .map_err(|_| RenderSurfaceError::NoCompatibleDevice)?,
+            };
         let supported_features = adapter.features();
         let required_limits = match &self.requested_limits {
             WgpuLimits::Default => wgpu::Limits::default(),

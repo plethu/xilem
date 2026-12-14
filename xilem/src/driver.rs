@@ -8,7 +8,7 @@ use std::sync::Arc;
 use masonry::core::{ErasedAction, WidgetId};
 use masonry::peniko::Blob;
 use masonry_winit::app::{
-    AppDriver, DriverCtx, MasonryState, MasonryUserEvent, NewWindow, WindowId,
+    AppDriver, DriverCtx, MasonryState, MasonryUserEvent, NewWindow, WgpuContext, WindowId,
 };
 
 use crate::core::{
@@ -33,6 +33,8 @@ pub struct MasonryDriver<State: 'static, Logic> {
     fonts: Vec<Blob<u8>>,
     // Optional callback invoked once on startup, after windows creation.
     start_callback: Option<Box<dyn FnOnce(&mut MasonryState)>>,
+    // Optional callback invoked each time Masonry creates its wgpu device.
+    wgpu_ready_callback: Option<Box<dyn FnMut(&WgpuContext<'_>)>>,
 }
 
 struct Window<State: 'static> {
@@ -57,6 +59,7 @@ where
         default_base_color: Color,
         fonts: Vec<Blob<u8>>,
         start_callback: Option<Box<dyn FnOnce(&mut MasonryState)>>,
+        wgpu_ready_callback: Option<Box<dyn FnMut(&WgpuContext<'_>)>>,
     ) -> (Self, Vec<NewWindow>) {
         let mut driver = Self {
             state,
@@ -67,6 +70,7 @@ where
             default_base_color,
             fonts,
             start_callback,
+            wgpu_ready_callback,
         };
         let windows: Vec<_> = (driver.logic)(&mut driver.state)
             .map(|view| driver.build_window(view))
@@ -375,6 +379,12 @@ where
         // Calls callback functions after windows creation.
         if let Some(cb) = self.start_callback.take() {
             cb(state);
+        }
+    }
+
+    fn on_wgpu_ready(&mut self, wgpu: &WgpuContext<'_>) {
+        if let Some(cb) = &mut self.wgpu_ready_callback {
+            cb(wgpu);
         }
     }
 

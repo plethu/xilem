@@ -84,6 +84,7 @@ mod app_driver;
 mod clipboard;
 mod convert_winit_event;
 mod event_loop_runner;
+mod external_images;
 #[cfg(feature = "softbuffer_fallback")]
 mod software_presenter;
 mod vello_util;
@@ -97,6 +98,7 @@ pub mod app {
     pub use super::event_loop_runner::{
         EventLoop, EventLoopBuilder, EventLoopProxy, MasonryState, MasonryUserEvent, run_with,
     };
+    pub use super::external_images::{ExternalImageRequest, ExternalImages};
     pub use super::window::{NewWindow, Window, WindowId};
 
     #[cfg(feature = "imaging_vello")]

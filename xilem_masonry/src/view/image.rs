@@ -4,6 +4,7 @@
 //! The bitmap image widget.
 
 use masonry::core::ArcStr;
+use masonry::imaging;
 use masonry::peniko::ImageBrush;
 use masonry::widgets;
 
@@ -20,23 +21,33 @@ pub use masonry::properties::ObjectFit;
 ///
 /// Corresponds to the [`Image`](widgets::Image) widget.
 ///
-/// It is not currently supported to use a GPU-resident texture in this widget.
-/// See [#vello > vello adding wgpu texture buffers to scene](https://xi.zulipchat.com/#narrow/channel/197075-vello/topic/vello.20adding.20wgpu.20texture.20buffers.20to.20scene/with/456486490)
-/// for discussion.
+/// To show a GPU-resident texture, use [`image_from_brush`] with an
+/// [`ExternalImage`](imaging::ExternalImage) the host binds to it.
 pub fn image(image: impl Into<ImageBrush>) -> Image {
+    let brush: ImageBrush = image.into();
+    image_from_brush(imaging::ImageBrushRef::from(&brush).to_owned())
+}
+
+/// Displays an imaging brush, whose image may be pixels or an
+/// [`ExternalImage`](imaging::ExternalImage).
+///
+/// The host binds a texture to an external image through
+/// `masonry_winit`'s `ExternalImages` before the view shows it.
+/// Otherwise this is [`image`].
+pub fn image_from_brush(brush: imaging::ImageBrush) -> Image {
     Image {
-        image: image.into(),
+        image: brush,
         decorative: false,
         alt_text: None,
     }
 }
 
-/// The [`View`] created by [`image`].
+/// The [`View`] created by [`image`] and [`image_from_brush`].
 ///
 /// See `image`'s docs for more details.
 #[must_use = "View values do nothing unless provided to Xilem."]
 pub struct Image {
-    image: ImageBrush,
+    image: imaging::ImageBrush,
     decorative: bool,
     alt_text: Option<ArcStr>,
 }
@@ -79,7 +90,7 @@ impl<State: 'static, Action> View<State, Action, ViewCtx> for Image {
     type ViewState = ();
 
     fn build(&self, ctx: &mut ViewCtx, _: &mut State) -> (Self::Element, Self::ViewState) {
-        let mut image = widgets::Image::new(self.image.clone()).decorative(self.decorative);
+        let mut image = widgets::Image::from_brush(self.image.clone()).decorative(self.decorative);
         if let Some(alt_text) = &self.alt_text {
             image = image.with_alt_text(alt_text.clone());
         }
@@ -95,7 +106,7 @@ impl<State: 'static, Action> View<State, Action, ViewCtx> for Image {
         _: &mut State,
     ) {
         if prev.image != self.image {
-            widgets::Image::set_image_data(&mut element, self.image.clone());
+            widgets::Image::set_brush(&mut element, self.image.clone());
         }
         if self.decorative != prev.decorative {
             widgets::Image::set_decorative(&mut element, self.decorative);
