@@ -62,6 +62,8 @@ wgpu = { workspace = true, features = ["metal"] }
 # but that's only an issue for crater?
 # See https://github.com/rust-lang/cargo/issues/4242
 masonry = { path = "../masonry", features = ["testing"] }
+# The no-op backend gives tests real textures without a GPU.
+wgpu = { workspace = true, features = ["noop"] }
 
 [lints]
 workspace = true

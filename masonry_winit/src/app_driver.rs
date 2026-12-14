@@ -8,6 +8,7 @@ use masonry_core::core::{ErasedAction, TextEvent, WidgetId};
 use winit::event_loop::ActiveEventLoop;
 
 use crate::app::MasonryState;
+use crate::external_images::ExternalImages;
 use crate::window::{NewWindow, Window, WindowId};
 
 /// Context for the [`AppDriver`] trait.
@@ -37,6 +38,8 @@ pub struct WgpuContext<'a> {
     pub device: &'a wgpu::Device,
     /// The shared WGPU queue.
     pub queue: &'a wgpu::Queue,
+    /// Binds the app's own textures, made on `device`, to images widgets paint.
+    pub external_images: ExternalImages,
 }
 
 /// Strategy for selecting `wgpu::Limits` when requesting the WGPU device.
