@@ -14,7 +14,7 @@ use copypasta::nop_clipboard::NopClipboardContext;
 use imaging_wgpu::{TextureImageRenderer, TextureRenderer, TextureViewTarget};
 use masonry_core::app::{RenderRoot, RenderRootSignal, VisualLayerKind, VisualLayerPlan};
 use masonry_core::core::keyboard::{Key, KeyState};
-use masonry_core::core::{DefaultProperties, ErasedAction, TextEvent, WindowEvent};
+use masonry_core::core::{DefaultProperties, ErasedAction, ImePurpose, TextEvent, WindowEvent};
 use masonry_core::imaging::record::{Scene, replay_transformed};
 use masonry_core::kurbo::{Affine, Rect};
 use masonry_core::peniko::Color;
@@ -1126,7 +1126,16 @@ impl MasonryState {
                 RenderRootSignal::StartIme => {
                     handle.set_ime_allowed(true);
                 }
+                RenderRootSignal::ImePurpose(purpose) => {
+                    let purpose = match purpose {
+                        ImePurpose::Normal => winit::window::ImePurpose::Normal,
+                        ImePurpose::Password => winit::window::ImePurpose::Password,
+                        ImePurpose::Terminal => winit::window::ImePurpose::Terminal,
+                    };
+                    handle.set_ime_purpose(purpose);
+                }
                 RenderRootSignal::EndIme => {
+                    handle.set_ime_purpose(winit::window::ImePurpose::Normal);
                     handle.set_ime_allowed(false);
                 }
                 RenderRootSignal::ImeMoved(position, size) => {

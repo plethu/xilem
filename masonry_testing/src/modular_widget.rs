@@ -11,7 +11,7 @@ use std::any::TypeId;
 use masonry_core::accesskit::{Node, Role};
 use masonry_core::core::{
     AccessCtx, AccessEvent, ActionCtx, ChildrenIds, ComposeCtx, CursorIcon, ErasedAction, EventCtx,
-    LayoutCtx, MeasureCtx, NewWidget, NoAction, PaintCtx, PointerEvent, PropertiesMut,
+    ImePurpose, LayoutCtx, MeasureCtx, NewWidget, NoAction, PaintCtx, PointerEvent, PropertiesMut,
     PropertiesRef, QueryCtx, RegisterCtx, Subwindow, TextEvent, Update, UpdateCtx, Widget,
     WidgetId, WidgetPod, WidgetRef, find_widget_under_pointer, pre_paint,
 };
@@ -63,6 +63,7 @@ pub struct ModularWidget<S> {
     propagates_pointer_interaction: bool,
     accepts_focus: bool,
     accepts_text_input: bool,
+    ime_purpose: ImePurpose,
     on_pointer_event: Option<Box<PointerEventFn<S>>>,
     on_text_event: Option<Box<TextEventFn<S>>>,
     on_access_event: Option<Box<AccessEventFn<S>>>,
@@ -97,6 +98,7 @@ impl<S> ModularWidget<S> {
             propagates_pointer_interaction: true,
             accepts_focus: false,
             accepts_text_input: false,
+            ime_purpose: ImePurpose::Normal,
             on_pointer_event: None,
             on_text_event: None,
             on_access_event: None,
@@ -254,6 +256,20 @@ impl<S> ModularWidget<S> {
     pub fn accepts_text_input(mut self, flag: bool) -> Self {
         self.accepts_text_input = flag;
         self
+    }
+
+    /// See [`Widget::ime_purpose`]
+    pub fn ime_purpose(mut self, purpose: ImePurpose) -> Self {
+        self.ime_purpose = purpose;
+        self
+    }
+
+    /// Updates the [`ImePurpose`] returned by [`Widget::ime_purpose`].
+    ///
+    /// Call [`MutateCtx::ime_purpose_changed`](masonry_core::core::MutateCtx::ime_purpose_changed)
+    /// afterwards so Masonry refreshes its cache and signals the host if focused.
+    pub fn set_ime_purpose(&mut self, purpose: ImePurpose) {
+        self.ime_purpose = purpose;
     }
 }
 
@@ -630,6 +646,10 @@ impl<S: 'static> Widget for ModularWidget<S> {
 
     fn accepts_text_input(&self) -> bool {
         self.accepts_text_input
+    }
+
+    fn ime_purpose(&self) -> ImePurpose {
+        self.ime_purpose
     }
 
     fn make_trace_span(&self, id: WidgetId) -> tracing::Span {

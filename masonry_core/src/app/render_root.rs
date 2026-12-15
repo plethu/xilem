@@ -22,7 +22,7 @@ use crate::app::subwindow_stack::SubwindowStack;
 use crate::app::{DamageTracker, VisualLayerPlan};
 use crate::core::{
     AccessCtx, AccessEvent, BrushIndex, CursorIcon, DefaultProperties, ErasedAction, FromDynWidget,
-    Handled, Ime, NewWidget, PointerEvent, PropertiesRef, PropertyArena, PropertyStack,
+    Handled, Ime, ImePurpose, NewWidget, PointerEvent, PropertiesRef, PropertyArena, PropertyStack,
     PropertyStackId, QueryCtx, ResizeDirection, SubwindowId, SubwindowType, TextEvent, TimerData,
     TimerKey, Widget, WidgetArena, WidgetArenaNode, WidgetId, WidgetMut, WidgetPod, WidgetRef,
     WidgetState, WidgetTag, WidgetTagInner, WindowEvent,
@@ -278,6 +278,11 @@ pub enum RenderRootSignal {
     Action(ErasedAction, WidgetId),
     /// An IME session has been started.
     StartIme,
+    /// The IME purpose for the active text input session has been set or changed.
+    ///
+    /// Emitted alongside [`Self::StartIme`] and whenever a focused text-input widget updates
+    /// its [`ImePurpose`].
+    ImePurpose(ImePurpose),
     /// The IME session has ended.
     EndIme,
     /// The IME area has been moved.

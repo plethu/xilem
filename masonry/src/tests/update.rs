@@ -1133,3 +1133,37 @@ fn set_default_properties_refires_property_changed() {
         changed.borrow(),
     );
 }
+
+#[test]
+fn ime_purpose_signals_on_focus_change_and_invalidation() {
+    use crate::core::ImePurpose;
+
+    let field_tag = WidgetTag::named("field");
+    let field = NewWidget::new(
+        ModularWidget::new(())
+            .accepts_focus(true)
+            .accepts_text_input(true)
+            .ime_purpose(ImePurpose::Password),
+    )
+    .with_tag(field_tag);
+    let mut harness = TestHarness::create(test_property_set(), field);
+
+    assert!(!harness.has_ime_session());
+    assert_eq!(harness.ime_purpose(), ImePurpose::Normal);
+
+    harness.focus_on(field_tag);
+    assert!(harness.has_ime_session());
+    assert_eq!(harness.ime_purpose(), ImePurpose::Password);
+
+    // `ime_purpose_changed` re-reads `Widget::ime_purpose` and notifies the host while focused.
+    harness.edit_widget(field_tag, |mut field| {
+        field.widget.set_ime_purpose(ImePurpose::Terminal);
+        field.ctx.ime_purpose_changed();
+    });
+    assert_eq!(harness.ime_purpose(), ImePurpose::Terminal);
+
+    // Clearing focus ends the IME session and resets the reported purpose to Normal.
+    harness.set_disabled(field_tag, true);
+    assert!(!harness.has_ime_session());
+    assert_eq!(harness.ime_purpose(), ImePurpose::Normal);
+}

@@ -45,10 +45,10 @@ use masonry_core::app::{
 };
 use masonry_core::core::keyboard::{Code, Key, KeyState, NamedKey};
 use masonry_core::core::{
-    CursorIcon, DefaultProperties, ErasedAction, FromDynWidget, Handled, Ime, KeyboardEvent,
-    Modifiers, NewWidget, PointerButton, PointerButtonEvent, PointerEvent, PointerId, PointerInfo,
-    PointerScrollEvent, PointerState, PointerType, PointerUpdate, ScrollDelta, TextEvent, Widget,
-    WidgetId, WidgetMut, WidgetRef, WidgetTag, WindowEvent,
+    CursorIcon, DefaultProperties, ErasedAction, FromDynWidget, Handled, Ime, ImePurpose,
+    KeyboardEvent, Modifiers, NewWidget, PointerButton, PointerButtonEvent, PointerEvent,
+    PointerId, PointerInfo, PointerScrollEvent, PointerState, PointerType, PointerUpdate,
+    ScrollDelta, TextEvent, Widget, WidgetId, WidgetMut, WidgetRef, WidgetTag, WindowEvent,
 };
 use masonry_core::dpi::{LogicalPosition, LogicalSize, PhysicalSize};
 use masonry_core::kurbo::{Affine, Point, Rect, Vec2};
@@ -163,6 +163,7 @@ pub struct TestHarness<W: Widget> {
     action_queue: VecDeque<(ErasedAction, WidgetId)>,
     root_text_event_queue: VecDeque<TextEvent>,
     has_ime_session: bool,
+    ime_purpose: ImePurpose,
     ime_rect: (LogicalPosition<f64>, LogicalSize<f64>),
     clipboard: String,
     title: String,
@@ -428,6 +429,7 @@ impl<W: Widget> TestHarness<W> {
             action_queue: VecDeque::new(),
             root_text_event_queue: VecDeque::new(),
             has_ime_session: false,
+            ime_purpose: ImePurpose::Normal,
             ime_rect: Default::default(),
             clipboard: String::new(),
             title: String::new(),
@@ -500,8 +502,12 @@ impl<W: Widget> TestHarness<W> {
                 RenderRootSignal::StartIme => {
                     self.has_ime_session = true;
                 }
+                RenderRootSignal::ImePurpose(purpose) => {
+                    self.ime_purpose = purpose;
+                }
                 RenderRootSignal::EndIme => {
                     self.has_ime_session = false;
+                    self.ime_purpose = ImePurpose::Normal;
                 }
                 RenderRootSignal::ImeMoved(position, size) => {
                     self.ime_rect = (position, size);
@@ -1123,6 +1129,11 @@ impl<W: Widget> TestHarness<W> {
     /// This usually means that a widget which [accepts text input](Widget::accepts_text_input) is focused.
     pub fn has_ime_session(&self) -> bool {
         self.has_ime_session
+    }
+
+    /// Returns the [`ImePurpose`] reported for the active IME session.
+    pub fn ime_purpose(&self) -> ImePurpose {
+        self.ime_purpose
     }
 
     /// Returns the rectangle of the IME session.
