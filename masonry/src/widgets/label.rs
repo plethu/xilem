@@ -20,7 +20,7 @@ use crate::imaging::Painter;
 use crate::kurbo::{Affine, Axis, Point, Size};
 use crate::layout::{AsUnit, LenReq, Length};
 use crate::parley::{FontContext, Layout, LayoutContext, YieldData};
-use crate::properties::{ContentColor, LineBreaking};
+use crate::properties::{AccessibleRole, ContentColor, LineBreaking};
 use crate::theme::default_text_styles;
 use crate::util::debug_panic;
 use crate::{TextAlign, TextAlignOptions, theme};
@@ -771,6 +771,7 @@ impl Widget for Label {
 
         let cache = ctx.property_cache();
         let text_color = props.get::<ContentColor>(cache);
+        let role_override = props.get::<AccessibleRole>(cache).role;
 
         // The whole text and its own layout, never the abbreviation that is drawn.
         let layout = &self.layouts[self.active_layout];
@@ -785,6 +786,15 @@ impl Widget for Label {
             text_origin_in_border_box_space.y,
             |node, style| set_accesskit_brush_properties(node, style, &[text_color.color.into()]),
         );
+
+        // `accesskit_consumer` derives a node's name from `TextRun` children only for
+        // `Role::Label`. When `AccessibleRole` overrides the role (e.g. `Role::Heading` or
+        // `Role::Status`), carry the full text as the node's label so assistive technology
+        // preserves the name and live-region announcements still fire. An explicit
+        // `AccessibleLabel` still overrides this afterwards in `apply_accessibility_properties`.
+        if role_override.is_some_and(|role| role != Role::Label) && !self.text.is_empty() {
+            node.set_label(self.text.as_ref());
+        }
     }
 
     fn children_ids(&self) -> ChildrenIds {

@@ -182,7 +182,18 @@ fn a_container_can_be_a_heading_a_live_region_or_a_modal_dialog() {
     let heading_node = harness.access_node(heading).unwrap();
     assert_eq!(heading_node.role(), Role::Heading);
     assert_eq!(heading_node.data().level(), Some(1));
-    assert_eq!(harness.access_node(status).unwrap().live(), Live::Polite);
+    assert_eq!(heading_node.label().as_deref(), Some("Act one"));
+    assert_eq!(
+        heading_node
+            .filtered_children(accesskit_consumer::common_filter)
+            .count(),
+        0,
+        "text runs under a heading should not appear as separate accessible children"
+    );
+    let status_node = harness.access_node(status).unwrap();
+    assert_eq!(status_node.role(), Role::Status);
+    assert_eq!(status_node.live(), Live::Polite);
+    assert_eq!(status_node.label().as_deref(), Some("Saved"));
     assert!(harness.access_node(face).unwrap().is_hidden());
     // A hidden widget's descendants are out of what assistive technology sees, too.
     let seen: Vec<_> = root
@@ -194,13 +205,80 @@ fn a_container_can_be_a_heading_a_live_region_or_a_modal_dialog() {
         "the heading and the status line, not the face"
     );
 
+    // Updating the status label's text updates its resolved accessible name, and an explicit
+    // `AccessibleLabel` still takes precedence over the label's text.
+    harness.edit_widget(status, |mut status| {
+        Label::set_text(&mut status, "Exported");
+    });
+    let _ = harness.render();
+    assert_eq!(
+        harness.access_node(status).unwrap().label().as_deref(),
+        Some("Exported")
+    );
+
+    harness.edit_widget(status, |mut status| {
+        Label::set_text(&mut status, "");
+    });
+    let _ = harness.render();
+    assert_eq!(harness.access_node(status).unwrap().label(), None);
+
     harness.edit_widget(heading, |mut heading| {
+        heading.insert_prop(AccessibleLabel::new("Act one: Opening"));
+    });
+    let _ = harness.render();
+    assert_eq!(
+        harness.access_node(heading).unwrap().label().as_deref(),
+        Some("Act one: Opening")
+    );
+
+    // Removing the role override returns the label to `Role::Label` without an explicit node label.
+    harness.edit_widget(heading, |mut heading| {
+        heading.remove_prop::<AccessibleLabel>();
+        heading.remove_prop::<AccessibleRole>();
         heading.remove_prop::<AccessibleLevel>();
     });
     harness.edit_widget(face, |mut face| {
         face.remove_prop::<AccessibleHidden>();
     });
     let _ = harness.render();
-    assert_eq!(harness.access_node(heading).unwrap().data().level(), None);
+    let heading_node = harness.access_node(heading).unwrap();
+    assert_eq!(heading_node.role(), Role::Label);
+    assert_eq!(heading_node.data().level(), None);
+    assert_eq!(heading_node.data().label(), None);
+    assert_eq!(heading_node.value().as_deref(), Some("Act one"));
     assert!(!harness.access_node(face).unwrap().is_hidden());
+}
+
+#[test]
+fn a_capped_label_keeps_its_full_text_under_a_role_override() {
+    use std::num::NonZeroUsize;
+
+    use accesskit::Role;
+
+    use crate::properties::{AccessibleRole, LineBreaking};
+    use crate::widgets::Label;
+
+    const FULL: &str = "The lamplighter walked the length of the harbour wall twice each evening.";
+    let label = Label::new(FULL)
+        .with_max_lines(NonZeroUsize::new(1))
+        .prepare()
+        .with_props((LineBreaking::WordWrap, AccessibleRole::new(Role::Heading)));
+
+    let mut harness = TestHarness::create_with_size(test_property_set(), label, (140, 80));
+    let _ = harness.render();
+
+    let shown = harness.root_widget().displayed_text().to_owned();
+    assert!(
+        shown.ends_with('…'),
+        "expected truncated label, got {shown}"
+    );
+    assert_ne!(shown, FULL);
+
+    let node = harness.access_node(harness.root_tag()).unwrap();
+    assert_eq!(node.role(), Role::Heading);
+    assert_eq!(
+        node.label().as_deref(),
+        Some(FULL),
+        "role-overridden capped label should still expose its full untruncated text"
+    );
 }
