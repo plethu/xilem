@@ -1,10 +1,10 @@
 # plethu patches to Xilem and Masonry
 
-This fork's `main` is Xilem 0.5.0 (`0762143`) plus the changes plethu's native apps need, one commit
-per theme, so any theme can be dropped or proposed upstream on its own. The goal is to stop forking
-(#1): a theme is either a gap any Xilem app would hit, shaped so Linebender could take it, or it
-belongs in the app that needs it. Each theme goes once upstream covers it and the apps' checks pass
-without it.
+This fork's `main` is upstream Xilem's `main` at `1d3c281`, past 0.5.0, plus the changes plethu's
+native apps need, one commit per theme, so any theme can be dropped or proposed upstream on its own.
+The goal is to stop forking (#1): a theme is either a gap any Xilem app would hit, shaped so
+Linebender could take it, or it belongs in the app that needs it. Each theme goes once upstream
+covers it and the apps' checks pass without it.
 
 Recite's Writer, cuebook's lab and dapple's lab pin revisions of `main`. `masonry_winit` takes
 [plethu/copypasta](https://github.com/plethu/copypasta) by revision. Apps patch `accesskit`,
