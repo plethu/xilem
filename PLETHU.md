@@ -32,6 +32,8 @@ apply to any widget after it builds its node, with an `Accessibility` view trait
 (#14). They replace per-widget name and role overrides. `TextInput` forwards them to its text area,
 whose node assistive technology reads. The `passthrough` view lets a region carry them without a
 semantic wrapper, and the `disabled` view disables a subtree, such as content behind a modal.
+When `AccessibleRole` overrides a `Label`'s role away from `Role::Label`, the label preserves its
+full text as the node's label unless `AccessibleLabel` overrides it (#20).
 
 ## Text editing and text views
 
