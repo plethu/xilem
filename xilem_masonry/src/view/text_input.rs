@@ -99,6 +99,7 @@ where
         // Since we don't support setting the word wrapping, we can default to
         // not clipping
         clip: true,
+        protected: false,
     }
     .check_impl_widget_view()
 }
@@ -120,6 +121,7 @@ pub struct TextInput<State: 'static, Action> {
     insert_newline: InsertNewline,
     disabled: bool,
     clip: bool,
+    protected: bool,
     // TODO: add more attributes of `masonry::widgets::TextInput`
 }
 
@@ -244,6 +246,17 @@ impl<State: 'static, Action: 'static> TextInput<State, Action> {
         self.clip = clip;
         self
     }
+
+    /// Marks this input as a protected (password) field.
+    ///
+    /// Protected inputs draw bullets instead of plaintext, expose `Role::PasswordInput` with
+    /// bullet-only accessibility text runs, disable clipboard copy, cut, and undo history,
+    /// signal `ImePurpose::Password` to the host, omit debug text, and clear widget-held text on
+    /// clear and drop.
+    pub fn protected(mut self, protected: bool) -> Self {
+        self.protected = protected;
+        self
+    }
 }
 
 impl<State: 'static, Action> ViewMarker for TextInput<State, Action> {}
@@ -254,6 +267,7 @@ impl<State: 'static, Action: 'static> View<State, Action, ViewCtx> for TextInput
     fn build(&self, ctx: &mut ViewCtx, _: &mut State) -> (Self::Element, Self::ViewState) {
         // TODO: Maybe we want a shared TextArea View?
         let text_area = widgets::TextArea::new_editable(&self.contents)
+            .with_protected(self.protected)
             .with_text_alignment(self.text_alignment)
             .with_insert_newline(self.insert_newline)
             .with_style(StyleProperty::FontSize(self.text_size))
@@ -384,6 +398,10 @@ impl<State: 'static, Action: 'static> View<State, Action, ViewCtx> for TextInput
         }
         if prev.insert_newline != self.insert_newline {
             widgets::TextArea::set_insert_newline(&mut text_area, self.insert_newline);
+        }
+        if prev.protected != self.protected {
+            drop(text_area);
+            widgets::TextInput::set_protected(&mut element, self.protected);
         }
     }
 
@@ -531,5 +549,60 @@ mod tests {
         let expected = f64::from(2.0 * TEXT_SIZE * 2.0);
         let height = text_height(&harness, area_id);
         assert!((height - expected).abs() < 0.5, "{height} != {expected}");
+    }
+
+    #[test]
+    fn protected_view_builds_and_toggles() {
+        use masonry::accesskit::Role;
+        use masonry::core::ImePurpose;
+
+        let mut ctx = view_ctx();
+        let first = text_input("hunter2".into(), |_: &mut (), _| {}).protected(true);
+        let (pod, ()) = View::<(), (), _>::build(&first, &mut ctx, &mut ());
+        let input_id = pod.new_widget.id();
+        let area_id = pod.new_widget.widget.area_pod().id();
+        let root = NewWidget::new(Flex::column().with_fixed(pod.new_widget));
+        let mut harness = TestHarness::create(default_property_set(), root);
+        let area_tag = harness.make_dyn_tag_for_widget(area_id);
+
+        let node = harness.access_node(area_tag).unwrap();
+        assert_eq!(node.role(), Role::PasswordInput);
+        assert_eq!(node.value().as_deref(), Some("•••••••"));
+        harness.focus_on(area_tag);
+        assert_eq!(harness.ime_purpose(), ImePurpose::Password);
+
+        let second = text_input("hunter2".into(), |_: &mut (), _| {}).protected(false);
+        harness.edit_widget_with_id(input_id, |mut element| {
+            View::<(), (), _>::rebuild(
+                &second,
+                &first,
+                &mut (),
+                &mut ctx,
+                element.downcast::<widgets::TextInput>(),
+                &mut (),
+            );
+        });
+        assert_eq!(harness.ime_purpose(), ImePurpose::Normal);
+        let _ = harness.redraw();
+        let node = harness.access_node(area_tag).unwrap();
+        assert_eq!(node.role(), Role::TextInput);
+        assert_eq!(node.value().as_deref(), Some("hunter2"));
+
+        let third = text_input("hunter2".into(), |_: &mut (), _| {}).protected(true);
+        harness.edit_widget_with_id(input_id, |mut element| {
+            View::<(), (), _>::rebuild(
+                &third,
+                &second,
+                &mut (),
+                &mut ctx,
+                element.downcast::<widgets::TextInput>(),
+                &mut (),
+            );
+        });
+        assert_eq!(harness.ime_purpose(), ImePurpose::Password);
+        let _ = harness.redraw();
+        let node = harness.access_node(area_tag).unwrap();
+        assert_eq!(node.role(), Role::PasswordInput);
+        assert_eq!(node.value().as_deref(), Some("•••••••"));
     }
 }

@@ -55,6 +55,10 @@ pub struct TextInput {
 
     /// Whether to clip the contained text.
     clip: bool,
+
+    /// Optional initial protection setting applied on `WidgetAdded`, so `TextArea` stays the
+    /// single runtime source of truth.
+    initial_protected: Option<bool>,
 }
 
 // --- MARK: BUILDERS
@@ -79,6 +83,7 @@ impl TextInput {
             placeholder_styles: Vec::new(),
             text_alignment: TextAlign::default(),
             clip: false,
+            initial_protected: None,
         }
     }
 
@@ -124,6 +129,15 @@ impl TextInput {
     /// To modify this on active text input, use [`set_clip`](Self::set_clip).
     pub fn with_clip(mut self, clip: bool) -> Self {
         self.clip = clip;
+        self
+    }
+
+    /// Marks this text input as a protected (password) field.
+    ///
+    /// See [`TextArea::with_protected`] for details.
+    /// To modify this on an active text input, use [`set_protected`](Self::set_protected).
+    pub fn with_protected(mut self, protected: bool) -> Self {
+        self.initial_protected = Some(protected);
         self
     }
 }
@@ -187,6 +201,11 @@ impl TextInput {
         this.widget.text_alignment = text_alignment;
         TextArea::set_text_alignment(&mut Self::text_mut(this), text_alignment);
         Label::set_text_alignment(&mut Self::placeholder_mut(this), text_alignment);
+    }
+
+    /// The runtime equivalent of [`with_protected`](Self::with_protected).
+    pub fn set_protected(this: &mut WidgetMut<'_, Self>, protected: bool) {
+        TextArea::set_protected(&mut Self::text_mut(this), protected);
     }
 }
 
@@ -301,6 +320,12 @@ impl Widget for TextInput {
                     let placeholder_text = input.widget.placeholder_text.clone();
                     TextArea::set_placeholder(&mut Self::text_mut(&mut input), placeholder_text);
                 });
+                if let Some(protected) = self.initial_protected.take() {
+                    ctx.mutate_self_later(move |mut input| {
+                        let mut input = input.downcast::<Self>();
+                        TextArea::set_protected(&mut Self::text_mut(&mut input), protected);
+                    });
+                }
             }
             // We check for `ChildFocusChanged` instead of `FocusChanged`
             // because the actual widget that receives focus is the child `TextArea`
@@ -564,5 +589,36 @@ mod tests {
         let mut harness = TestHarness::create_with(test_property_set(), text_input, HARNESS_PARAMS);
 
         assert_render_snapshot!(harness, "text_input_clip");
+    }
+
+    #[test]
+    fn protected_text_input_forwards_protection_to_text_area() {
+        use crate::core::ImePurpose;
+
+        let text_input = NewWidget::new(TextInput::new("secret").with_protected(true));
+        let text_area_id = text_input.widget.area_pod().id();
+        let mut harness = TestHarness::create_with(test_property_set(), text_input, HARNESS_PARAMS);
+        let text_area_tag = harness.make_dyn_tag_for_widget(text_area_id);
+
+        let node = harness.access_node(text_area_tag).unwrap();
+        assert_eq!(node.role(), Role::PasswordInput);
+        assert_eq!(node.value().as_deref(), Some("••••••"));
+
+        harness.focus_on(text_area_tag);
+        assert!(harness.has_ime_session());
+        assert_eq!(harness.ime_purpose(), ImePurpose::Password);
+        assert_eq!(
+            harness.get_widget_with_id(text_area_id).get_debug_text(),
+            None
+        );
+
+        harness.edit_root_widget(|mut input| {
+            TextInput::set_protected(&mut input, false);
+        });
+        assert_eq!(harness.ime_purpose(), ImePurpose::Normal);
+        let _ = harness.redraw();
+        let node = harness.access_node(text_area_tag).unwrap();
+        assert_eq!(node.role(), Role::TextInput);
+        assert_eq!(node.value().as_deref(), Some("secret"));
     }
 }

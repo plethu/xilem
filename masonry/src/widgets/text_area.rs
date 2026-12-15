@@ -10,8 +10,8 @@ use tracing::{Span, trace_span};
 
 use crate::core::keyboard::{Key, KeyState, Modifiers, NamedKey};
 use crate::core::{
-    AccessCtx, AccessEvent, ArcStr, BrushIndex, ChildrenIds, CursorIcon, EventCtx, Ime, LayoutCtx,
-    MeasureCtx, PaintCtx, PlainEditorAccessibility, PointerButton, PointerButtonEvent,
+    AccessCtx, AccessEvent, ArcStr, BrushIndex, ChildrenIds, CursorIcon, EventCtx, Ime, ImePurpose,
+    LayoutCtx, MeasureCtx, PaintCtx, PlainEditorAccessibility, PointerButton, PointerButtonEvent,
     PointerEvent, PointerUpdate, PropertiesMut, PropertiesRef, QueryCtx, RegisterCtx,
     StyleProperty, TextEvent, TimerKey, Update, UpdateCtx, Widget, WidgetId, WidgetMut,
     render_text, set_accesskit_brush_properties,
@@ -19,15 +19,17 @@ use crate::core::{
 use crate::imaging::Painter;
 use crate::kurbo::{Affine, Axis, Point, Rect, Size};
 use crate::layout::{AsUnit, LenReq, Length};
-use crate::parley::{Layout, PlainEditor};
+use crate::parley::{FontContext, Layout, LayoutContext, PlainEditor};
 
 mod history;
-use crate::parley::editing::{Generation, SplitString};
+mod masked;
+use crate::parley::editing::{Generation, PlainEditorDriver, SplitString};
 use crate::properties::{CaretColor, ContentColor, SelectionColor};
 use crate::theme::default_text_styles;
 use crate::util::{Duration, Instant, bounding_box_to_rect, debug_panic};
 use crate::{TextAlign, theme};
 use history::{History, Snapshot};
+use masked::MaskedState;
 
 /// The time for half of a cursor blink cycle.
 const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(500);
@@ -96,6 +98,12 @@ pub struct TextArea<const USER_EDITABLE: bool> {
 
     /// When an active blink should stop.
     cursor_blink_deadline: Option<Instant>,
+
+    /// Text alignment mirrored for masked rendering.
+    text_alignment: TextAlign,
+
+    /// Present when this text area is a protected/password field.
+    masked: Option<Box<MaskedState>>,
 }
 
 // --- MARK: BUILDERS
@@ -107,6 +115,34 @@ impl TextArea<true> {
     /// To change the font size, use `with_style`, setting [`StyleProperty::FontSize`](crate::parley::StyleProperty::FontSize).
     pub fn new_editable(text: &str) -> Self {
         Self::new(text)
+    }
+
+    /// Marks this text area as a protected (password) input.
+    ///
+    /// Protected text areas draw masked bullets instead of plaintext, expose
+    /// [`Role::PasswordInput`] with bullet-only accessibility text runs, disable clipboard copy,
+    /// cut, and undo history, signal [`ImePurpose::Password`] to the host, omit debug text, and
+    /// clear widget-held text on clear and drop.
+    pub fn with_protected(mut self, protected: bool) -> Self {
+        self.masked = protected.then(|| Box::new(MaskedState::new()));
+        self
+    }
+
+    /// The runtime equivalent of [`with_protected`](Self::with_protected).
+    pub fn set_protected(this: &mut WidgetMut<'_, Self>, protected: bool) {
+        if this.widget.is_protected() == protected {
+            return;
+        }
+        if protected {
+            this.widget.history = History::default();
+            this.widget.composition_start = None;
+            this.widget.masked = Some(Box::new(MaskedState::new()));
+        } else {
+            this.widget.masked = None;
+        }
+        this.ctx.ime_purpose_changed();
+        this.ctx.request_layout();
+        this.ctx.request_accessibility_update();
     }
 }
 
@@ -143,6 +179,8 @@ impl<const EDITABLE: bool> TextArea<EDITABLE> {
             insert_newline: InsertNewline::default(),
             cursor_visible: true,
             cursor_blink_deadline: None,
+            text_alignment: TextAlign::default(),
+            masked: None,
         }
     }
 
@@ -200,7 +238,11 @@ impl<const EDITABLE: bool> TextArea<EDITABLE> {
     ///
     /// To modify this on an active text area, use [`set_text_alignment`](Self::set_text_alignment).
     pub fn with_text_alignment(mut self, text_alignment: TextAlign) -> Self {
+        self.text_alignment = text_alignment;
         self.editor.set_alignment(text_alignment);
+        if let Some(masked) = &mut self.masked {
+            masked.mark_styles_dirty();
+        }
         self
     }
 
@@ -243,6 +285,9 @@ impl<const EDITABLE: bool> TextArea<EDITABLE> {
             );
             None
         } else {
+            if let Some(masked) = &mut self.masked {
+                masked.mark_styles_dirty();
+            }
             self.editor.edit_styles().insert(property)
         }
     }
@@ -264,15 +309,35 @@ impl<const EDITABLE: bool> TextArea<EDITABLE> {
         self.editor.raw_text().is_empty()
     }
 
-    /// Returns the IME area from the editor, accounting for padding.
+    /// Returns whether this text area masks and protects its contents as a password field.
+    pub fn is_protected(&self) -> bool {
+        self.masked.is_some()
+    }
+
+    /// Returns the IME area from the visible editor, accounting for padding.
     ///
     /// This should only be called when the editor layout is available.
     fn ime_area(&self) -> Rect {
+        let editor = match &self.masked {
+            Some(masked) => masked.editor(),
+            None => &self.editor,
+        };
         debug_assert!(
-            self.editor.try_layout().is_some(),
+            editor.try_layout().is_some(),
             "TextArea::ime_area should only be called when the editor layout is available"
         );
-        bounding_box_to_rect(self.editor.ime_cursor_area())
+        bounding_box_to_rect(editor.ime_cursor_area())
+    }
+}
+
+impl<const EDITABLE: bool> Drop for TextArea<EDITABLE> {
+    fn drop(&mut self) {
+        if let Some(masked) = &mut self.masked {
+            self.editor.set_text("");
+            masked.clear();
+            self.history = History::default();
+            self.composition_start = None;
+        }
     }
 }
 
@@ -315,6 +380,9 @@ impl<const EDITABLE: bool> TextArea<EDITABLE> {
     /// Of note, behaviour is unspecified for unsetting the [`FontSize`](crate::parley::StyleProperty::FontSize).
     pub fn retain_styles(this: &mut WidgetMut<'_, Self>, f: impl FnMut(&StyleProperty) -> bool) {
         this.widget.editor.edit_styles().retain(f);
+        if let Some(masked) = &mut this.widget.masked {
+            masked.mark_styles_dirty();
+        }
 
         this.ctx.request_layout();
     }
@@ -334,6 +402,9 @@ impl<const EDITABLE: bool> TextArea<EDITABLE> {
         property: Discriminant<StyleProperty>,
     ) -> Option<StyleProperty> {
         let old = this.widget.editor.edit_styles().remove(property);
+        if let Some(masked) = &mut this.widget.masked {
+            masked.mark_styles_dirty();
+        }
 
         this.ctx.request_layout();
         old
@@ -357,6 +428,13 @@ impl<const EDITABLE: bool> TextArea<EDITABLE> {
 
         let (fctx, lctx) = this.ctx.text_contexts();
         this.widget.editor.driver(fctx, lctx).move_to_text_end();
+        if let Some(masked) = &mut this.widget.masked {
+            if new_text.is_empty() {
+                masked.clear();
+            } else {
+                masked.invalidate_sync();
+            }
+        }
 
         this.ctx.request_layout();
     }
@@ -380,7 +458,11 @@ impl<const EDITABLE: bool> TextArea<EDITABLE> {
     ///
     /// The runtime equivalent of [`with_text_alignment`](Self::with_text_alignment).
     pub fn set_text_alignment(this: &mut WidgetMut<'_, Self>, text_alignment: TextAlign) {
+        this.widget.text_alignment = text_alignment;
         this.widget.editor.set_alignment(text_alignment);
+        if let Some(masked) = &mut this.widget.masked {
+            masked.mark_styles_dirty();
+        }
 
         this.ctx.request_layout();
     }
@@ -414,6 +496,9 @@ impl<const EDITABLE: bool> TextArea<EDITABLE> {
             .editor
             .driver(fctx, lctx)
             .select_byte_range(start, end);
+        if let Some(masked) = &mut this.widget.masked {
+            masked.invalidate_sync();
+        }
         this.ctx.request_render();
     }
 
@@ -465,10 +550,25 @@ impl<const USER_EDITABLE: bool> TextArea<USER_EDITABLE> {
         max_advance: Option<f32>,
         f: impl FnOnce(&Layout<BrushIndex>) -> R,
     ) -> R {
+        let (fctx, lctx) = ctx.text_contexts();
+        let editor = match &mut self.masked {
+            Some(masked) => {
+                masked.sync_from(
+                    &mut self.editor,
+                    self.text_alignment,
+                    self.last_max_advance,
+                    fctx,
+                    lctx,
+                );
+                masked.editor_mut()
+            }
+            None => &mut self.editor,
+        };
+
         let mut reset_max_advance = None;
         if self.last_max_advance != max_advance {
             reset_max_advance = Some(self.last_max_advance);
-            self.editor.set_width(max_advance);
+            editor.set_width(max_advance);
             self.last_max_advance = max_advance;
         }
 
@@ -476,16 +576,15 @@ impl<const USER_EDITABLE: bool> TextArea<USER_EDITABLE> {
         //       but that's potentially wasted work for measure.
         //       Should probably split up that PlainEditor method.
 
-        let (fctx, lctx) = ctx.text_contexts();
-        let result = f(self.editor.layout(fctx, lctx));
+        let result = f(editor.layout(fctx, lctx));
 
         // TODO: Remove this hack and do efficient side-effect free measurement with no alignment
         // HACK: Perform layout again with the old value so that speculative measure() calls
         //       won't affect paint() calls which expect the old layout() result to be present.
         if let Some(reset_max_advance) = reset_max_advance {
-            self.editor.set_width(reset_max_advance);
+            editor.set_width(reset_max_advance);
             self.last_max_advance = reset_max_advance;
-            self.editor.refresh_layout(fctx, lctx);
+            editor.refresh_layout(fctx, lctx);
         }
 
         result
@@ -525,7 +624,31 @@ impl<const EDITABLE: bool> TextArea<EDITABLE> {
         }
     }
 
+    fn navigate_visible(
+        &mut self,
+        fctx: &mut FontContext,
+        lctx: &mut LayoutContext<BrushIndex>,
+        f: impl FnOnce(&mut PlainEditorDriver<'_, BrushIndex>),
+    ) {
+        if let Some(masked) = &mut self.masked {
+            masked.sync_from(
+                &mut self.editor,
+                self.text_alignment,
+                self.last_max_advance,
+                fctx,
+                lctx,
+            );
+            f(&mut masked.editor_mut().driver(fctx, lctx));
+            masked.apply_selection_to_real(&mut self.editor, fctx, lctx);
+        } else {
+            f(&mut self.editor.driver(fctx, lctx));
+        }
+    }
+
     fn finish_external_edit(&mut self, ctx: &mut EventCtx<'_>, before: Option<Snapshot>) {
+        if let Some(masked) = &mut self.masked {
+            masked.invalidate_sync();
+        }
         if let Some(before) = before {
             let selection = self.history_selection();
             self.history
@@ -580,17 +703,38 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
             }) => {
                 let cursor_pos = ctx.local_position(state.position);
                 let (fctx, lctx) = ctx.text_contexts();
-                let mut drv = self.editor.driver(fctx, lctx);
-                match state.count {
-                    2 => drv.select_word_at_point(cursor_pos.x as f32, cursor_pos.y as f32),
-                    3 => {
-                        drv.select_hard_line_at_point(cursor_pos.x as f32, cursor_pos.y as f32);
-                    }
-                    _ => {
-                        if state.modifiers.shift() {
+                if let Some(masked) = &mut self.masked {
+                    masked.sync_from(
+                        &mut self.editor,
+                        self.text_alignment,
+                        self.last_max_advance,
+                        fctx,
+                        lctx,
+                    );
+                    {
+                        let mut drv = masked.editor_mut().driver(fctx, lctx);
+                        if state.count >= 2 {
+                            drv.select_all();
+                        } else if state.modifiers.shift() {
                             drv.shift_click_extension(cursor_pos.x as f32, cursor_pos.y as f32);
                         } else {
                             drv.move_to_point(cursor_pos.x as f32, cursor_pos.y as f32);
+                        }
+                    }
+                    masked.apply_selection_to_real(&mut self.editor, fctx, lctx);
+                } else {
+                    let mut drv = self.editor.driver(fctx, lctx);
+                    match state.count {
+                        2 => drv.select_word_at_point(cursor_pos.x as f32, cursor_pos.y as f32),
+                        3 => {
+                            drv.select_hard_line_at_point(cursor_pos.x as f32, cursor_pos.y as f32);
+                        }
+                        _ => {
+                            if state.modifiers.shift() {
+                                drv.shift_click_extension(cursor_pos.x as f32, cursor_pos.y as f32);
+                            } else {
+                                drv.move_to_point(cursor_pos.x as f32, cursor_pos.y as f32);
+                            }
                         }
                     }
                 }
@@ -606,9 +750,24 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
             PointerEvent::Move(PointerUpdate { current, .. }) if ctx.is_active() => {
                 let cursor_pos = ctx.local_position(current.position);
                 let (fctx, lctx) = ctx.text_contexts();
-                self.editor
-                    .driver(fctx, lctx)
-                    .extend_selection_to_point(cursor_pos.x as f32, cursor_pos.y as f32);
+                if let Some(masked) = &mut self.masked {
+                    masked.sync_from(
+                        &mut self.editor,
+                        self.text_alignment,
+                        self.last_max_advance,
+                        fctx,
+                        lctx,
+                    );
+                    masked
+                        .editor_mut()
+                        .driver(fctx, lctx)
+                        .extend_selection_to_point(cursor_pos.x as f32, cursor_pos.y as f32);
+                    masked.apply_selection_to_real(&mut self.editor, fctx, lctx);
+                } else {
+                    self.editor
+                        .driver(fctx, lctx)
+                        .extend_selection_to_point(cursor_pos.x as f32, cursor_pos.y as f32);
+                }
                 let new_generation = self.editor.generation();
                 if new_generation != self.rendered_generation {
                     ctx.request_render();
@@ -642,6 +801,7 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
         }
 
         // Store only committed changes. A composition is one transaction, regardless of preedit updates.
+        // Protected inputs never keep undo/redo history.
         let mut before = if EDITABLE {
             match event {
                 TextEvent::Keyboard(key)
@@ -657,13 +817,15 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
                         let undo = action_mod && character.eq_ignore_ascii_case("z");
                         let redo = action_mod && character.eq_ignore_ascii_case("y");
                         if undo || redo {
-                            self.replay_history(ctx, redo || key.modifiers.shift());
+                            if !self.is_protected() {
+                                self.replay_history(ctx, redo || key.modifiers.shift());
+                            }
                             ctx.set_handled();
                             return;
                         }
                     }
                     self.composition_start = None;
-                    Some(self.history_snapshot())
+                    (!self.is_protected()).then(|| self.history_snapshot())
                 }
                 TextEvent::Ime(Ime::Preedit(text, _)) => {
                     if !text.is_empty() && !self.editor.is_composing() {
@@ -672,11 +834,18 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
                     None
                 }
                 TextEvent::Ime(Ime::Disabled) => None,
-                TextEvent::Ime(Ime::Commit(_)) | TextEvent::ClipboardPaste(_) => Some(
-                    self.composition_start
-                        .take()
-                        .unwrap_or_else(|| self.history_snapshot()),
-                ),
+                TextEvent::Ime(Ime::Commit(_)) | TextEvent::ClipboardPaste(_) => {
+                    if self.is_protected() {
+                        self.composition_start = None;
+                        None
+                    } else {
+                        Some(
+                            self.composition_start
+                                .take()
+                                .unwrap_or_else(|| self.history_snapshot()),
+                        )
+                    }
+                }
                 _ => None,
             }
         } else {
@@ -710,7 +879,8 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
                     Key::Character(x)
                         if EDITABLE && action_mod && x.as_str().eq_ignore_ascii_case("x") =>
                     {
-                        if let Some(text) = self.editor.selected_text()
+                        if !self.is_protected()
+                            && let Some(text) = self.editor.selected_text()
                             && !text.is_empty()
                         {
                             let text = text.to_string();
@@ -722,97 +892,123 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
                     // Copy
                     #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
                     Key::Character(c) if action_mod && c.as_str().eq_ignore_ascii_case("c") => {
-                        if let Some(text) = self.editor.selected_text()
+                        if !self.is_protected()
+                            && let Some(text) = self.editor.selected_text()
                             && !text.is_empty()
                         {
                             ctx.set_clipboard(text.to_string());
                         }
                     }
                     Key::Character(a) if action_mod && a.as_str().eq_ignore_ascii_case("a") => {
-                        let mut drv = self.editor.driver(fctx, lctx);
-
-                        if shift {
-                            drv.collapse_selection();
-                        } else {
-                            drv.select_all();
-                        }
+                        self.navigate_visible(fctx, lctx, |drv| {
+                            if shift {
+                                drv.collapse_selection();
+                            } else {
+                                drv.select_all();
+                            }
+                        });
                     }
                     Key::Named(NamedKey::ArrowLeft) => {
-                        let mut drv = self.editor.driver(fctx, lctx);
-                        if action_mod {
-                            if shift {
-                                drv.select_word_left();
+                        let protected = self.is_protected();
+                        self.navigate_visible(fctx, lctx, |drv| {
+                            if action_mod {
+                                if protected {
+                                    if shift {
+                                        drv.select_to_text_start();
+                                    } else {
+                                        drv.move_to_text_start();
+                                    }
+                                } else if shift {
+                                    drv.select_word_left();
+                                } else {
+                                    drv.move_word_left();
+                                }
+                            } else if shift {
+                                drv.select_left();
                             } else {
-                                drv.move_word_left();
+                                drv.move_left();
                             }
-                        } else if shift {
-                            drv.select_left();
-                        } else {
-                            drv.move_left();
-                        }
+                        });
                     }
                     Key::Named(NamedKey::ArrowRight) => {
-                        let mut drv = self.editor.driver(fctx, lctx);
-                        if action_mod {
-                            if shift {
-                                drv.select_word_right();
+                        let protected = self.is_protected();
+                        self.navigate_visible(fctx, lctx, |drv| {
+                            if action_mod {
+                                if protected {
+                                    if shift {
+                                        drv.select_to_text_end();
+                                    } else {
+                                        drv.move_to_text_end();
+                                    }
+                                } else if shift {
+                                    drv.select_word_right();
+                                } else {
+                                    drv.move_word_right();
+                                }
+                            } else if shift {
+                                drv.select_right();
                             } else {
-                                drv.move_word_right();
+                                drv.move_right();
                             }
-                        } else if shift {
-                            drv.select_right();
-                        } else {
-                            drv.move_right();
-                        }
+                        });
                     }
                     Key::Named(NamedKey::ArrowUp) => {
-                        let mut drv = self.editor.driver(fctx, lctx);
-                        if shift {
-                            drv.select_up();
-                        } else {
-                            drv.move_up();
-                        }
+                        self.navigate_visible(fctx, lctx, |drv| {
+                            if shift {
+                                drv.select_up();
+                            } else {
+                                drv.move_up();
+                            }
+                        });
                     }
                     Key::Named(NamedKey::ArrowDown) => {
-                        let mut drv = self.editor.driver(fctx, lctx);
-                        if shift {
-                            drv.select_down();
-                        } else {
-                            drv.move_down();
-                        }
+                        self.navigate_visible(fctx, lctx, |drv| {
+                            if shift {
+                                drv.select_down();
+                            } else {
+                                drv.move_down();
+                            }
+                        });
                     }
                     Key::Named(NamedKey::Home) => {
-                        let mut drv = self.editor.driver(fctx, lctx);
-                        if action_mod {
-                            if shift {
-                                drv.select_to_text_start();
+                        self.navigate_visible(fctx, lctx, |drv| {
+                            if action_mod {
+                                if shift {
+                                    drv.select_to_text_start();
+                                } else {
+                                    drv.move_to_text_start();
+                                }
+                            } else if shift {
+                                drv.select_to_line_start();
                             } else {
-                                drv.move_to_text_start();
+                                drv.move_to_line_start();
                             }
-                        } else if shift {
-                            drv.select_to_line_start();
-                        } else {
-                            drv.move_to_line_start();
-                        }
+                        });
                     }
                     Key::Named(NamedKey::End) => {
-                        let mut drv = self.editor.driver(fctx, lctx);
-                        if action_mod {
-                            if shift {
-                                drv.select_to_text_end();
+                        self.navigate_visible(fctx, lctx, |drv| {
+                            if action_mod {
+                                if shift {
+                                    drv.select_to_text_end();
+                                } else {
+                                    drv.move_to_text_end();
+                                }
+                            } else if shift {
+                                drv.select_to_line_end();
                             } else {
-                                drv.move_to_text_end();
+                                drv.move_to_line_end();
                             }
-                        } else if shift {
-                            drv.select_to_line_end();
-                        } else {
-                            drv.move_to_line_end();
-                        }
+                        });
                     }
                     Key::Named(NamedKey::Delete) if EDITABLE => {
                         let mut drv = self.editor.driver(fctx, lctx);
                         if action_mod {
-                            drv.delete_word();
+                            if self.masked.is_some() {
+                                drv.select_to_text_end();
+                                drv.delete_selection();
+                            } else {
+                                drv.delete_word();
+                            }
                         } else {
                             drv.delete();
                         }
@@ -822,7 +1018,12 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
                     Key::Named(NamedKey::Backspace) if EDITABLE => {
                         let mut drv = self.editor.driver(fctx, lctx);
                         if action_mod {
-                            drv.backdelete_word();
+                            if self.masked.is_some() {
+                                drv.select_to_text_start();
+                                drv.delete_selection();
+                            } else {
+                                drv.backdelete_word();
+                            }
                         } else {
                             drv.backdelete();
                         }
@@ -877,6 +1078,9 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
                 let new_generation = self.editor.generation();
                 if new_generation != self.rendered_generation {
                     if edited {
+                        if let Some(masked) = &mut self.masked {
+                            masked.invalidate_sync();
+                        }
                         ctx.submit_action::<Self::Action>(TextAction::Changed(
                             self.text().into_iter().collect(),
                         ));
@@ -980,6 +1184,14 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
         EDITABLE
     }
 
+    fn ime_purpose(&self) -> ImePurpose {
+        if self.is_protected() {
+            ImePurpose::Password
+        } else {
+            ImePurpose::Normal
+        }
+    }
+
     fn on_access_event(
         &mut self,
         ctx: &mut EventCtx<'_>,
@@ -994,10 +1206,25 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
 
                 if let Some(accesskit::ActionData::SetTextSelection(selection)) = &event.data {
                     let (fctx, lctx) = ctx.text_contexts();
-                    self.accessibility.select_from_access_selection(
-                        &mut self.editor.driver(fctx, lctx),
-                        selection,
-                    );
+                    if let Some(masked) = &mut self.masked {
+                        masked.sync_from(
+                            &mut self.editor,
+                            self.text_alignment,
+                            self.last_max_advance,
+                            fctx,
+                            lctx,
+                        );
+                        self.accessibility.select_from_access_selection(
+                            &mut masked.editor_mut().driver(fctx, lctx),
+                            selection,
+                        );
+                        masked.apply_selection_to_real(&mut self.editor, fctx, lctx);
+                    } else {
+                        self.accessibility.select_from_access_selection(
+                            &mut self.editor.driver(fctx, lctx),
+                            selection,
+                        );
+                    }
                     let new_generation = self.editor.generation();
                     if new_generation != self.rendered_generation {
                         ctx.request_render();
@@ -1014,10 +1241,16 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
                         ctx.set_handled();
                         return;
                     }
-                    let before = self
-                        .composition_start
-                        .take()
-                        .unwrap_or_else(|| self.history_snapshot());
+                    let before = if self.is_protected() {
+                        self.composition_start = None;
+                        None
+                    } else {
+                        Some(
+                            self.composition_start
+                                .take()
+                                .unwrap_or_else(|| self.history_snapshot()),
+                        )
+                    };
                     if was_composing {
                         // Like `reset_text`, this clears local compose state; Masonry has no
                         // widget-initiated signal to reset platform IME preedit state.
@@ -1030,7 +1263,7 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
                         self.editor.driver(fctx, lctx).move_to_text_end();
                     }
                     ctx.set_handled();
-                    self.finish_external_edit(ctx, Some(before));
+                    self.finish_external_edit(ctx, before);
                 }
             }
             _ => {}
@@ -1052,6 +1285,9 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
                 //       We know that the lifecycle of dirty tracking in Parley's
                 //       editor will need to change eventually anyway...
                 let _ = self.editor.edit_styles();
+                if let Some(masked) = &mut self.masked {
+                    masked.mark_styles_dirty();
+                }
                 ctx.request_layout();
             }
             Update::FocusChanged(true) => {
@@ -1171,18 +1407,33 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
 
         if self.last_max_advance != max_advance {
             self.editor.set_width(max_advance);
+            if let Some(masked) = &mut self.masked {
+                masked.set_width(max_advance);
+            }
             self.last_max_advance = max_advance;
         }
+
+        let (fctx, lctx) = ctx.text_contexts();
+        let baselines = match &mut self.masked {
+            Some(masked) => {
+                masked.sync_from(
+                    &mut self.editor,
+                    self.text_alignment,
+                    self.last_max_advance,
+                    fctx,
+                    lctx,
+                );
+                line_baselines(masked.editor_mut().layout(fctx, lctx))
+            }
+            None => line_baselines(self.editor.layout(fctx, lctx)),
+        };
 
         let new_generation = self.editor.generation();
         if new_generation != self.rendered_generation {
             self.rendered_generation = new_generation;
         }
 
-        let (fctx, lctx) = ctx.text_contexts();
-        let layout = self.editor.layout(fctx, lctx);
-
-        match line_baselines(layout) {
+        match baselines {
             Some((first_baseline, last_baseline)) => {
                 ctx.set_baselines(first_baseline, last_baseline);
             }
@@ -1198,14 +1449,31 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
         props: &PropertiesRef<'_>,
         painter: &mut Painter<'_>,
     ) {
-        let layout = if let Some(layout) = self.editor.try_layout() {
+        let editor = match &mut self.masked {
+            Some(masked) => {
+                let (fctx, lctx) = ctx.text_contexts();
+                masked.sync_from(
+                    &mut self.editor,
+                    self.text_alignment,
+                    self.last_max_advance,
+                    fctx,
+                    lctx,
+                );
+                if masked.editor().try_layout().is_none() {
+                    masked.editor_mut().refresh_layout(fctx, lctx);
+                }
+                masked.editor_mut()
+            }
+            None => &mut self.editor,
+        };
+        let layout = if let Some(layout) = editor.try_layout() {
             layout
         } else {
             debug_panic!("Widget `layout` should have happened before paint");
             let (fctx, lctx) = ctx.text_contexts();
             // The `layout` method takes `&mut self`, so we get borrow-checker errors if we return it from this block.
-            self.editor.refresh_layout(fctx, lctx);
-            self.editor.try_layout().unwrap()
+            editor.refresh_layout(fctx, lctx);
+            editor.try_layout().unwrap()
         };
         if ctx.is_focus_target() {
             let (caret_color, selection_color) = {
@@ -1215,11 +1483,11 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
                     props.get::<SelectionColor>(cache).color,
                 )
             };
-            for (rect, _) in self.editor.selection_geometry().iter() {
+            for (rect, _) in editor.selection_geometry().iter() {
                 let rect = bounding_box_to_rect(*rect);
                 painter.fill(rect, selection_color).draw();
             }
-            if let Some(cursor) = self.editor.cursor_geometry(1.5)
+            if let Some(cursor) = editor.cursor_geometry(1.5)
                 && self.cursor_visible
                 && ctx.is_window_focused()
             {
@@ -1246,9 +1514,15 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
 
     fn accessibility_role(&self) -> Role {
         if EDITABLE {
-            match self.insert_newline {
-                InsertNewline::OnShiftEnter | InsertNewline::OnEnter => Role::MultilineTextInput,
-                _ => Role::TextInput,
+            if self.is_protected() {
+                Role::PasswordInput
+            } else {
+                match self.insert_newline {
+                    InsertNewline::OnShiftEnter | InsertNewline::OnEnter => {
+                        Role::MultilineTextInput
+                    }
+                    _ => Role::TextInput,
+                }
             }
         } else {
             Role::Document
@@ -1274,8 +1548,14 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
         let text_color = props.get::<ContentColor>(cache);
         let text_origin_in_border_box_space = Point::ORIGIN + ctx.border_box_translation();
 
+        // For protected inputs, build runs from the masked bullet editor so assistive technology
+        // gets character count, caret position, and selection without ever receiving plaintext.
+        let editor = match &self.masked {
+            Some(masked) => masked.editor(),
+            None => &self.editor,
+        };
         let updated = self.accessibility.build_nodes(
-            &self.editor,
+            editor,
             ctx.tree_update(),
             node,
             AccessCtx::next_node_id,
@@ -1300,7 +1580,11 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
     }
 
     fn get_debug_text(&self) -> Option<String> {
-        Some(self.editor.text().chars().take(100).collect())
+        if self.is_protected() {
+            None
+        } else {
+            Some(self.editor.text().chars().take(100).collect())
+        }
     }
 }
 
@@ -1780,5 +2064,426 @@ mod tests {
             "read only"
         );
         assert!(immutable_harness.pop_action_erased().is_none());
+    }
+
+    #[test]
+    fn protected_text_area_masks_rendering_and_hides_debug_text() {
+        let test_params = TestHarnessParams::default().with_size((200, 30));
+        let secret = "s3cr3t!";
+
+        let masked_image = {
+            let area = NewWidget::new(TextArea::new_editable(secret).with_protected(true));
+            let mut harness = TestHarness::create_with(test_property_set(), area, test_params);
+            assert_eq!(harness.root_widget().text().to_string(), secret);
+            assert_eq!(harness.root_widget().get_debug_text(), None);
+            harness.render()
+        };
+
+        let expected_bullets_image = {
+            let area = NewWidget::new(TextArea::new_editable("•••••••"));
+            let mut harness = TestHarness::create_with(test_property_set(), area, test_params);
+            harness.render()
+        };
+
+        let plaintext_image = {
+            let area = NewWidget::new(TextArea::new_editable(secret));
+            let mut harness = TestHarness::create_with(test_property_set(), area, test_params);
+            harness.render()
+        };
+
+        assert!(
+            masked_image == expected_bullets_image,
+            "protected text area should render bullets matching its grapheme count"
+        );
+        if !std::env::var("SKIP_RENDER_TESTS").is_ok_and(|it| !it.is_empty()) {
+            assert!(
+                masked_image != plaintext_image,
+                "protected text area must not render plaintext characters"
+            );
+        }
+    }
+
+    #[test]
+    fn protected_text_area_accessibility_exposes_masked_runs_set_selection_and_set_value() {
+        let area = NewWidget::new(TextArea::new_editable("hunter2").with_protected(true));
+        let mut harness = TestHarness::create(test_property_set(), area);
+        let area_id = harness.root_id();
+        let area_tag = harness.root_tag();
+
+        let node = harness.access_node(area_tag).unwrap();
+        assert_eq!(node.role(), Role::PasswordInput);
+        assert_eq!(
+            node.value().as_deref(),
+            Some("•••••••"),
+            "screen readers should see masked bullets, never plaintext"
+        );
+        for child in node.children() {
+            let run_val = child.data().value().unwrap_or("");
+            assert!(
+                run_val.chars().all(|c| c == '•'),
+                "accessibility TextRun must contain only bullets, got {run_val:?}"
+            );
+        }
+        assert!(
+            node.data().supports_action(accesskit::Action::SetValue),
+            "protected editable text area should advertise SetValue"
+        );
+        assert!(
+            node.data()
+                .supports_action(accesskit::Action::SetTextSelection),
+            "protected editable text area should advertise SetTextSelection"
+        );
+
+        // Select bullets 1..5 ("unte") via AccessKit SetTextSelection and delete them.
+        let access_selection = {
+            let node = harness.access_node(area_tag).unwrap();
+            let start = node
+                .text_position_from_global_usv_index(1)
+                .unwrap()
+                .to_raw();
+            let end = node
+                .text_position_from_global_usv_index(5)
+                .unwrap()
+                .to_raw();
+            accesskit::TextSelection {
+                anchor: start,
+                focus: end,
+            }
+        };
+        harness.focus_on(area_tag);
+        harness.process_access_event(accesskit::ActionRequest {
+            action: accesskit::Action::SetTextSelection,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: area_id.to_raw().into(),
+            data: Some(accesskit::ActionData::SetTextSelection(access_selection)),
+        });
+        harness.process_text_event(TextEvent::Keyboard(KeyboardEvent {
+            state: KeyState::Down,
+            key: Key::Named(NamedKey::Backspace),
+            ..Default::default()
+        }));
+        assert_eq!(harness.root_widget().text().to_string(), "hr2");
+        assert_eq!(
+            harness.pop_action::<TextAction>(),
+            Some((TextAction::Changed("hr2".into()), area_id)),
+        );
+
+        // SetValue replaces with Unicode secret and updates bullet count without leaking text.
+        let replacement = "päss🔑";
+        harness.process_access_event(accesskit::ActionRequest {
+            action: accesskit::Action::SetValue,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: area_id.to_raw().into(),
+            data: Some(accesskit::ActionData::Value(replacement.into())),
+        });
+        assert_eq!(harness.root_widget().text().to_string(), replacement);
+        assert_eq!(
+            harness.pop_action::<TextAction>(),
+            Some((TextAction::Changed(replacement.into()), area_id)),
+        );
+        let _ = harness.redraw();
+        let node = harness.access_node(area_tag).unwrap();
+        assert_eq!(node.role(), Role::PasswordInput);
+        assert_eq!(node.value().as_deref(), Some("•••••"));
+    }
+
+    #[test]
+    fn protected_text_area_blocks_copy_cut_and_wipes_prior_history() {
+        let area = NewWidget::new(TextArea::new_editable("one"));
+        let mut harness = TestHarness::create(test_property_set(), area);
+        let area_id = harness.root_id();
+        let area_tag = harness.root_tag();
+
+        let modifiers = if cfg!(target_os = "macos") {
+            Modifiers::META
+        } else {
+            Modifiers::CONTROL
+        };
+
+        // Edit while unprotected so undo history is populated, then enable protection.
+        harness.focus_on(area_tag);
+        harness.process_text_event(TextEvent::Keyboard(KeyboardEvent {
+            state: KeyState::Down,
+            key: Key::Character("!".into()),
+            ..Default::default()
+        }));
+        assert_eq!(harness.root_widget().text().to_string(), "!one");
+        let _ = harness.pop_action::<TextAction>();
+
+        harness.edit_root_widget(|mut area| {
+            TextArea::set_protected(&mut area, true);
+        });
+
+        // Undo must not restore prior unprotected history once protected.
+        harness.process_text_event(TextEvent::Keyboard(KeyboardEvent {
+            state: KeyState::Down,
+            key: Key::Character("z".into()),
+            modifiers,
+            ..Default::default()
+        }));
+        assert_eq!(harness.root_widget().text().to_string(), "!one");
+        assert!(harness.pop_action_erased().is_none());
+
+        // Select all, then verify Copy and Cut are both blocked.
+        harness.process_text_event(TextEvent::Keyboard(KeyboardEvent {
+            state: KeyState::Down,
+            key: Key::Character("a".into()),
+            modifiers,
+            ..Default::default()
+        }));
+        harness.process_text_event(TextEvent::Keyboard(KeyboardEvent {
+            state: KeyState::Down,
+            key: Key::Character("c".into()),
+            modifiers,
+            ..Default::default()
+        }));
+        assert_eq!(harness.clipboard_contents(), "");
+        assert_eq!(harness.root_widget().text().to_string(), "!one");
+
+        harness.process_text_event(TextEvent::Keyboard(KeyboardEvent {
+            state: KeyState::Down,
+            key: Key::Character("x".into()),
+            modifiers,
+            ..Default::default()
+        }));
+        assert_eq!(harness.clipboard_contents(), "");
+        assert_eq!(harness.root_widget().text().to_string(), "!one");
+        assert!(harness.pop_action_erased().is_none());
+
+        // Pasting into a protected input still works.
+        harness.process_text_event(TextEvent::ClipboardPaste("pasted-secret".into()));
+        assert_eq!(harness.root_widget().text().to_string(), "pasted-secret");
+        assert_eq!(
+            harness.pop_action::<TextAction>(),
+            Some((TextAction::Changed("pasted-secret".into()), area_id)),
+        );
+    }
+
+    #[test]
+    fn protected_text_area_restores_secret_when_ime_disabled_mid_composition() {
+        let area = NewWidget::new(TextArea::new_editable("secret").with_protected(true));
+        let mut harness = TestHarness::create(test_property_set(), area);
+        let area_tag = harness.root_tag();
+
+        harness.focus_on(area_tag);
+        harness.process_text_event(TextEvent::Ime(Ime::Preedit("にほ".into(), Some((0, 6)))));
+        assert!(harness.root_widget().editor.is_composing());
+        let _ = harness.pop_action::<TextAction>();
+
+        harness.process_text_event(TextEvent::Ime(Ime::Disabled));
+        assert!(!harness.root_widget().editor.is_composing());
+        assert_eq!(harness.root_widget().text().to_string(), "secret");
+    }
+
+    #[test]
+    fn protected_text_area_maps_pointer_selection_and_grapheme_clusters() {
+        // Combining mark ("e\u{301}z"), ZWJ emoji ("👨‍👩‍👧‍👦x"), and ASCII ligature pair ("fi")
+        // should each display exactly 2 bullets (one per grapheme cluster).
+        for (secret, expected_bullets) in [("e\u{301}z", "••"), ("👨‍👩‍👧‍👦x", "••"), ("fi", "••")]
+        {
+            let area = NewWidget::new(TextArea::new_editable(secret).with_protected(true));
+            let harness = TestHarness::create(test_property_set(), area);
+            let node = harness.access_node(harness.root_tag()).unwrap();
+            assert_eq!(
+                node.value().as_deref(),
+                Some(expected_bullets),
+                "secret {secret:?} should mask to {expected_bullets:?}"
+            );
+        }
+
+        // In "e\u{301}z", one ArrowLeft from the end lands between "e\u{301}" and "z" (byte 3),
+        // and Shift+ArrowLeft selects the whole combining grapheme "e\u{301}" so Backspace
+        // removes it completely, leaving "z".
+        let area = NewWidget::new(TextArea::new_editable("e\u{301}z").with_protected(true));
+        let mut harness = TestHarness::create(test_property_set(), area);
+        let area_tag = harness.root_tag();
+        harness.focus_on(area_tag);
+        harness.process_text_event(TextEvent::Keyboard(KeyboardEvent {
+            state: KeyState::Down,
+            key: Key::Named(NamedKey::End),
+            ..Default::default()
+        }));
+        harness.process_text_event(TextEvent::Keyboard(KeyboardEvent {
+            state: KeyState::Down,
+            key: Key::Named(NamedKey::ArrowLeft),
+            ..Default::default()
+        }));
+        assert_eq!(
+            harness.root_widget().editor.raw_selection().focus().index(),
+            "e\u{301}".len(),
+            "one ArrowLeft from end of \"e\\u{{301}}z\" should land between the two graphemes"
+        );
+        harness.process_text_event(TextEvent::Keyboard(KeyboardEvent {
+            state: KeyState::Down,
+            key: Key::Named(NamedKey::ArrowLeft),
+            modifiers: Modifiers::SHIFT,
+            ..Default::default()
+        }));
+        harness.process_text_event(TextEvent::Keyboard(KeyboardEvent {
+            state: KeyState::Down,
+            key: Key::Named(NamedKey::Backspace),
+            ..Default::default()
+        }));
+        assert_eq!(harness.root_widget().text().to_string(), "z");
+
+        // Dragging across masked bullets 1..4 ("bcd" in "abcde") maps pointer selection back
+        // to the real secret offsets.
+        let area = NewWidget::new(TextArea::new_editable("abcde").with_protected(true));
+        let mut harness = TestHarness::create(test_property_set(), area);
+        let area_tag = harness.root_tag();
+        let (start, end) = {
+            let node = harness.access_node(area_tag).unwrap();
+            let point_at = |idx| {
+                let pos = node.text_position_from_global_usv_index(idx).unwrap();
+                let boxes = pos.to_degenerate_range().bounding_boxes();
+                let caret = boxes.first().unwrap();
+                ((caret.x0 + caret.x1) / 2.0, (caret.y0 + caret.y1) / 2.0)
+            };
+            (point_at(1), point_at(4))
+        };
+        harness.mouse_move(start);
+        harness.mouse_button_press(Some(PointerButton::Primary));
+        harness.mouse_move(end);
+        harness.mouse_button_release(Some(PointerButton::Primary));
+        harness.process_text_event(TextEvent::Keyboard(KeyboardEvent {
+            state: KeyState::Down,
+            key: Key::Named(NamedKey::Backspace),
+            ..Default::default()
+        }));
+        assert_eq!(harness.root_widget().text().to_string(), "ae");
+    }
+
+    #[test]
+    fn protected_text_area_multiline_and_wrapped_navigation() {
+        // Explicit multi-line protected field: ArrowDown + Home lands at the start of line 2.
+        let area = NewWidget::new(
+            TextArea::new_editable("abc\ndef")
+                .with_insert_newline(InsertNewline::OnEnter)
+                .with_protected(true),
+        );
+        let mut harness = TestHarness::create(test_property_set(), area);
+        let area_tag = harness.root_tag();
+        harness.focus_on(area_tag);
+
+        assert_eq!(
+            harness
+                .root_widget()
+                .masked
+                .as_ref()
+                .expect("protected")
+                .editor()
+                .raw_text(),
+            "•••\n•••"
+        );
+        let node = harness.access_node(area_tag).unwrap();
+        assert_eq!(node.role(), Role::PasswordInput);
+        // `accesskit_consumer` masks every character of `Role::PasswordInput` (including `\n`).
+        assert_eq!(node.value().as_deref(), Some("•••••••"));
+
+        harness.process_text_event(TextEvent::Keyboard(KeyboardEvent {
+            state: KeyState::Down,
+            key: Key::Named(NamedKey::ArrowDown),
+            ..Default::default()
+        }));
+        harness.process_text_event(TextEvent::Keyboard(KeyboardEvent {
+            state: KeyState::Down,
+            key: Key::Named(NamedKey::Home),
+            ..Default::default()
+        }));
+        harness.process_text_event(TextEvent::Keyboard(KeyboardEvent {
+            state: KeyState::Down,
+            key: Key::Named(NamedKey::Delete),
+            ..Default::default()
+        }));
+        assert_eq!(harness.root_widget().text().to_string(), "abc\nef");
+
+        // Wrapped narrow protected field: bullet lines wrap visibly and ArrowDown/End follow
+        // the wrapped bullet layout rather than an unmasked layout.
+        let wrapped = NewWidget::new(
+            TextArea::new_editable("iiiiiiiiiiiiiiii")
+                .with_style(StyleProperty::OverflowWrap(
+                    crate::parley::OverflowWrap::Anywhere,
+                ))
+                .with_protected(true),
+        );
+        let mut wrapped_harness =
+            TestHarness::create_with_size(test_property_set(), wrapped, (40, 120));
+        let tag = wrapped_harness.root_tag();
+        wrapped_harness.focus_on(tag);
+        let masked_lines = wrapped_harness
+            .root_widget()
+            .masked
+            .as_ref()
+            .expect("protected")
+            .editor()
+            .try_layout()
+            .expect("laid out")
+            .len();
+        assert!(
+            masked_lines > 1,
+            "bullets should wrap across multiple lines at 40px width"
+        );
+        // End on the first wrapped bullet line stops before the full string end.
+        wrapped_harness.process_text_event(TextEvent::Keyboard(KeyboardEvent {
+            state: KeyState::Down,
+            key: Key::Named(NamedKey::End),
+            ..Default::default()
+        }));
+        let focus_after_end = wrapped_harness
+            .root_widget()
+            .editor
+            .raw_selection()
+            .focus()
+            .index();
+        assert!(
+            focus_after_end > 0 && focus_after_end < 16,
+            "End should stop at the end of the first wrapped bullet line, got {focus_after_end}"
+        );
+    }
+
+    #[test]
+    fn protected_text_area_signals_ime_purpose_and_clears_secret_state() {
+        let area = NewWidget::new(TextArea::new_editable("secret").with_protected(true));
+        let mut harness = TestHarness::create(test_property_set(), area);
+        let area_tag = harness.root_tag();
+
+        assert!(!harness.has_ime_session());
+        assert_eq!(harness.ime_purpose(), ImePurpose::Normal);
+
+        harness.focus_on(area_tag);
+        assert!(harness.has_ime_session());
+        assert_eq!(harness.ime_purpose(), ImePurpose::Password);
+
+        // Toggling protection while focused updates both IME purpose and AccessKit role.
+        harness.edit_root_widget(|mut area| {
+            TextArea::set_protected(&mut area, false);
+        });
+        assert_eq!(harness.ime_purpose(), ImePurpose::Normal);
+        let _ = harness.redraw();
+        let node = harness.access_node(area_tag).unwrap();
+        assert_eq!(node.role(), Role::TextInput);
+        assert_eq!(node.value().as_deref(), Some("secret"));
+
+        harness.edit_root_widget(|mut area| {
+            TextArea::set_protected(&mut area, true);
+        });
+        assert_eq!(harness.ime_purpose(), ImePurpose::Password);
+        let _ = harness.redraw();
+        let node = harness.access_node(area_tag).unwrap();
+        assert_eq!(node.role(), Role::PasswordInput);
+        assert_eq!(node.value().as_deref(), Some("••••••"));
+
+        // Clearing resets both real and masked editors cleanly.
+        harness.edit_root_widget(|mut area| {
+            TextArea::reset_text(&mut area, "");
+        });
+        assert!(harness.root_widget().is_empty());
+        assert_eq!(harness.root_widget().text().to_string(), "");
+        let area = harness.root_widget();
+        let masked = area
+            .masked
+            .as_ref()
+            .expect("text area should remain protected after clearing");
+        assert!(masked.editor().raw_text().is_empty());
     }
 }
