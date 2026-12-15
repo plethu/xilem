@@ -54,6 +54,20 @@ with an ellipsis while its accessibility node keeps the whole text (#13).
 and resets it to `Normal` on `EndIme`, so Wayland compositors and input methods treat password
 fields as sensitive data (#23). This piece can go upstream on its own.
 
+### Masked password entry
+
+Editable `TextArea`, `TextInput`, and `xilem_masonry`'s `text_input` view support protected
+password entry (`with_protected`, `set_protected`, and `.protected(bool)`) (#23). Protected fields
+render bullets through a parallel masked editor aligned to Parley's grapheme clusters (driving
+pointer, keyboard, and AccessKit `SetTextSelection` navigation through the bullet layout), expose
+`Role::PasswordInput` with bullet-only `TextRun` nodes so screen readers keep character count,
+caret position, and selection without receiving plaintext, disable clipboard copy, cut, and undo
+history while keeping paste working, omit debug text, and clear widget-held text on clear and
+drop. Plaintext copies still pass through `String`-based `TextAction`, event, and view payloads;
+the protection covers display, clipboard, accessibility, IME hints, debug output, and undo history
+rather than cryptographic memory erasure. Upstream would likely prefer a display transform in
+Parley's `PlainEditor` over a parallel editor.
+
 ## Portals and scrolling
 
 `Portal` normalises its scroll bars after content resizes, can leave the Tab order (`focusable`),
