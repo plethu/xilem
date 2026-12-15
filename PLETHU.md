@@ -37,11 +37,12 @@ full text as the node's label unless `AccessibleLabel` overrides it (#20).
 
 ## Text editing and text views
 
-`TextArea` has bounded undo and redo and rejects unhandled Control and Meta chords so they reach
-`UnhandledTextEvent`. `text_input` and `prose` take `line_height`, `prose` takes a font, `label`
-takes `overflow_wrap`, and a `text_input` placeholder uses the field's own text style, as upstream's
-TODO asks. A wrapping `Label` can stop at `max_lines` with an ellipsis while its accessibility node
-keeps the whole text (#13).
+`TextArea` has bounded undo and redo, rejects unhandled Control and Meta chords so they reach
+`UnhandledTextEvent`, and advertises and handles AccessKit `Action::SetValue` on enabled editable
+text areas for AT-SPI `EditableText.SetTextContents` (#21). `text_input` and `prose` take
+`line_height`, `prose` takes a font, `label` takes `overflow_wrap`, and a `text_input` placeholder
+uses the field's own text style, as upstream's TODO asks. A wrapping `Label` can stop at `max_lines`
+with an ellipsis while its accessibility node keeps the whole text (#13).
 
 ## Portals and scrolling
 
