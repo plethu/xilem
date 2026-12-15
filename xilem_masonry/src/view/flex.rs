@@ -210,11 +210,7 @@ where
             .main_axis_alignment(self.main_axis_alignment);
         let seq_state = self.sequence.seq_build(ctx, &mut elements, app_state);
         for child in elements.drain() {
-            widget = match child {
-                FlexElement::Child(child, params) => widget.with(child.new_widget, params),
-                FlexElement::FixedSpacer(size) => widget.with_fixed_spacer(size),
-                FlexElement::FlexSpacer(flex) => widget.with_spacer(flex),
-            }
+            widget = add_flex_element(widget, child);
         }
         let pod = ctx.create_pod(widget);
         let state = FlexState {
@@ -291,6 +287,38 @@ pub struct FlexElementMut<'w> {
     idx: usize,
 }
 
+impl<'w> FlexElementMut<'w> {
+    pub(super) fn new(parent: WidgetMut<'w, widgets::Flex>, idx: usize) -> Self {
+        Self { parent, idx }
+    }
+}
+
+pub(super) fn add_flex_element(widget: widgets::Flex, element: FlexElement) -> widgets::Flex {
+    match element {
+        FlexElement::Child(child, params) => widget.with(child.new_widget, params),
+        FlexElement::FixedSpacer(size) => widget.with_fixed_spacer(size),
+        FlexElement::FlexSpacer(flex) => widget.with_spacer(flex),
+    }
+}
+
+pub(super) fn insert_flex_element(
+    parent: &mut WidgetMut<'_, widgets::Flex>,
+    idx: usize,
+    element: FlexElement,
+) {
+    match element {
+        FlexElement::Child(child, params) => {
+            widgets::Flex::insert(parent, idx, child.new_widget, params);
+        }
+        FlexElement::FixedSpacer(len) => {
+            widgets::Flex::insert_fixed_spacer(parent, idx, len);
+        }
+        FlexElement::FlexSpacer(len) => {
+            widgets::Flex::insert_spacer(parent, idx, len);
+        }
+    }
+}
+
 struct FlexSplice<'w, 's> {
     idx: usize,
     element: WidgetMut<'w, widgets::Flex>,
@@ -354,34 +382,14 @@ impl<W: Widget + FromDynWidget + ?Sized> SuperElement<Pod<W>, ViewCtx> for FlexE
 
 impl ElementSplice<FlexElement> for FlexSplice<'_, '_> {
     fn insert(&mut self, element: FlexElement) {
-        match element {
-            FlexElement::Child(child, params) => {
-                widgets::Flex::insert(&mut self.element, self.idx, child.new_widget, params);
-            }
-            FlexElement::FixedSpacer(len) => {
-                widgets::Flex::insert_fixed_spacer(&mut self.element, self.idx, len);
-            }
-            FlexElement::FlexSpacer(len) => {
-                widgets::Flex::insert_spacer(&mut self.element, self.idx, len);
-            }
-        };
+        insert_flex_element(&mut self.element, self.idx, element);
         self.idx += 1;
     }
 
     fn with_scratch<R>(&mut self, f: impl FnOnce(&mut AppendVec<FlexElement>) -> R) -> R {
         let ret = f(self.scratch);
         for element in self.scratch.drain() {
-            match element {
-                FlexElement::Child(child, params) => {
-                    widgets::Flex::insert(&mut self.element, self.idx, child.new_widget, params);
-                }
-                FlexElement::FixedSpacer(len) => {
-                    widgets::Flex::insert_fixed_spacer(&mut self.element, self.idx, len);
-                }
-                FlexElement::FlexSpacer(len) => {
-                    widgets::Flex::insert_spacer(&mut self.element, self.idx, len);
-                }
-            };
+            insert_flex_element(&mut self.element, self.idx, element);
             self.idx += 1;
         }
         ret

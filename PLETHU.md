@@ -80,6 +80,20 @@ neighbours; upstream's set no baselines and align by their bottom edge. Flex mea
 dimensions fix its cross length at that length, as CSS does, so a fixed-width label in a column
 wraps where it is laid out; upstream measures it at the column's width.
 
+## Keyed child reconciliation
+
+`keyed_flex`, `keyed_flex_row`, and `keyed_flex_col` in `xilem_masonry` reconcile dynamic child
+lists by caller-supplied keys using Masonry `Flex::swap`, `insert`, and `remove` (#22). Surviving
+children keep their `WidgetId`, AccessKit/AT-SPI identity, keyboard focus, view state, and
+message routes across reorders, insertions, and removals; removing a focused item removes its
+widget so focus clears cleanly instead of shifting to another row, and reinserting a previously
+removed key allocates a fresh widget and route so stale messages return `MessageResult::Stale`.
+
+Upstream's likely direction (discussed in linebender/xilem#318) is a keyed `ViewSequence` in
+`xilem_core` backed by a move/swap operation on `ElementSplice`, so `xilem_web` and other
+containers share it. This fork keeps the change contained to a `Flex` container view in
+`xilem_masonry` and drops it once upstream Xilem ships keyed view sequences.
+
 ## Slider and split values
 
 Sliders take `accessible_value_text`, and sliders and splits put only speakable text in their string
