@@ -193,6 +193,7 @@ fn update_widget_tree(
         state.propagates_pointer_interaction = widget.propagates_pointer_interaction();
         state.accepts_focus = widget.accepts_focus();
         state.accepts_text_input = widget.accepts_text_input();
+        state.ime_purpose = widget.ime_purpose();
         state.trace_span = widget.make_trace_span(state.id);
         state.is_new = false;
 
@@ -471,7 +472,10 @@ pub(crate) fn run_update_stashed_pass(root: &mut RenderRoot) {
 
 // --- MARK: FOCUSABLE
 
-fn update_focusable_for_widget(node: ArenaMut<'_, WidgetArenaNode>) {
+fn update_focusable_for_widget(
+    global_state: &mut RenderRootState,
+    node: ArenaMut<'_, WidgetArenaNode>,
+) {
     let children = node.children;
     let widget = &mut *node.item.widget;
     let state = &mut node.item.state;
@@ -488,6 +492,17 @@ fn update_focusable_for_widget(node: ArenaMut<'_, WidgetArenaNode>) {
         state.accepts_focus_changed = false;
     }
 
+    if state.ime_purpose_changed {
+        let new_purpose = widget.ime_purpose();
+        state.ime_purpose_changed = false;
+        if state.ime_purpose != new_purpose {
+            state.ime_purpose = new_purpose;
+            if global_state.focused_widget == Some(id) && global_state.is_ime_active {
+                global_state.emit_signal(RenderRootSignal::ImePurpose(new_purpose));
+            }
+        }
+    }
+
     state.descendant_is_focusable = false;
 
     if state.accepts_focus && !state.is_disabled && !state.is_stashed {
@@ -496,7 +511,7 @@ fn update_focusable_for_widget(node: ArenaMut<'_, WidgetArenaNode>) {
 
     let parent_state = &mut *state;
     recurse_on_children(id, widget, children, |mut node| {
-        update_focusable_for_widget(node.reborrow_mut());
+        update_focusable_for_widget(global_state, node.reborrow_mut());
 
         if node.item.state.descendant_is_focusable {
             parent_state.descendant_is_focusable = true;
@@ -510,7 +525,7 @@ pub(crate) fn run_update_focusable_pass(root: &mut RenderRoot) {
     let _span = info_span!("update_focusable").entered();
 
     let root_node = root.widget_arena.get_node_mut(root.root_id());
-    update_focusable_for_widget(root_node);
+    update_focusable_for_widget(&mut root.global_state, root_node);
 }
 
 pub(crate) fn find_next_focusable(root: &mut RenderRoot, forward: bool) -> Option<WidgetId> {
@@ -689,7 +704,12 @@ pub(crate) fn run_update_focus_pass(root: &mut RenderRoot) {
                 id = prev_focused.map(|id| id.trace()),
                 "request_focus called whilst handling Ime::Disabled"
             );
+            let ime_purpose = prev_focused
+                .map(|id| root.widget_arena.get_state(id).ime_purpose)
+                .unwrap_or_default();
             root.global_state.emit_signal(RenderRootSignal::StartIme);
+            root.global_state
+                .emit_signal(RenderRootSignal::ImePurpose(ime_purpose));
         }
     }
 
@@ -770,6 +790,7 @@ pub(crate) fn run_update_focus_pass(root: &mut RenderRoot) {
         if let Some(next_focused) = next_focused {
             let widget_state = root.widget_arena.get_state(next_focused);
             let accepts_text_input = widget_state.accepts_text_input;
+            let ime_purpose = widget_state.ime_purpose;
             // Focus moved by the keyboard or assistive technology brings its
             // widget into view, as an accessibility `ScrollIntoView` does: a
             // control tabbed to below a scroll view's fold would otherwise
@@ -787,6 +808,8 @@ pub(crate) fn run_update_focus_pass(root: &mut RenderRoot) {
             root.global_state.is_ime_active = accepts_text_input;
             if accepts_text_input {
                 root.global_state.emit_signal(RenderRootSignal::StartIme);
+                root.global_state
+                    .emit_signal(RenderRootSignal::ImePurpose(ime_purpose));
             }
         } else {
             root.global_state.is_ime_active = false;

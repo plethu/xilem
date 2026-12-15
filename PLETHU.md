@@ -44,6 +44,16 @@ text areas for AT-SPI `EditableText.SetTextContents` (#21). `text_input` and `pr
 uses the field's own text style, as upstream's TODO asks. A wrapping `Label` can stop at `max_lines`
 with an ellipsis while its accessibility node keeps the whole text (#13).
 
+## Protected text input
+
+### IME purpose
+
+`masonry_core` adds `ImePurpose` (`Normal`, `Password`, `Terminal`, mirroring winit),
+`Widget::ime_purpose`, `MutateCtx::ime_purpose_changed` (following `accepts_focus_changed`), and
+`RenderRootSignal::ImePurpose`. `masonry_winit` forwards the signal to `Window::set_ime_purpose`
+and resets it to `Normal` on `EndIme`, so Wayland compositors and input methods treat password
+fields as sensitive data (#23). This piece can go upstream on its own.
+
 ## Portals and scrolling
 
 `Portal` normalises its scroll bars after content resizes, can leave the Tab order (`focusable`),

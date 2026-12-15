@@ -8,7 +8,7 @@ use tracing::Span;
 
 use crate::app::PaintRecord;
 use crate::core::{
-    ClassSetDiff, PropertyCache, PropertyStackId, SubwindowId, WidgetId, WidgetOptions,
+    ClassSetDiff, ImePurpose, PropertyCache, PropertyStackId, SubwindowId, WidgetId, WidgetOptions,
 };
 use crate::layout::MeasurementCache;
 
@@ -180,6 +180,10 @@ pub(crate) struct WidgetState {
     /// Tracks whether widget is eligible for IME events.
     /// Should be immutable after `WidgetAdded` event.
     pub(crate) accepts_text_input: bool,
+    /// The IME purpose reported to the platform while this widget has IME active.
+    pub(crate) ime_purpose: ImePurpose,
+    /// The widget called `ime_purpose_changed`, so `ime_purpose` must be re-read.
+    pub(crate) ime_purpose_changed: bool,
     /// The area of the widget that is being edited by an IME,
     /// in the widget's border-box coordinate space.
     pub(crate) ime_area: Option<Rect>,
@@ -328,6 +332,8 @@ impl WidgetState {
             accepts_focus: false,
             accepts_focus_changed: false,
             accepts_text_input: false,
+            ime_purpose: ImePurpose::Normal,
+            ime_purpose_changed: false,
             ime_area: None,
 
             is_new: true,

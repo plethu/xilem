@@ -13,9 +13,10 @@ use tracing::field::DisplayValue;
 use tracing::{Span, trace_span};
 
 use crate::core::{
-    AccessCtx, AccessEvent, ActionCtx, ComposeCtx, CursorIcon, ErasedAction, EventCtx, LayoutCtx,
-    MeasureCtx, NewWidget, PaintCtx, PointerEvent, PropertiesMut, PropertiesRef, QueryCtx,
-    RegisterCtx, Subwindow, TextEvent, Update, UpdateCtx, WidgetMut, WidgetRef, pre_paint,
+    AccessCtx, AccessEvent, ActionCtx, ComposeCtx, CursorIcon, ErasedAction, EventCtx, ImePurpose,
+    LayoutCtx, MeasureCtx, NewWidget, PaintCtx, PointerEvent, PropertiesMut, PropertiesRef,
+    QueryCtx, RegisterCtx, Subwindow, TextEvent, Update, UpdateCtx, WidgetMut, WidgetRef,
+    pre_paint,
 };
 use crate::imaging::Painter;
 use crate::layout::{LenReq, Length};
@@ -556,6 +557,16 @@ pub trait Widget: AsDynWidget + Any {
     /// **Note:** The value returned by this method is cached at widget creation and can't be changed.
     fn accepts_text_input(&self) -> bool {
         false
+    }
+
+    /// Returns the [`ImePurpose`] reported to the platform IME while this widget is focused
+    /// and accepts text input. Defaults to [`ImePurpose::Normal`].
+    ///
+    /// **Note:** The value returned by this method is cached at widget creation.
+    /// Call [`ime_purpose_changed`](crate::core::MutateCtx::ime_purpose_changed) after a
+    /// change that alters it.
+    fn ime_purpose(&self) -> ImePurpose {
+        ImePurpose::Normal
     }
 
     // TODO - Write a generic default implementation once

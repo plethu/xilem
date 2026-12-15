@@ -394,6 +394,25 @@ pub enum Ime {
     Disabled,
 }
 
+/// The kind of text input expected by a focused widget, signalled to platform IMEs.
+///
+/// Mirrors `winit::window::ImePurpose`.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ImePurpose {
+    /// Ordinary text input.
+    #[default]
+    Normal,
+    /// Sensitive credential or password input.
+    ///
+    /// Hosts should treat the field as sensitive data (for example, Wayland
+    /// `zwp_text_input_v3` `ContentHint::SensitiveData` + `ContentPurpose::Password`,
+    /// or `winit::window::ImePurpose::Password`) so input methods avoid learning,
+    /// prediction, or persisting entered text.
+    Password,
+    /// Terminal emulator input.
+    Terminal,
+}
+
 /// Defines the orientation that a window resize will be performed.
 ///
 /// Mirrors [`winit::window::ResizeDirection`](https://docs.rs/winit/latest/x86_64-unknown-linux-gnu/winit/window/enum.ResizeDirection.html).

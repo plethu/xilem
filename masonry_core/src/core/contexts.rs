@@ -1708,6 +1708,17 @@ impl_context_method!(
             self.request_accessibility_update();
         }
 
+        /// Indicates that [`Widget::ime_purpose`] may now return a different value.
+        ///
+        /// Masonry caches that value when the widget is added. This re-reads it in the
+        /// next update pass and signals the host if this widget currently has an active IME
+        /// session.
+        pub fn ime_purpose_changed(&mut self) {
+            trace!("ime_purpose_changed");
+            self.widget_state.ime_purpose_changed = true;
+            self.widget_state.needs_update_focusable = true;
+        }
+
         /// Indicates that your children have changed.
         ///
         /// Widgets must call this method after adding a new child.
