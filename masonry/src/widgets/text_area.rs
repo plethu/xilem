@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::any::TypeId;
+use std::borrow::Cow;
 use std::mem::Discriminant;
 
 use accesskit::{Node, Role};
@@ -505,6 +506,39 @@ impl<const EDITABLE: bool> TextArea<EDITABLE> {
         [selection.anchor().index(), selection.focus().index()]
     }
 
+    fn normalize_external_text<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        match self.insert_newline {
+            InsertNewline::Never => {
+                if text.contains(['\r', '\n']) {
+                    Cow::Owned(text.chars().filter(|&c| c != '\r' && c != '\n').collect())
+                } else {
+                    Cow::Borrowed(text)
+                }
+            }
+            InsertNewline::OnEnter | InsertNewline::OnShiftEnter => {
+                if text.contains('\r') {
+                    Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+                } else {
+                    Cow::Borrowed(text)
+                }
+            }
+        }
+    }
+
+    fn finish_external_edit(&mut self, ctx: &mut EventCtx<'_>, before: Option<Snapshot>) {
+        if let Some(before) = before {
+            let selection = self.history_selection();
+            self.history
+                .record(before, self.editor.raw_text(), selection);
+        }
+        let new_generation = self.editor.generation();
+        if new_generation != self.rendered_generation {
+            ctx.submit_action::<TextAction>(TextAction::Changed(self.text().into_iter().collect()));
+            ctx.request_layout();
+            self.rendered_generation = new_generation;
+        }
+    }
+
     fn replay_history(&mut self, ctx: &mut EventCtx<'_>, redo: bool) {
         let replay = if redo {
             self.history.redo()
@@ -608,7 +642,7 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
         }
 
         // Store only committed changes. A composition is one transaction, regardless of preedit updates.
-        let before = if EDITABLE {
+        let mut before = if EDITABLE {
             match event {
                 TextEvent::Keyboard(key)
                     if key.state == KeyState::Down && !self.editor.is_composing() =>
@@ -918,19 +952,15 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
 
             TextEvent::ClipboardPaste(text) => {
                 if EDITABLE {
-                    let (fctx, lctx) = ctx.text_contexts();
-                    self.editor
-                        .driver(fctx, lctx)
-                        .insert_or_replace_selection(text);
-
-                    // TODO - Factor out with other branches
-                    let new_generation = self.editor.generation();
-                    if new_generation != self.rendered_generation {
-                        ctx.submit_action::<Self::Action>(TextAction::Changed(
-                            self.text().into_iter().collect(),
-                        ));
-                        ctx.request_layout();
-                        self.rendered_generation = new_generation;
+                    let normalized = self.normalize_external_text(text);
+                    if !normalized.is_empty()
+                        || self.editor.selected_text().is_some_and(|s| !s.is_empty())
+                    {
+                        let (fctx, lctx) = ctx.text_contexts();
+                        self.editor
+                            .driver(fctx, lctx)
+                            .insert_or_replace_selection(normalized.as_ref());
+                        self.finish_external_edit(ctx, before.take());
                     }
                 }
             }
@@ -956,22 +986,54 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
         _props: &mut PropertiesMut<'_>,
         event: &AccessEvent,
     ) {
-        if event.action == accesskit::Action::SetTextSelection {
-            if self.editor.is_composing() {
-                return;
-            }
+        match event.action {
+            accesskit::Action::SetTextSelection => {
+                if self.editor.is_composing() {
+                    return;
+                }
 
-            if let Some(accesskit::ActionData::SetTextSelection(selection)) = &event.data {
-                let (fctx, lctx) = ctx.text_contexts();
-                self.accessibility
-                    .select_from_access_selection(&mut self.editor.driver(fctx, lctx), selection);
-                let new_generation = self.editor.generation();
-                if new_generation != self.rendered_generation {
-                    ctx.request_render();
-                    ctx.set_ime_area(self.ime_area());
-                    self.rendered_generation = new_generation;
+                if let Some(accesskit::ActionData::SetTextSelection(selection)) = &event.data {
+                    let (fctx, lctx) = ctx.text_contexts();
+                    self.accessibility.select_from_access_selection(
+                        &mut self.editor.driver(fctx, lctx),
+                        selection,
+                    );
+                    let new_generation = self.editor.generation();
+                    if new_generation != self.rendered_generation {
+                        ctx.request_render();
+                        ctx.set_ime_area(self.ime_area());
+                        self.rendered_generation = new_generation;
+                    }
                 }
             }
+            accesskit::Action::SetValue if EDITABLE => {
+                if let Some(accesskit::ActionData::Value(value)) = &event.data {
+                    let normalized = self.normalize_external_text(value);
+                    let was_composing = self.editor.is_composing();
+                    if !was_composing && self.editor.raw_text() == normalized.as_ref() {
+                        ctx.set_handled();
+                        return;
+                    }
+                    let before = self
+                        .composition_start
+                        .take()
+                        .unwrap_or_else(|| self.history_snapshot());
+                    if was_composing {
+                        // Like `reset_text`, this clears local compose state; Masonry has no
+                        // widget-initiated signal to reset platform IME preedit state.
+                        let (fctx, lctx) = ctx.text_contexts();
+                        self.editor.driver(fctx, lctx).clear_compose();
+                    }
+                    self.editor.set_text(normalized.as_ref());
+                    {
+                        let (fctx, lctx) = ctx.text_contexts();
+                        self.editor.driver(fctx, lctx).move_to_text_end();
+                    }
+                    ctx.set_handled();
+                    self.finish_external_edit(ctx, Some(before));
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1201,6 +1263,8 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
     ) {
         if !EDITABLE {
             node.set_read_only();
+        } else if !ctx.is_disabled() {
+            node.add_action(accesskit::Action::SetValue);
         }
         if !self.placeholder.is_empty() {
             node.set_placeholder(self.placeholder.to_string());
@@ -1550,5 +1614,171 @@ mod tests {
             harness.pop_action::<TextAction>(),
             Some((TextAction::Changed("[<PASTED>]".into()), area_id)),
         );
+    }
+
+    #[test]
+    fn access_set_value_replaces_unicode_text_and_clears_compose() {
+        let area = NewWidget::new(TextArea::new_editable("before"));
+        let mut harness = TestHarness::create(test_property_set(), area);
+        let area_id = harness.root_id();
+        let area_tag = harness.root_tag();
+
+        let node = harness.access_node(area_tag).unwrap();
+        assert!(
+            node.data().supports_action(accesskit::Action::SetValue),
+            "editable text area should advertise SetValue"
+        );
+
+        // Start an IME composition before replacing via accessibility.
+        harness.focus_on(area_tag);
+        harness.process_text_event(TextEvent::Ime(Ime::Preedit("にほ".into(), Some((0, 6)))));
+        let _ = harness.pop_action::<TextAction>();
+
+        let replacement = "café 🚀 日本語";
+        harness.process_access_event(accesskit::ActionRequest {
+            action: accesskit::Action::SetValue,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: area_id.to_raw().into(),
+            data: Some(accesskit::ActionData::Value(replacement.into())),
+        });
+
+        assert!(!harness.root_widget().editor.is_composing());
+        assert_eq!(harness.root_widget().text().to_string(), replacement);
+        assert_eq!(
+            harness.pop_action::<TextAction>(),
+            Some((TextAction::Changed(replacement.into()), area_id)),
+        );
+        let _ = harness.redraw();
+        let node = harness.access_node(area_tag).unwrap();
+        assert_eq!(node.value().as_deref(), Some(replacement));
+
+        // Setting the same value again must not emit a spurious `TextAction::Changed`.
+        harness.process_access_event(accesskit::ActionRequest {
+            action: accesskit::Action::SetValue,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: area_id.to_raw().into(),
+            data: Some(accesskit::ActionData::Value(replacement.into())),
+        });
+        assert!(
+            harness.pop_action_erased().is_none(),
+            "setting identical value should not emit TextAction::Changed"
+        );
+
+        // Undo after SetValue restores the text from before the accessibility replacement.
+        let modifiers = if cfg!(target_os = "macos") {
+            Modifiers::META
+        } else {
+            Modifiers::CONTROL
+        };
+        harness.process_text_event(TextEvent::Keyboard(KeyboardEvent {
+            state: KeyState::Down,
+            key: Key::Character("z".into()),
+            modifiers,
+            ..Default::default()
+        }));
+        assert_eq!(harness.root_widget().text().to_string(), "before");
+        assert_eq!(
+            harness.pop_action::<TextAction>(),
+            Some((TextAction::Changed("before".into()), area_id)),
+        );
+    }
+
+    #[test]
+    fn set_value_and_paste_normalize_newlines_for_insert_newline_mode() {
+        // Single-line field strips CR and LF from both SetValue and ClipboardPaste.
+        let single = NewWidget::new(TextArea::new_editable(""));
+        let mut harness = TestHarness::create(test_property_set(), single);
+        let id = harness.root_id();
+        let tag = harness.root_tag();
+
+        harness.process_access_event(accesskit::ActionRequest {
+            action: accesskit::Action::SetValue,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: id.to_raw().into(),
+            data: Some(accesskit::ActionData::Value("a\r\nb\nc".into())),
+        });
+        assert_eq!(harness.root_widget().text().to_string(), "abc");
+        assert_eq!(
+            harness.pop_action::<TextAction>(),
+            Some((TextAction::Changed("abc".into()), id)),
+        );
+
+        harness.focus_on(tag);
+        harness.process_text_event(TextEvent::ClipboardPaste("\nd\r\ne".into()));
+        assert_eq!(harness.root_widget().text().to_string(), "abcde");
+        assert_eq!(
+            harness.pop_action::<TextAction>(),
+            Some((TextAction::Changed("abcde".into()), id)),
+        );
+
+        // Multiline field keeps newlines and normalizes CRLF to LF.
+        let multi =
+            NewWidget::new(TextArea::new_editable("").with_insert_newline(InsertNewline::OnEnter));
+        let mut multi_harness = TestHarness::create(test_property_set(), multi);
+        let multi_id = multi_harness.root_id();
+        multi_harness.process_access_event(accesskit::ActionRequest {
+            action: accesskit::Action::SetValue,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: multi_id.to_raw().into(),
+            data: Some(accesskit::ActionData::Value("line1\r\nline2".into())),
+        });
+        assert_eq!(
+            multi_harness.root_widget().text().to_string(),
+            "line1\nline2"
+        );
+        assert_eq!(
+            multi_harness.pop_action::<TextAction>(),
+            Some((TextAction::Changed("line1\nline2".into()), multi_id)),
+        );
+    }
+
+    #[test]
+    fn access_set_value_is_rejected_when_disabled_or_immutable() {
+        let disabled_area = NewWidget::new(TextArea::new_editable("locked")).disabled(true);
+        let mut disabled_harness = TestHarness::create(test_property_set(), disabled_area);
+        let disabled_id = disabled_harness.root_id();
+        let disabled_tag = disabled_harness.root_tag();
+
+        assert!(
+            !disabled_harness
+                .access_node(disabled_tag)
+                .unwrap()
+                .data()
+                .supports_action(accesskit::Action::SetValue),
+            "disabled text area should not advertise SetValue"
+        );
+        disabled_harness.process_access_event(accesskit::ActionRequest {
+            action: accesskit::Action::SetValue,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: disabled_id.to_raw().into(),
+            data: Some(accesskit::ActionData::Value("changed".into())),
+        });
+        assert_eq!(disabled_harness.root_widget().text().to_string(), "locked");
+        assert!(disabled_harness.pop_action_erased().is_none());
+
+        let immutable_area = NewWidget::new(TextArea::new_immutable("read only"));
+        let mut immutable_harness = TestHarness::create(test_property_set(), immutable_area);
+        let immutable_id = immutable_harness.root_id();
+        let immutable_tag = immutable_harness.root_tag();
+
+        assert!(
+            !immutable_harness
+                .access_node(immutable_tag)
+                .unwrap()
+                .data()
+                .supports_action(accesskit::Action::SetValue),
+            "immutable text area should not advertise SetValue"
+        );
+        immutable_harness.process_access_event(accesskit::ActionRequest {
+            action: accesskit::Action::SetValue,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: immutable_id.to_raw().into(),
+            data: Some(accesskit::ActionData::Value("changed".into())),
+        });
+        assert_eq!(
+            immutable_harness.root_widget().text().to_string(),
+            "read only"
+        );
+        assert!(immutable_harness.pop_action_erased().is_none());
     }
 }
