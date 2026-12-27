@@ -13,6 +13,8 @@ use crate::core::{
     PropertiesRef, PropertyArena, PropertyCache, QueryCtx, RegisterCtx, TextEvent, Update,
     UpdateCtx, Widget, WidgetArenaNode, WidgetId, WidgetState,
 };
+use crate::kurbo::{Point, Rect};
+use crate::layout::PixelGrid;
 use crate::passes::event::{run_on_pointer_event_pass, run_on_text_event_pass};
 use crate::passes::{enter_span, enter_span_if, merge_state_up, recurse_on_children};
 use crate::properties::core_property_changed;
@@ -1055,18 +1057,31 @@ pub(crate) fn run_update_scroll_pass(root: &mut RenderRoot) {
 
     let scroll_request_targets = std::mem::take(&mut root.global_state.scroll_request_targets);
     for (target, rect) in scroll_request_targets {
-        // We start with target_rect being in the target's border-box coordinate space.
-        let mut target_rect = rect;
+        // Both are where layout puts them in the window, without any scrolling.
+        let path = get_id_path(root, Some(target));
+        let mut position = path
+            .iter()
+            .filter_map(|&id| root.widget_arena.nodes.find(id))
+            .map(|node| node.item.state.layout_origin.to_vec2())
+            .fold(Point::ZERO, |position, origin| position + origin);
+        let target_rect = rect + position.to_vec2();
+        let grid = PixelGrid::new(root.global_state.scale_factor);
 
         // We run the update pass on the target's ancestors. The target
         // itself only converts the rect: a scroll view brought into view
         // would otherwise read its own box as a rect in its child's space
         // and scroll its content back to the top.
         run_targeted_update_pass(root, Some(target), |widget, ctx, props| {
-            // Convert the target_rect from border-box space to content-box space.
-            let local_rect = target_rect - ctx.widget_state.border_box_translation();
-
             if ctx.widget_id() != target {
+                // The edges are rounded where they are drawn. Rounded or left as they are in
+                // this widget, the target could end up cut off by a pixel.
+                let corner = |corner: Point| grid.between(position, corner).to_point();
+                let local_rect = Rect::from_points(
+                    corner(target_rect.origin()),
+                    corner(Point::new(target_rect.x1, target_rect.y1)),
+                );
+                // Convert the rect from border-box space to content-box space.
+                let local_rect = local_rect - ctx.widget_state.border_box_translation();
                 let event = Update::RequestPanToChild(local_rect);
                 widget.update(ctx, props, &event);
             }
@@ -1076,10 +1091,7 @@ pub(crate) fn run_update_scroll_pass(root: &mut RenderRoot) {
             // is more accurate. Until then we don't add scroll_translation
             // at all and only support a single scrolling parent.
 
-            // Before continuing to the parent, we need to convert the target_rect from this
-            // widget's border-box coordinate space to the parent's border-box coordinate space.
-            let state = &ctx.widget_state;
-            target_rect = target_rect + state.layout_origin.to_vec2();
+            position -= ctx.widget_state.layout_origin.to_vec2();
         });
     }
 }

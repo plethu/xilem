@@ -179,6 +179,9 @@ out its percentage (`label_shown`), and then be thinner than a line of text.
 Tab, Shift-Tab and AccessKit `Focus` bring the focused widget into view (WCAG 2.4.11). Pointer
 presses and the app's own `focus_on` don't scroll.
 
+What is scrolled into view is no longer cut off by a pixel: `Update::RequestPanToChild` has the edges
+that it is drawn with, as `content_box` does.
+
 ## Focus by direction
 
 `RenderRoot::focus_toward` moves the focus up, down, left or right, for a game controller, a TV
