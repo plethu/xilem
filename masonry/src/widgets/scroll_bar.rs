@@ -49,6 +49,8 @@ pub struct ScrollBar {
     pub(crate) moved: bool,
     pub(crate) portal_size: f64,
     pub(crate) content_size: f64,
+    /// How far a page goes.
+    pub(crate) page_length: f64,
     pub(crate) opacity: AnimatedF32,
     grab_anchor: Option<f64>,
 }
@@ -66,6 +68,7 @@ impl ScrollBar {
             moved: false,
             portal_size,
             content_size,
+            page_length: portal_size,
             opacity: AnimatedF32::stable(1.),
             grab_anchor: None,
         }
@@ -127,6 +130,10 @@ impl ScrollBar {
         new_cursor_progress.clamp(0.0, 1.0)
     }
 
+    pub(crate) fn is_grabbed(&self) -> bool {
+        self.grab_anchor.is_some()
+    }
+
     fn scroll_range(&self) -> f64 {
         (self.content_size - self.portal_size).max(0.0)
     }
@@ -172,6 +179,7 @@ impl ScrollBar {
     // TODO - Remove?
     pub fn set_sizes(this: &mut WidgetMut<'_, Self>, portal_size: f64, content_size: f64) {
         this.widget.portal_size = portal_size;
+        this.widget.page_length = portal_size;
         this.widget.content_size = content_size;
         this.ctx.request_render();
     }
@@ -258,7 +266,7 @@ impl Widget for ScrollBar {
             return;
         }
         let line = 120.0;
-        let page = self.portal_size;
+        let page = self.page_length;
 
         let mut changed = false;
         match (&event.key, self.axis) {
@@ -333,7 +341,7 @@ impl Widget for ScrollBar {
             accesskit::ScrollUnit::Item
         };
         let line = 120.0;
-        let page = self.portal_size;
+        let page = self.page_length;
         let amount = match unit {
             accesskit::ScrollUnit::Item => line,
             accesskit::ScrollUnit::Page => page,

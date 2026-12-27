@@ -32,6 +32,8 @@ mod radio_group;
 mod resize_observer;
 mod row_or_column;
 mod scroll_bar;
+mod scroll_cover;
+mod scroll_snap;
 mod selector;
 mod selector_item;
 mod sized_box;
