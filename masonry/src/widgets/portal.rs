@@ -647,9 +647,10 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
 
     fn update(&mut self, ctx: &mut UpdateCtx<'_>, _props: &mut PropertiesMut<'_>, event: &Update) {
         match event {
-            Update::RequestPanToChild(target) => {
+            // The scroll bars are always in view.
+            Update::RequestPanToChild { child, rect } if *child == self.child.id() => {
                 // Both on device pixels, so that no edge of the target is cut off.
-                let mut position = self.viewport_pos_to_show(ctx.content_box().size(), *target);
+                let mut position = self.viewport_pos_to_show(ctx.content_box().size(), *rect);
                 let end = self.scroll_range().to_vec2();
                 let pixel = 1. / ctx.scale_factor();
                 if end.y - position.y < pixel {
@@ -1160,6 +1161,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_scroll_bar_that_gets_the_focus_scrolls_the_view_around_it_only() {
+        const START: Point = Point::new(0., 60.);
+        let list = Flex::column().with_fixed(block(400.));
+        let inner = WidgetTag::unique();
+        let portal = Portal::new(list.prepare())
+            .prepare()
+            .with_tag(inner)
+            .with_props(Dimensions::fixed(80.px(), 90.px()));
+        let mut harness = show_in_outer_view(portal, 100, 1.);
+        harness.edit_widget(inner, |mut portal| {
+            Portal::set_viewport_pos(&mut portal, START);
+        });
+
+        let bar = harness.get_widget(inner).inner().scrollbar_vertical.id();
+        focus_with_access_action(&mut harness, bar);
+        assert!(harness.get_widget_with_id(bar).ctx().is_focus_target());
+        assert_eq!(harness.get_widget(inner).get_viewport_pos(), START);
+        let bar = drawn_at(harness.get_widget_with_id(bar).ctx());
+        assert!(bar.start >= 0. && bar.end <= 100., "{bar:?}");
     }
 
     #[test]

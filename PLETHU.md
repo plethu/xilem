@@ -187,6 +187,10 @@ A scrolling widget inside another scrolls first, and the outer one is then asked
 the target has there. Upstream asks for the place it would have without the inner one's scrolling
 (a TODO in `run_update_scroll_pass`), and loses it.
 
+`Update::RequestPanToChild` also says through which child the request comes. A `Portal` scrolls only
+for its content: upstream's jumps to the start when Tab stops on its scroll bar. Whoever handles
+the update matches on `RequestPanToChild { rect, .. }` instead of `RequestPanToChild(rect)`.
+
 ## Focus by direction
 
 `RenderRoot::focus_toward` moves the focus up, down, left or right, for a game controller, a TV
