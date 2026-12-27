@@ -237,6 +237,9 @@ impl Widget for RadioButton {
         }
         CheckmarkStrokeWidth::prop_changed(ctx, property_type);
         CheckmarkColor::prop_changed(ctx, property_type);
+        if BorderColor::matches(property_type) {
+            ctx.request_paint_only();
+        }
     }
 
     fn measure(

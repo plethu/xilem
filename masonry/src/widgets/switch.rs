@@ -10,8 +10,8 @@ use tracing::{Span, trace, trace_span};
 use crate::core::keyboard::Key;
 use crate::core::{
     AccessCtx, AccessEvent, ChildrenIds, EventCtx, LayoutCtx, MeasureCtx, PaintCtx, PointerButton,
-    PointerButtonEvent, PointerEvent, PropertiesMut, PropertiesRef, RegisterCtx, TextEvent, Update,
-    UpdateCtx, UsesProperty, Widget, WidgetId, WidgetMut,
+    PointerButtonEvent, PointerEvent, PropertiesMut, PropertiesRef, Property, RegisterCtx,
+    TextEvent, Update, UpdateCtx, UsesProperty, Widget, WidgetId, WidgetMut,
 };
 use crate::imaging::Painter;
 use crate::kurbo::{Axis, Circle, Join, Point, Rect, Size, Stroke};
@@ -211,7 +211,10 @@ impl Widget for Switch {
         ThumbColor::prop_changed(ctx, property_type);
         TrackLength::prop_changed(ctx, property_type);
         TrackThickness::prop_changed(ctx, property_type);
-        if property_type == TypeId::of::<Outline>() {
+        if Outline::matches(property_type)
+            || Background::matches(property_type)
+            || BorderColor::matches(property_type)
+        {
             ctx.request_paint_only();
         }
     }
@@ -373,6 +376,7 @@ mod tests {
     use crate::palette::css::GOLD;
     use crate::properties::types::{CrossAxisAlignment, MainAxisAlignment};
     use crate::testing::{TestHarness, assert_render_snapshot};
+    use crate::tests::has_pixels;
     use crate::theme::test_property_set;
     use crate::widgets::Flex;
 
@@ -628,5 +632,28 @@ mod tests {
             TestHarness::create_with_size(test_property_set(), column.prepare(), (70, 80));
 
         assert_render_snapshot!(harness, "switch_styled");
+    }
+
+    #[test]
+    fn a_color_that_is_set_is_painted() {
+        let tag = WidgetTag::unique();
+        let root = Switch::new(true).prepare().with_tag(tag);
+        let mut harness = TestHarness::create_with_size(test_property_set(), root, (60, 40));
+        let mut previous = harness.render();
+
+        let changes: [fn(&mut WidgetMut<'_, Switch>); 2] = [
+            |switch| {
+                switch.insert_prop(Background::Color(GOLD));
+            },
+            |switch| {
+                switch.insert_prop(BorderColor::new(GOLD));
+            },
+        ];
+        for change in changes {
+            harness.edit_widget(tag, |mut switch| change(&mut switch));
+            let shown = harness.render();
+            assert!(shown != previous || !has_pixels());
+            previous = shown;
+        }
     }
 }
