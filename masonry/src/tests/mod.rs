@@ -13,6 +13,7 @@ mod anim;
 mod compose;
 mod damage;
 mod event;
+mod focus_toward;
 mod layout;
 mod mutate;
 mod paint;

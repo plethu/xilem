@@ -10,10 +10,11 @@ use std::any::TypeId;
 
 use masonry_core::accesskit::{Node, Role};
 use masonry_core::core::{
-    AccessCtx, AccessEvent, ActionCtx, ChildrenIds, ComposeCtx, CursorIcon, ErasedAction, EventCtx,
-    ImePurpose, LayoutCtx, MeasureCtx, NewWidget, NoAction, PaintCtx, PointerEvent, PropertiesMut,
-    PropertiesRef, QueryCtx, RegisterCtx, Subwindow, TextEvent, Update, UpdateCtx, Widget,
-    WidgetId, WidgetPod, WidgetRef, find_widget_under_pointer, pre_paint,
+    AccessCtx, AccessEvent, ActionCtx, ChildrenIds, ComposeCtx, CursorIcon, DirectionUse,
+    ErasedAction, EventCtx, FocusDirection, ImePurpose, LayoutCtx, MeasureCtx, NewWidget, NoAction,
+    PaintCtx, PointerEvent, PropertiesMut, PropertiesRef, QueryCtx, RegisterCtx, Subwindow,
+    TextEvent, Update, UpdateCtx, Widget, WidgetId, WidgetPod, WidgetRef,
+    find_widget_under_pointer, pre_paint,
 };
 use masonry_core::imaging::Painter;
 use masonry_core::kurbo::{Axis, Point, Size};
@@ -47,6 +48,7 @@ pub(crate) type LayoutFn<S> = dyn FnMut(&mut S, &mut LayoutCtx<'_>, &PropertiesR
 pub(crate) type ComposeFn<S> = dyn FnMut(&mut S, &mut ComposeCtx<'_>);
 pub(crate) type PaintFn<S> =
     dyn FnMut(&mut S, &mut PaintCtx<'_>, &PropertiesRef<'_>, &mut Painter<'_>);
+pub(crate) type DirectionUseFn<S> = dyn Fn(&S, &QueryCtx<'_>, FocusDirection) -> DirectionUse;
 pub(crate) type RoleFn<S> = dyn Fn(&S) -> Role;
 pub(crate) type AccessFn<S> = dyn FnMut(&mut S, &mut AccessCtx<'_>, &PropertiesRef<'_>, &mut Node);
 pub(crate) type ChildrenFn<S> = dyn Fn(&S) -> ChildrenIds;
@@ -64,6 +66,7 @@ pub struct ModularWidget<S> {
     accepts_focus: bool,
     accepts_text_input: bool,
     ime_purpose: ImePurpose,
+    direction_use: Option<Box<DirectionUseFn<S>>>,
     on_pointer_event: Option<Box<PointerEventFn<S>>>,
     on_text_event: Option<Box<TextEventFn<S>>>,
     on_access_event: Option<Box<AccessEventFn<S>>>,
@@ -99,6 +102,7 @@ impl<S> ModularWidget<S> {
             accepts_focus: false,
             accepts_text_input: false,
             ime_purpose: ImePurpose::Normal,
+            direction_use: None,
             on_pointer_event: None,
             on_text_event: None,
             on_access_event: None,
@@ -249,6 +253,15 @@ impl<S> ModularWidget<S> {
     /// See [`Widget::accepts_focus`]
     pub fn accepts_focus(mut self, flag: bool) -> Self {
         self.accepts_focus = flag;
+        self
+    }
+
+    /// See [`Widget::direction_use`]
+    pub fn direction_use_fn(
+        mut self,
+        f: impl Fn(&S, &QueryCtx<'_>, FocusDirection) -> DirectionUse + 'static,
+    ) -> Self {
+        self.direction_use = Some(Box::new(f));
         self
     }
 
@@ -642,6 +655,14 @@ impl<S: 'static> Widget for ModularWidget<S> {
 
     fn accepts_focus(&self) -> bool {
         self.accepts_focus
+    }
+
+    fn direction_use(&self, ctx: &QueryCtx<'_>, direction: FocusDirection) -> DirectionUse {
+        if let Some(f) = self.direction_use.as_ref() {
+            f(&self.state, ctx, direction)
+        } else {
+            DirectionUse::default()
+        }
     }
 
     fn accepts_text_input(&self) -> bool {

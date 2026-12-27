@@ -20,10 +20,10 @@ use std::rc::Rc;
 
 use masonry_core::accesskit::{Node, Role};
 use masonry_core::core::{
-    AccessCtx, AccessEvent, ActionCtx, ChildrenIds, ComposeCtx, CursorIcon, ErasedAction, EventCtx,
-    ImePurpose, LayoutCtx, MeasureCtx, NewWidget, PaintCtx, PointerEvent, PropertiesMut,
-    PropertiesRef, QueryCtx, RegisterCtx, Subwindow, TextEvent, Update, UpdateCtx, Widget,
-    WidgetId, WidgetRef,
+    AccessCtx, AccessEvent, ActionCtx, ChildrenIds, ComposeCtx, CursorIcon, DirectionUse,
+    ErasedAction, EventCtx, FocusDirection, ImePurpose, LayoutCtx, MeasureCtx, NewWidget, PaintCtx,
+    PointerEvent, PropertiesMut, PropertiesRef, QueryCtx, RegisterCtx, Subwindow, TextEvent,
+    Update, UpdateCtx, Widget, WidgetId, WidgetRef,
 };
 use masonry_core::imaging::Painter;
 use masonry_core::kurbo::{Axis, Point, Size};
@@ -331,6 +331,10 @@ impl<W: Widget> Widget for Recorder<W> {
 
     fn accepts_focus(&self) -> bool {
         self.child.accepts_focus()
+    }
+
+    fn direction_use(&self, ctx: &QueryCtx<'_>, direction: FocusDirection) -> DirectionUse {
+        self.child.direction_use(ctx, direction)
     }
 
     fn accepts_text_input(&self) -> bool {

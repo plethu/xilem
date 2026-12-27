@@ -7,10 +7,10 @@ use accesskit::{Node, Role};
 use tracing::{Span, trace_span};
 
 use crate::core::{
-    AccessCtx, AccessEvent, ChildrenIds, ComposeCtx, EventCtx, FromDynWidget, LayoutCtx,
-    MeasureCtx, NewWidget, NoAction, PaintCtx, PointerEvent, PointerScrollEvent, PropertiesMut,
-    PropertiesRef, Property, RegisterCtx, TextEvent, Update, UpdateCtx, UsesProperty, Widget,
-    WidgetId, WidgetMut, WidgetPod,
+    AccessCtx, AccessEvent, ChildrenIds, ComposeCtx, DirectionUse, EventCtx, FocusDirection,
+    FromDynWidget, LayoutCtx, MeasureCtx, NewWidget, NoAction, PaintCtx, PointerEvent,
+    PointerScrollEvent, PropertiesMut, PropertiesRef, Property, QueryCtx, RegisterCtx, TextEvent,
+    Update, UpdateCtx, UsesProperty, Widget, WidgetId, WidgetMut, WidgetPod,
 };
 use crate::dpi::{LogicalPosition, PhysicalPosition};
 use crate::imaging::Painter;
@@ -21,6 +21,9 @@ use crate::widgets::ScrollBar;
 
 // TODO: make this configurable or move to theme
 const SCROLLBAR_ANIM_OVER_MILLIS: f32 = 300.;
+
+/// Content that sticks out by less than this, in logical pixels, isn't worth scrolling to.
+pub(crate) const MIN_HIDDEN: f64 = 0.5;
 
 // TODO - refactor - see https://github.com/linebender/xilem/issues/366
 // TODO - rename "Portal" to "ScrollPortal"?
@@ -972,6 +975,26 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
 
     fn accepts_focus(&self) -> bool {
         self.focusable && !(self.constrain_horizontal && self.constrain_vertical)
+    }
+
+    fn direction_use(&self, ctx: &QueryCtx<'_>, direction: FocusDirection) -> DirectionUse {
+        let axis = direction.axis();
+        let constrained = match axis {
+            Axis::Horizontal => self.constrain_horizontal,
+            Axis::Vertical => self.constrain_vertical,
+        };
+        let scroll_range = self.content_size - ctx.content_box().size();
+        let before = self.viewport_pos.get_coord(axis);
+        let hidden = if direction.is_forward() {
+            scroll_range.get_coord(axis) - before
+        } else {
+            before
+        };
+        if !constrained && hidden > MIN_HIDDEN {
+            DirectionUse::Scroll
+        } else {
+            DirectionUse::MoveFocus
+        }
     }
 }
 

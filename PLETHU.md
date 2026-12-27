@@ -157,6 +157,27 @@ out its percentage (`label_shown`), and then be thinner than a line of text.
 Tab, Shift-Tab and AccessKit `Focus` bring the focused widget into view (WCAG 2.4.11). Pointer
 presses and the app's own `focus_on` don't scroll.
 
+## Focus by direction
+
+`RenderRoot::focus_toward` moves the focus up, down, left or right, for a game controller, a TV
+remote or arrow keys (#38). It goes to the nearest widget that way, preferring one in the same row,
+goes through a scrolling area before leaving it, and scrolls what has nothing to stop on. The
+`FocusOutcome` says whether the focus moved, something scrolled, the focused widget kept the
+direction for itself, or nothing lay that way, so a host can let the last go on to whatever else
+listens.
+
+`Widget::direction_use` says what a widget does with a direction as it is now: nothing, by default;
+a slider, step input, split or scroll bar keeps its axis until it reaches the end; a `Portal` or
+`VirtualScroll` scrolls. A widget that keeps a direction gets it as an arrow key. Holding a direction
+down stops at a widget that would keep it, so passing over a slider doesn't change it. From the end
+of its range a slider only lets the focus go to something beside it, and otherwise has it stay.
+
+`VirtualScroll` handles its arrow keys and scroll actions only when they move it, along its own axis
+(#39), and `Slider`, `Split` and `StepInput` mark the keys they act on as handled (#32).
+
+Upstream has nothing on moving the focus by direction, and is likely to question a new `Widget`
+method. Without it the host has to know every widget that uses arrow keys.
+
 ## CPU rendering
 
 These two themes are the least aligned with upstream. They are a stopgap so Writer stays usable on

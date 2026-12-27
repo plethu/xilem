@@ -4,12 +4,14 @@
 //! Types needed for running a Masonry app.
 
 mod damage;
+mod focus_toward;
 mod render_root;
 mod subwindow_stack;
 mod tracing_backend;
 mod visual_layers;
 
 pub use damage::{CullingSink, Damage};
+pub use focus_toward::{FocusOutcome, FocusStep};
 pub use render_root::{RenderRoot, RenderRootOptions, RenderRootSignal, WindowSizePolicy};
 pub use tracing_backend::{
     TracingSubscriberHasBeenSetError, default_tracing_subscriber, try_init_test_tracing,

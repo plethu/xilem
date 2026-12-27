@@ -22,7 +22,7 @@ use crate::util::ParentLinkedList;
 /// Returns the id path starting from the given widget id and ending at the root.
 ///
 /// If `widget_id` is `None`, returns an empty `Vec`.
-fn get_id_path(root: &RenderRoot, widget_id: Option<WidgetId>) -> Vec<WidgetId> {
+pub(crate) fn get_id_path(root: &RenderRoot, widget_id: Option<WidgetId>) -> Vec<WidgetId> {
     let Some(widget_id) = widget_id else {
         return Vec::new();
     };
@@ -596,7 +596,7 @@ pub(crate) fn find_next_focusable(root: &mut RenderRoot, forward: bool) -> Optio
     find_first_focusable(root, &[], root.root_id(), forward)
 }
 
-fn find_first_focusable(
+pub(crate) fn find_first_focusable(
     root: &mut RenderRoot,
     anchor_path: &[WidgetId],
     node: WidgetId,

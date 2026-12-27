@@ -13,10 +13,10 @@ use tracing::field::DisplayValue;
 use tracing::{Span, trace_span};
 
 use crate::core::{
-    AccessCtx, AccessEvent, ActionCtx, ComposeCtx, CursorIcon, ErasedAction, EventCtx, ImePurpose,
-    LayoutCtx, MeasureCtx, NewWidget, PaintCtx, PointerEvent, PropertiesMut, PropertiesRef,
-    QueryCtx, RegisterCtx, Subwindow, TextEvent, Update, UpdateCtx, WidgetMut, WidgetRef,
-    pre_paint,
+    AccessCtx, AccessEvent, ActionCtx, ComposeCtx, CursorIcon, DirectionUse, ErasedAction,
+    EventCtx, FocusDirection, ImePurpose, LayoutCtx, MeasureCtx, NewWidget, PaintCtx, PointerEvent,
+    PropertiesMut, PropertiesRef, QueryCtx, RegisterCtx, Subwindow, TextEvent, Update, UpdateCtx,
+    WidgetMut, WidgetRef, pre_paint,
 };
 use crate::imaging::Painter;
 use crate::layout::{LenReq, Length};
@@ -548,6 +548,24 @@ pub trait Widget: AsDynWidget + Any {
     /// [text focus]: crate::doc::masonry_concepts#text-focus
     fn accepts_focus(&self) -> bool {
         false
+    }
+
+    /// What this widget does with a direction that would move the focus.
+    /// [`DirectionUse::MoveFocus`] by default.
+    ///
+    /// [`RenderRoot::focus_toward`] asks this of the focused widget, and of the scrolling areas
+    /// around it. A widget should answer for what it can do now: a scrolling area that has reached
+    /// its end answers `MoveFocus`, so that the focus can leave it.
+    ///
+    /// The same goes for a widget such as a slider that has reached the end of its range. As long
+    /// as it answers `Keep` for the opposite direction, the focus only leaves it for something
+    /// beside it, so that one press too many doesn't lead far away.
+    ///
+    /// A widget that answers [`DirectionUse::Keep`] must handle that direction's arrow key.
+    ///
+    /// [`RenderRoot::focus_toward`]: crate::app::RenderRoot::focus_toward
+    fn direction_use(&self, ctx: &QueryCtx<'_>, direction: FocusDirection) -> DirectionUse {
+        DirectionUse::MoveFocus
     }
 
     /// Whether this widget gets IME events. False by default.
