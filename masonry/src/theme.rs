@@ -385,7 +385,7 @@ pub fn default_property_set() -> DefaultProperties {
     properties.insert::<Slider, _>(TrackThickness(4.px()));
     properties.insert::<Slider, _>(TrackColor {
         active: ACCENT_COLOR,
-        inactive: ZYNC_800,
+        inactive: ZYNC_600,
     });
     properties.insert::<Slider, _>(ThumbColor(TEXT_COLOR));
     properties.insert::<Slider, _>(ThumbRadius(7.px()));
@@ -398,6 +398,16 @@ pub fn default_property_set() -> DefaultProperties {
         stack.push_layer(
             Selector::new().with_focused(true),
             BorderColor { color: FOCUS_COLOR },
+        );
+        stack.push_layer(
+            Selector::new().with_disabled(true),
+            (
+                TrackColor {
+                    active: ZYNC_500,
+                    inactive: ZYNC_700,
+                },
+                ThumbColor(ZYNC_500),
+            ),
         );
         properties.insert_stack::<Slider>(stack);
     }

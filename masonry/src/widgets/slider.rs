@@ -15,7 +15,7 @@ use crate::core::{
     Property, RegisterCtx, TextEvent, Update, UpdateCtx, UsesProperty, Widget, WidgetId, WidgetMut,
     paint_background, paint_box_shadow,
 };
-use crate::imaging::{Composite, GroupRef, Painter};
+use crate::imaging::Painter;
 use crate::kurbo::{Axis, Circle, Rect, Size, Stroke};
 use crate::layout::{LenReq, Length};
 use crate::peniko;
@@ -421,19 +421,6 @@ impl Widget for Slider {
         // Calculate geometry based on state
         let size = ctx.content_box().size();
         let track_y = (size.height - track_thickness) / 2.0;
-        let border_box = ctx.border_box();
-
-        // TODO: replace with proper disabled colors
-        // Push semitransparent layer if disabled
-        if ctx.is_disabled() {
-            const DISABLED_ALPHA: f32 = 0.4;
-            // Paint through a semitransparent isolated group when disabled.
-            painter.push_fill_clip(border_box);
-            painter.push_group(
-                GroupRef::new()
-                    .with_composite(Composite::new(peniko::BlendMode::default(), DISABLED_ALPHA)),
-            );
-        }
 
         let progress = (self.value - self.min) / (self.max - self.min).max(0.);
         let track_rect = ctx.snap_rect(Rect::new(
@@ -471,12 +458,6 @@ impl Widget for Slider {
                 track_color.active,
             )
             .draw();
-
-        // Pop the semitransparent layer
-        if ctx.is_disabled() {
-            painter.pop_group();
-            painter.pop_clip();
-        }
     }
 
     fn accessibility_role(&self) -> Role {
