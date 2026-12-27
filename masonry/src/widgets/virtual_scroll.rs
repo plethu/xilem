@@ -712,7 +712,7 @@ impl Widget for VirtualScroll {
         event: &AccessEvent,
     ) {
         // TODO: I don't know if this behavior is correct.
-        // Should we consider `dierction` here?
+        // Should we consider `direction` here?
         let backscroll = match event.action {
             accesskit::Action::ScrollLeft | accesskit::Action::ScrollUp => true,
             accesskit::Action::ScrollRight | accesskit::Action::ScrollDown => false,

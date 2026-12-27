@@ -324,8 +324,8 @@ impl Label {
     /// Caps the label at `max_lines` lines, ending the last in an ellipsis when the text runs on.
     ///
     /// Only a label whose [`LineBreaking`] is `WordWrap` has lines to cap; with one line it
-    /// ellipsises text too wide for its space. The cut falls at a character boundary on the
-    /// last line, and assistive technology still reads the whole text.
+    /// cuts text too wide for its space. The cut falls at a character boundary on the last line,
+    /// and assistive technology still reads the whole text.
     ///
     /// To modify this on an active label, use [`set_max_lines`](Self::set_max_lines).
     pub fn with_max_lines(mut self, max_lines: Option<NonZeroUsize>) -> Self {
