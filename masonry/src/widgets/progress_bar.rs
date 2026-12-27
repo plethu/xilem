@@ -8,10 +8,9 @@ use include_doc_path::include_doc_path;
 use tracing::{Span, trace_span};
 
 use crate::core::{
-    AccessCtx, ArcStr, ChildrenIds, LayoutCtx, MeasureCtx, NewWidget, NoAction, PaintCtx,
-    PrePaintProps, PropertiesMut, PropertiesRef, Property, PropertySet, RegisterCtx, Update,
-    UpdateCtx, Widget, WidgetId, WidgetMut, WidgetPod, paint_background, paint_border,
-    paint_box_shadow,
+    AccessCtx, ArcStr, ChildrenIds, LayoutCtx, MeasureCtx, NoAction, PaintCtx, PrePaintProps,
+    PropertiesMut, PropertiesRef, Property, RegisterCtx, Update, UpdateCtx, Widget, WidgetId,
+    WidgetMut, WidgetPod, paint_background, paint_border, paint_box_shadow,
 };
 use crate::imaging::Painter;
 use crate::kurbo::{Axis, Size};
@@ -36,7 +35,8 @@ pub struct ProgressBar {
     /// `None` variant can be used to show a progress bar without a percentage.
     /// It is also used if an invalid float (outside of [0, 1]) is passed.
     progress: Option<f64>,
-    label: WidgetPod<Label>,
+    label: Option<WidgetPod<Label>>,
+    accessible_value_text: Option<ArcStr>,
 }
 
 // --- MARK: BUILDERS
@@ -48,16 +48,45 @@ impl ProgressBar {
     /// A `None` value (or NaN) will show an indeterminate progress bar.
     pub fn new(progress: Option<f64>) -> Self {
         let progress = clamp_progress(progress);
-        let label_props = PropertySet::one(LineBreaking::Overflow);
-        let label = NewWidget::new(Label::new(Self::value(progress)))
-            .with_props(label_props)
-            .to_pod();
-        Self { progress, label }
+        Self {
+            progress,
+            label: Some(Self::label(progress)),
+            accessible_value_text: None,
+        }
+    }
+
+    /// Sets the progress as assistive technology says it, such as "3 of 12 chapters", in place
+    /// of the bare number, which is still reported.
+    ///
+    /// The bar doesn't know what the text means, so it keeps it when the progress changes.
+    /// Set the text again along with the progress.
+    ///
+    /// See [`Slider::with_accessible_value_text`](crate::widgets::Slider::with_accessible_value_text)
+    /// for the platforms that speak it.
+    pub fn with_accessible_value_text(mut self, text: impl Into<ArcStr>) -> Self {
+        self.accessible_value_text = Some(text.into());
+        self
+    }
+
+    /// Sets whether the percentage is written on the bar, as it is by default.
+    ///
+    /// Without it, the bar can be thinner than a line of text. Give it a height with
+    /// [`Dimensions`](crate::properties::Dimensions).
+    pub fn with_label_shown(mut self, shown: bool) -> Self {
+        self.label = shown.then(|| Self::label(self.progress));
+        self
     }
 }
 
 // --- MARK: METHODS
 impl ProgressBar {
+    fn label(progress: Option<f64>) -> WidgetPod<Label> {
+        Label::new(Self::value(progress))
+            .prepare()
+            .with_props(LineBreaking::Overflow)
+            .to_pod()
+    }
+
     fn value_accessibility(&self) -> Box<str> {
         if let Some(value) = self.progress {
             format!("{:.0}%", value * 100.).into()
@@ -82,16 +111,47 @@ impl ProgressBar {
     /// The progress value will be clamped to [0, 1].
     ///
     /// A `None` value (or NaN) will show an indeterminate progress bar.
+    ///
+    /// If there is an accessible value text, set that as well, with
+    /// [`set_accessible_value_text`](Self::set_accessible_value_text).
     pub fn set_progress(this: &mut WidgetMut<'_, Self>, progress: Option<f64>) {
         let progress = clamp_progress(progress);
         let progress_changed = this.widget.progress != progress;
         if progress_changed {
             this.widget.progress = progress;
-            let mut label = this.ctx.get_mut(&mut this.widget.label);
-            Label::set_text(&mut label, Self::value(progress));
+            if let Some(label) = &mut this.widget.label {
+                let mut label = this.ctx.get_mut(label);
+                Label::set_text(&mut label, Self::value(progress));
+            }
         }
         this.ctx.request_layout();
         this.ctx.request_render();
+    }
+
+    /// Sets or removes the progress as assistive technology says it.
+    ///
+    /// See [`with_accessible_value_text`](Self::with_accessible_value_text).
+    pub fn set_accessible_value_text(
+        this: &mut WidgetMut<'_, Self>,
+        text: Option<impl Into<ArcStr>>,
+    ) {
+        this.widget.accessible_value_text = text.map(Into::into);
+        this.ctx.request_accessibility_update();
+    }
+
+    /// Sets whether the percentage is written on the bar.
+    ///
+    /// See [`with_label_shown`](Self::with_label_shown).
+    pub fn set_label_shown(this: &mut WidgetMut<'_, Self>, shown: bool) {
+        match this.widget.label.take() {
+            Some(label) if shown => this.widget.label = Some(label),
+            Some(label) => this.ctx.remove_child(label),
+            None if shown => {
+                this.widget.label = Some(Self::label(this.widget.progress));
+                this.ctx.children_changed();
+            }
+            None => {}
+        }
     }
 }
 
@@ -112,7 +172,9 @@ impl Widget for ProgressBar {
     type Action = NoAction;
 
     fn register_children(&mut self, ctx: &mut RegisterCtx<'_>) {
-        ctx.register_child(&mut self.label);
+        if let Some(label) = &mut self.label {
+            ctx.register_child(label);
+        }
     }
 
     fn property_changed(&mut self, ctx: &mut UpdateCtx<'_>, property_type: TypeId) {
@@ -144,17 +206,6 @@ impl Widget for ProgressBar {
         // TODO: Move this to theme?
         const DEFAULT_WIDTH: Length = Length::const_px(400.);
 
-        let auto_length = len_req.into();
-        let context_size = LayoutSize::maybe(axis.cross(), cross_length);
-
-        let label_length = ctx.compute_length(
-            &mut self.label,
-            auto_length,
-            context_size,
-            axis,
-            cross_length,
-        );
-
         let potential_length = match axis {
             Axis::Horizontal => match len_req {
                 LenReq::MinContent | LenReq::MaxContent => DEFAULT_WIDTH,
@@ -162,6 +213,13 @@ impl Widget for ProgressBar {
             },
             Axis::Vertical => theme::BASIC_WIDGET_HEIGHT,
         };
+
+        let Some(label) = &mut self.label else {
+            return potential_length;
+        };
+        let auto_length = len_req.into();
+        let context_size = LayoutSize::maybe(axis.cross(), cross_length);
+        let label_length = ctx.compute_length(label, auto_length, context_size, axis, cross_length);
 
         // Make sure we always report a length big enough to fit our painting
         potential_length.max(label_length)
@@ -173,19 +231,24 @@ impl Widget for ProgressBar {
         _props: &PropertiesRef<'_>,
         size: Size,
     ) -> Option<(f64, f64)> {
-        let child_size = ctx.compute_size(&mut self.label, SizeDef::fit(size), size.into());
+        let label = self.label.as_mut()?;
+        let child_size = ctx.compute_size(label, SizeDef::fit(size), size.into());
         let child_origin = ((size - child_size).to_vec2() * 0.5).to_point();
-        Some(ctx.derived_baselines(&mut self.label, child_size, child_origin))
+        Some(ctx.derived_baselines(label, child_size, child_origin))
     }
 
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, _props: &PropertiesRef<'_>, size: Size) {
-        let label_size = ctx.compute_size(&mut self.label, SizeDef::fit(size), size.into());
-        ctx.run_layout(&mut self.label, label_size);
+        let Some(label) = &mut self.label else {
+            ctx.clear_baselines();
+            return;
+        };
+        let label_size = ctx.compute_size(label, SizeDef::fit(size), size.into());
+        ctx.run_layout(label, label_size);
 
         let child_origin = ((size - label_size).to_vec2() * 0.5).to_point();
-        ctx.place_child(&mut self.label, child_origin);
+        ctx.place_child(label, child_origin);
 
-        ctx.derive_baselines(&self.label);
+        ctx.derive_baselines(label);
     }
 
     fn pre_paint(
@@ -262,10 +325,13 @@ impl Widget for ProgressBar {
         if let Some(value) = self.progress {
             node.set_numeric_value(value);
         }
+        if let Some(text) = &self.accessible_value_text {
+            node.set_value(&**text);
+        }
     }
 
     fn children_ids(&self) -> ChildrenIds {
-        ChildrenIds::from_slice(&[self.label.id()])
+        self.label.iter().map(|label| label.id()).collect()
     }
 
     fn make_trace_span(&self, id: WidgetId) -> Span {
@@ -281,12 +347,14 @@ impl Widget for ProgressBar {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::{NewWidget, PropertySet};
+    use crate::core::{NewWidget, PropertySet, WidgetTag};
     use crate::layout::AsUnit;
     use crate::palette;
-    use crate::properties::{BorderColor, CornerRadius};
+    use crate::properties::types::CrossAxisAlignment;
+    use crate::properties::{BorderColor, CornerRadius, Dimensions};
     use crate::testing::{TestHarness, assert_render_snapshot};
     use crate::theme::test_property_set;
+    use crate::widgets::Flex;
 
     #[test]
     fn indeterminate_progressbar() {
@@ -359,6 +427,80 @@ mod tests {
         let mut harness = TestHarness::create_with_size(test_property_set(), widget, (150, 60));
 
         assert_render_snapshot!(harness, "progress_bar_100_percent");
+    }
+
+    #[test]
+    fn thin_progressbar_without_label() {
+        let bar = ProgressBar::new(Some(0.5))
+            .with_label_shown(false)
+            .prepare()
+            .with_props((Dimensions::height(8.px()), CornerRadius::all(4.px())));
+        let column = Flex::column().with_fixed(bar).prepare();
+        let mut harness = TestHarness::create_with_size(test_property_set(), column, (150, 60));
+
+        assert_render_snapshot!(harness, "progress_bar_without_label");
+    }
+
+    #[test]
+    fn set_label_shown_matches_a_new_bar() {
+        for shown in [false, true] {
+            let create = |bar: ProgressBar| {
+                TestHarness::create_with_size(test_property_set(), bar.prepare(), (60, 20))
+            };
+            let new = ProgressBar::new(Some(0.5));
+            let mut expected = create(new.with_label_shown(shown));
+
+            let mut harness = create(ProgressBar::new(Some(0.5)).with_label_shown(!shown));
+            harness.edit_root_widget(|mut bar| ProgressBar::set_label_shown(&mut bar, shown));
+
+            assert!(harness.render() == expected.render());
+            let children = harness.root_widget().children().len();
+            assert_eq!(children, usize::from(shown));
+        }
+    }
+
+    #[test]
+    fn a_bar_without_label_sits_on_the_baseline() {
+        const BAR: WidgetTag<ProgressBar> = WidgetTag::named("bar");
+
+        let create = |shown| {
+            let bar = ProgressBar::new(Some(0.5))
+                .with_label_shown(shown)
+                .prepare()
+                .with_props(Dimensions::fixed(60.px(), 8.px()));
+            let row = Flex::row()
+                .cross_axis_alignment(CrossAxisAlignment::FirstBaseline)
+                .with_fixed(Label::new("Loading").prepare())
+                .with_fixed(bar.with_tag(BAR));
+            TestHarness::create_with_size(test_property_set(), row.prepare(), (150, 60))
+        };
+        let place = |harness: &TestHarness<Flex>| harness.get_widget(BAR).ctx().bounding_box();
+
+        let (expected, mut harness) = (create(false), create(true));
+        assert_ne!(place(&harness), place(&expected));
+        harness.edit_widget(BAR, |mut bar| ProgressBar::set_label_shown(&mut bar, false));
+        assert_eq!(place(&harness), place(&expected));
+    }
+
+    #[test]
+    fn accessible_value_text_stands_beside_the_number() {
+        let bar = ProgressBar::new(Some(0.25)).with_accessible_value_text("3 of 12 chapters");
+        let mut harness =
+            TestHarness::create_with_size(test_property_set(), bar.prepare(), (150, 60));
+        let bar_tag = harness.root_tag();
+        let _ = harness.render();
+
+        let node = harness.access_node(bar_tag).unwrap();
+        assert_eq!(node.value().as_deref(), Some("3 of 12 chapters"));
+        assert_eq!(node.numeric_value(), Some(0.25));
+
+        harness.edit_root_widget(|mut bar| {
+            ProgressBar::set_accessible_value_text(&mut bar, None::<ArcStr>);
+        });
+        let _ = harness.render();
+        let node = harness.access_node(bar_tag).unwrap();
+        assert_eq!(node.value(), None);
+        assert_eq!(node.numeric_value(), Some(0.25));
     }
 
     #[test]
