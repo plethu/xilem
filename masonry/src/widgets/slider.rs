@@ -245,6 +245,8 @@ impl Widget for Slider {
                 Key::Named(NamedKey::End) => new_value = self.max,
                 _ => return,
             }
+            // Even at the end of the range, or a scroll view around it would scroll there.
+            ctx.set_handled();
 
             if new_value != self.value {
                 let clamped_value = new_value.clamp(self.min, self.max);
@@ -507,7 +509,7 @@ impl Widget for Slider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::TextEvent;
+    use crate::core::{Handled, TextEvent};
     use crate::kurbo::Point;
     use crate::testing::{TestHarness, assert_render_snapshot};
     use crate::theme::test_property_set;
@@ -568,6 +570,21 @@ mod tests {
             Some((SliderMoved { value: 60.0 }, slider_id))
         );
         assert_render_snapshot!(harness, "slider_keyboard_moved");
+    }
+
+    #[test]
+    fn keys_that_work_a_slider_are_handled() {
+        let widget = Slider::new(0.0, 1.0, 1.0).prepare();
+        let mut harness = TestHarness::create_with_size(test_property_set(), widget, (200, 32));
+        harness.focus_on(harness.root_tag());
+
+        // The slider is already at its end, and still keeps the key from its ancestors.
+        for key in [NamedKey::ArrowRight, NamedKey::ArrowDown, NamedKey::End] {
+            let event = TextEvent::key_down(Key::Named(key));
+            assert_eq!(harness.process_text_event(event), Handled::Yes, "{key:?}");
+        }
+        let event = TextEvent::key_down(Key::Named(NamedKey::Escape));
+        assert_eq!(harness.process_text_event(event), Handled::No);
     }
 
     #[test]

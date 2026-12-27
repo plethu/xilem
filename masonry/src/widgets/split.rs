@@ -543,6 +543,7 @@ where
             }
             _ => return,
         }
+        ctx.set_handled();
 
         self.set_chosen_from_child1_len(split_space, child1_len);
         ctx.request_layout();
@@ -777,7 +778,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::{TextEvent, WindowEvent};
+    use crate::core::{Handled, TextEvent, WindowEvent};
     use crate::dpi::PhysicalSize;
     use crate::properties::Padding;
     use crate::testing::{TestHarness, assert_render_snapshot};
@@ -913,7 +914,15 @@ mod tests {
             root.children()[0].ctx().border_box().size().width
         };
 
-        harness.process_text_event(TextEvent::key_down(Key::Named(NamedKey::ArrowRight)));
+        let key = |key| TextEvent::key_down(Key::Named(key));
+        assert_eq!(
+            harness.process_text_event(key(NamedKey::ArrowDown)),
+            Handled::No
+        );
+        assert_eq!(
+            harness.process_text_event(key(NamedKey::ArrowRight)),
+            Handled::Yes
+        );
 
         let child1_width = {
             let root = harness.root_widget();

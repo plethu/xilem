@@ -1028,6 +1028,7 @@ impl<T: Steppable> Widget for StepInput<T> {
                     }
                     Key::Named(NamedKey::ArrowLeft) | Key::Named(NamedKey::ArrowDown) => {
                         if ke.state.is_down() {
+                            ctx.set_handled();
                             value_changed = if snap {
                                 self.prev_snap()
                             } else {
@@ -1037,6 +1038,7 @@ impl<T: Steppable> Widget for StepInput<T> {
                     }
                     Key::Named(NamedKey::ArrowRight) | Key::Named(NamedKey::ArrowUp) => {
                         if ke.state.is_down() {
+                            ctx.set_handled();
                             value_changed = if snap {
                                 self.next_snap()
                             } else {
@@ -1046,16 +1048,19 @@ impl<T: Steppable> Widget for StepInput<T> {
                     }
                     Key::Named(NamedKey::Home) => {
                         if ke.state.is_down() {
+                            ctx.set_handled();
                             value_changed = self.set_base_impl(self.min);
                         }
                     }
                     Key::Named(NamedKey::End) => {
                         if ke.state.is_down() {
+                            ctx.set_handled();
                             value_changed = self.set_base_impl(self.max);
                         }
                     }
                     _ => match ke.code {
                         Code::NumpadSubtract if ke.state.is_down() => {
+                            ctx.set_handled();
                             value_changed = if snap {
                                 self.prev_snap()
                             } else {
@@ -1063,6 +1068,7 @@ impl<T: Steppable> Widget for StepInput<T> {
                             }
                         }
                         Code::NumpadAdd if ke.state.is_down() => {
+                            ctx.set_handled();
                             value_changed = if snap {
                                 self.next_snap()
                             } else {
@@ -1861,7 +1867,7 @@ mod tests {
     use std::fmt::Display;
 
     use super::*;
-    use crate::core::{NewWidget, PropertySet, WidgetTag};
+    use crate::core::{Handled, NewWidget, PropertySet, WidgetTag};
     use crate::layout::AsUnit;
     use crate::properties::types::CrossAxisAlignment;
     use crate::properties::{Dimensions, Padding};
@@ -2373,6 +2379,26 @@ mod tests {
         assert_update(is, -32 * TPS, 0, Some(20), 0);
         // Wrap around to max edge 3x + 2 steps
         assert_update(is, -55 * TPS, 0, Some(18), -2 * TPS);
+    }
+
+    #[test]
+    fn keys_that_work_a_step_input_are_handled() {
+        let input = StepInput::new(5, 1, 0, 10).prepare();
+        let mut harness = TestHarness::create_with_size(test_property_set(), input, (100, 30));
+        harness.focus_on(harness.root_tag());
+
+        for key in [
+            NamedKey::ArrowUp,
+            NamedKey::ArrowLeft,
+            NamedKey::Home,
+            NamedKey::End,
+            NamedKey::ArrowRight,
+        ] {
+            let event = TextEvent::key_down(Key::Named(key));
+            assert_eq!(harness.process_text_event(event), Handled::Yes, "{key:?}");
+        }
+        let event = TextEvent::key_down(Key::Named(NamedKey::Escape));
+        assert_eq!(harness.process_text_event(event), Handled::No);
     }
 
     #[test]
