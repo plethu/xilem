@@ -195,11 +195,16 @@ impl Widget for ProgressBar {
         painter: &mut Painter<'_>,
     ) {
         let bbox = ctx.border_box();
-        let cache = ctx.property_cache();
-        let p = PrePaintProps::fetch(props, cache);
+        let p = PrePaintProps::fetch(ctx, props);
 
         paint_box_shadow(painter, bbox, p.box_shadow, p.corner_radius);
-        paint_background(painter, bbox, p.background, p.border_width, p.corner_radius);
+        paint_background(
+            painter,
+            bbox,
+            p.background,
+            &p.border_width,
+            p.corner_radius,
+        );
         // We need to delay painting the border until after we paint the filled bar area.
     }
 
@@ -210,8 +215,9 @@ impl Widget for ProgressBar {
         painter: &mut Painter<'_>,
     ) {
         let border_box = ctx.border_box();
+        let scale_factor = ctx.scale_factor();
         let cache = ctx.property_cache();
-        let border_width = *props.get::<BorderWidth>(cache);
+        let border_width = props.get::<BorderWidth>(cache).snapped(scale_factor);
         let corner_radius = *props.get::<CornerRadius>(cache);
         let border_color = *props.get::<BorderColor>(cache);
 

@@ -213,8 +213,8 @@ The box lifecycle terms describe what stage a box is in during its journey from 
 2. **Chosen** - The size that the parent of a widget ends up choosing for it and is given to `LayoutCtx::run_layout`.
 3. **Layout** - The result of the chosen size being potentially adjusted to meet min/max constraints.
    For example, if the parent gave a size too small to even contain the child's borders and padding.
-4. **Aligned** - Once a parent places its child to a specific position, that position will be aligned to the pixel grid.
-   This alignment is done in the parent's border-box coordinate space using the child's layout border-box size.
+4. **Aligned** - Once all parents have placed their children, the edges of each layout border-box are rounded to device pixels.
+   This alignment is done in the window's coordinate space, before any transforms and scrolling.
 5. **Effective** - The actual visual box that gets painted on the screen.
    This is the result when all of the transforms of the widget's tree branch are applied to its aligned box.
 
@@ -302,19 +302,31 @@ We will probably need to implement other features before we can handle it proper
 
 ## Pixel snapping
 
-Masonry currently handles pixel snapping for its widgets.
+Masonry handles pixel snapping for its widgets.
 
-The basic idea is that when widgets are laid out, Masonry takes their reported sizes and positions, and rounds them to integer values, so that the drawn shapes line up with pixels.
+Widgets lay themselves out in logical pixels, which can be fractional, and don't need to worry about rounding.
+Once layout is done, Masonry rounds each edge of a widget's border-box and clip path to a device pixel, so that the drawn shapes line up with pixels at any scale factor.
 
-This is done "at the end" of the layout pass, so to speak, so that widgets can lay themselves out assuming a floating point coordinate space, and without worrying about rounding errors.
+Every edge is rounded once, from where layout puts it in the window, and not from the parent's rounded edge.
+So two edges that layout puts in the same place are drawn on the same pixel, with no gap or overlap, however deep in the tree they are.
 
-The snapping is done in a way that preserves relations between widgets: if one widget ends precisely where another stops, Masonry will pick values so that their pixel-snapped layout rects have no gap or overlap.
+The width of a border is a whole number of device pixels in layout as well, and at least one if the border has any width.
+Because of that, a child that fills its parent never covers the parent's border.
+Padding takes up the difference, so the content of padded widgets lines up whatever borders they have.
 
-<!-- TODO - Remove this note once https://github.com/linebender/xilem/issues/1264 is implemented. -->
-**Note:** This may produce incorrect results with DPI scaling.
-DPI-aware pixel snapping is a future feature.
+This is done in the compose pass.
+Layout doesn't depend on where a widget is on the pixel grid, so a widget that only moves isn't laid out again, although its size can change by a device pixel.
+
+Scrolling moves a widget by whole device pixels, unless it's animated, and scrolled to the end, the content ends where the view does.
+Transforms are applied after the rounding, so a widget that is scaled or rotated, or moved by part of a pixel, isn't aligned to device pixels.
+
+What a widget paints within its box isn't aligned either.
+[`PaintCtx::snap_rect`], [`PaintCtx::snap_edges`] and [`PaintCtx::snap_outline`] put lines and fills on device pixels.
 
 
+[`PaintCtx::snap_rect`]: crate::core::PaintCtx::snap_rect
+[`PaintCtx::snap_edges`]: crate::core::PaintCtx::snap_edges
+[`PaintCtx::snap_outline`]: crate::core::PaintCtx::snap_outline
 [`Cancel`]: ui_events::pointer::PointerEvent::Cancel
 [`PointerEvent::Cancel`]: ui_events::pointer::PointerEvent::Cancel
 [`Ime::Disabled`]: crate::core::Ime::Disabled

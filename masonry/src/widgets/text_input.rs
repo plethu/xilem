@@ -401,16 +401,21 @@ impl Widget for TextInput {
         painter: &mut Painter<'_>,
     ) {
         let bbox = ctx.border_box();
-        let cache = ctx.property_cache();
-        let p = PrePaintProps::fetch(props, cache);
+        let p = PrePaintProps::fetch(ctx, props);
 
         paint_box_shadow(painter, bbox, p.box_shadow, p.corner_radius);
-        paint_background(painter, bbox, p.background, p.border_width, p.corner_radius);
+        paint_background(
+            painter,
+            bbox,
+            p.background,
+            &p.border_width,
+            p.corner_radius,
+        );
         paint_border(
             painter,
             bbox,
             p.border_color,
-            p.border_width,
+            &p.border_width,
             p.corner_radius,
         );
     }

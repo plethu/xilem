@@ -604,6 +604,10 @@ impl RenderRoot {
         match event {
             WindowEvent::Rescale(scale_factor) => {
                 self.global_state.scale_factor = scale_factor;
+                // Layout waits for the window's new size, which comes in the next event,
+                // or for the next redraw. The old size at the new scale is too small or too
+                // large, and a portal would clamp its scroll position to it.
+                self.request_layout_all();
                 self.request_render_all();
                 Handled::Yes
             }
@@ -1069,6 +1073,26 @@ impl RenderRoot {
         request_access_all_in(root_node);
         self.global_state
             .emit_signal(RenderRootSignal::RequestRedraw);
+    }
+
+    /// Requests a full layout, with nothing kept of what was measured at another scale.
+    fn request_layout_all(&mut self) {
+        fn request_layout_all_in(node: ArenaMut<'_, WidgetArenaNode>) {
+            let children = node.children;
+            let widget = &mut *node.item.widget;
+            let state = &mut node.item.state;
+
+            state.request_layout = true;
+            state.set_needs_layout(true);
+
+            let id = state.id;
+            recurse_on_children(id, widget, children, |node| {
+                request_layout_all_in(node);
+            });
+        }
+
+        let root_node = self.widget_arena.get_node_mut(self.root_id());
+        request_layout_all_in(root_node);
     }
 
     pub(crate) fn request_render_all(&mut self) {

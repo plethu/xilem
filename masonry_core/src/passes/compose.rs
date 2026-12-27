@@ -1,12 +1,13 @@
 // Copyright 2024 the Xilem Authors
 // SPDX-License-Identifier: Apache-2.0
 
-use kurbo::Affine;
+use kurbo::{Affine, Point};
 use tracing::info_span;
 use tree_arena::ArenaMut;
 
 use crate::app::{RenderRoot, RenderRootState};
 use crate::core::{ComposeCtx, PropertyArena, WidgetArenaNode};
+use crate::layout::PixelGrid;
 use crate::passes::{enter_span_if, recurse_on_children};
 
 // --- MARK: RECURSE
@@ -16,6 +17,7 @@ fn compose_widget(
     node: ArenaMut<'_, WidgetArenaNode>,
     parent_transformed: bool,
     parent_window_transform: Affine,
+    parent_layout_position: Point,
 ) {
     let mut children = node.children;
     let widget = &mut *node.item.widget;
@@ -23,12 +25,20 @@ fn compose_widget(
     let id = state.id;
     let _span = enter_span_if(global_state.trace.compose, state);
 
-    let moved_locally = state.transform_changed;
-    let transformed = parent_transformed || moved_locally;
-
-    if !transformed && !state.needs_compose {
+    if !parent_transformed && !state.transform_changed && !state.needs_compose {
         return;
     }
+
+    let grid = PixelGrid::new(global_state.scale_factor);
+    if !grid.is_whole(parent_layout_position - state.parent_layout_position) {
+        // How far a child scrolls to reach the end depends on where the two ends are rounded to.
+        state.request_compose = true;
+    }
+    state.parent_layout_position = parent_layout_position;
+    state.align(grid);
+
+    let moved_locally = state.transform_changed;
+    let transformed = parent_transformed || moved_locally;
 
     let local_transform = state.compose_local_transform();
     state.window_transform = parent_window_transform * local_transform;
@@ -60,6 +70,7 @@ fn compose_widget(
     state.transform_changed = false;
 
     let parent_transform = state.window_transform;
+    let parent_position = state.layout_position();
     let parent_state = state;
     recurse_on_children(id, widget, children, |mut node| {
         compose_widget(
@@ -68,6 +79,7 @@ fn compose_widget(
             node.reborrow_mut(),
             transformed,
             parent_transform,
+            parent_position,
         );
         let parent_bounding_box = parent_state.bounding_box;
 
@@ -97,5 +109,6 @@ pub(crate) fn run_compose_pass(root: &mut RenderRoot) {
         root_node,
         false,
         Affine::IDENTITY,
+        Point::ORIGIN,
     );
 }

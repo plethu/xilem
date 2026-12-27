@@ -1,7 +1,7 @@
 // Copyright 2026 the Xilem Authors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::core::{PaintCtx, PropertiesRef, PropertyCache};
+use crate::core::{PaintCtx, PropertiesRef};
 use crate::imaging::Painter;
 use crate::kurbo::{Affine, Join, Rect, Stroke};
 use crate::properties::{Background, BorderColor, BorderWidth, BoxShadow, CornerRadius};
@@ -15,8 +15,8 @@ pub struct PrePaintProps<'a> {
     ///
     /// Considers disabled and active state.
     pub background: &'a Background,
-    /// Border width.
-    pub border_width: &'a BorderWidth,
+    /// Border width, rounded to device pixels.
+    pub border_width: BorderWidth,
     /// Border color.
     ///
     /// Considers focus and hovered state.
@@ -27,11 +27,13 @@ pub struct PrePaintProps<'a> {
 
 impl<'a> PrePaintProps<'a> {
     /// Returns common pre-paint properties based on widget state.
-    pub fn fetch(props: &'a PropertiesRef<'_>, cache: &mut PropertyCache) -> Self {
+    pub fn fetch(ctx: &mut PaintCtx<'_>, props: &'a PropertiesRef<'_>) -> Self {
+        let scale_factor = ctx.scale_factor();
+        let cache = ctx.property_cache();
         let box_shadow = props.get::<BoxShadow>(cache);
         let background = props.get::<Background>(cache);
         let border_color = props.get::<BorderColor>(cache);
-        let border_width = props.get::<BorderWidth>(cache);
+        let border_width = props.get::<BorderWidth>(cache).snapped(scale_factor);
         let corner_radius = props.get::<CornerRadius>(cache);
 
         Self {
@@ -47,16 +49,21 @@ impl<'a> PrePaintProps<'a> {
 /// Paints the widget's box shadow, background, and border.
 pub fn pre_paint(ctx: &mut PaintCtx<'_>, props: &PropertiesRef<'_>, painter: &mut Painter<'_>) {
     let bbox = ctx.border_box();
-    let cache = ctx.property_cache();
-    let p = PrePaintProps::fetch(props, cache);
+    let p = PrePaintProps::fetch(ctx, props);
 
     paint_box_shadow(painter, bbox, p.box_shadow, p.corner_radius);
-    paint_background(painter, bbox, p.background, p.border_width, p.corner_radius);
+    paint_background(
+        painter,
+        bbox,
+        p.background,
+        &p.border_width,
+        p.corner_radius,
+    );
     paint_border(
         painter,
         bbox,
         p.border_color,
-        p.border_width,
+        &p.border_width,
         p.corner_radius,
     );
 }

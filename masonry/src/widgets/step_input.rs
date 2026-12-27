@@ -15,7 +15,7 @@ use crate::core::{
     TextEvent, Update, UpdateCtx, Widget, WidgetMut, WidgetPod,
 };
 use crate::imaging::Painter;
-use crate::kurbo::{Affine, Axis, BezPath, Cap, Line, Point, Size, Stroke};
+use crate::kurbo::{Affine, Axis, BezPath, Cap, Line, Point, Rect, Size, Stroke};
 use crate::layout::{AsUnit, LayoutSize, LenReq, Length, SizeDef};
 use crate::peniko::Gradient;
 use crate::properties::{BackwardColor, ContentColor, ForwardColor, HeatColor, StepInputStyle};
@@ -1572,25 +1572,14 @@ impl<T: Steppable> StepInput<T> {
         let stroke_width = 0.1 * btn_length;
         let y_center = size.height * 0.5;
 
-        let minus = Line::new(
-            Point::new(btn_x_pad, y_center),
-            Point::new(btn_x_pad + btn_length, y_center),
-        );
-
-        let plus_h = Line::new(
-            Point::new(size.width - btn_length - btn_x_pad, y_center),
-            Point::new(size.width - btn_x_pad, y_center),
-        );
-        let plus_v = Line::new(
-            Point::new(
-                size.width - btn_length * 0.5 - btn_x_pad,
-                (size.height - btn_length) * 0.5,
-            ),
-            Point::new(
-                size.width - btn_length * 0.5 - btn_x_pad,
-                size.height - (size.height - btn_length) * 0.5,
-            ),
-        );
+        let bar = |center: Point, size: Size| ctx.snap_rect(Rect::from_center_size(center, size));
+        let horizontal = Size::new(btn_length, stroke_width);
+        let vertical = Size::new(stroke_width, btn_length);
+        let minus_center = Point::new(btn_x_pad + btn_length * 0.5, y_center);
+        let plus_center = Point::new(size.width - btn_x_pad - btn_length * 0.5, y_center);
+        let minus = bar(minus_center, horizontal);
+        let plus_h = bar(plus_center, horizontal);
+        let plus_v = bar(plus_center, vertical);
 
         // Only one button can have a special color at the same time.
         // Color choice priority is active > hover > none.
@@ -1606,15 +1595,9 @@ impl<T: Steppable> StepInput<T> {
             (&color_content.color, &color_content.color)
         };
 
-        let style = Stroke {
-            width: stroke_width,
-            start_cap: Cap::Butt,
-            end_cap: Cap::Butt,
-            ..Default::default()
-        };
-        painter.stroke(minus, &style, *minus_color).draw();
-        painter.stroke(plus_h, &style, *plus_color).draw();
-        painter.stroke(plus_v, &style, *plus_color).draw();
+        painter.fill(minus, *minus_color).draw();
+        painter.fill(plus_h, *plus_color).draw();
+        painter.fill(plus_v, *plus_color).draw();
     }
 
     // Paint controls in the flow style.

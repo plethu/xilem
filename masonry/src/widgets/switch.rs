@@ -225,6 +225,7 @@ impl Widget for Switch {
         let size = ctx.border_box().size();
 
         let border_box_translation = ctx.border_box_translation();
+        let scale_factor = ctx.scale_factor();
         let cache = ctx.property_cache();
         let track_thickness_val = props.get::<TrackThickness>(cache).0;
         let thumb_radius_val = props.get::<ThumbRadius>(cache).0;
@@ -233,7 +234,11 @@ impl Widget for Switch {
         let track_width = track_width.get();
         let track_height = track_height.get();
         let thumb_radius = thumb_radius_val.get();
-        let border_width = props.get::<BorderWidth>(cache).width.get();
+        let border_width = props
+            .get::<BorderWidth>(cache)
+            .snapped(scale_factor)
+            .width
+            .get();
         let corner_radius = props.get::<CornerRadius>(cache).radius.get();
         let thumb_color = props.get::<ThumbColor>(cache).0;
 
@@ -246,7 +251,9 @@ impl Widget for Switch {
             track_x + track_width,
             track_y + track_height,
         ) - border_box_translation;
+        let (track_rect, _) = ctx.snap_outline(track_rect, border_width);
 
+        let cache = ctx.property_cache();
         let track_bg = props.get::<Background>(cache);
 
         // Paint track background
@@ -267,7 +274,7 @@ impl Widget for Switch {
         }
 
         // Calculate thumb position (centered vertically, left/right based on state)
-        let thumb_y = size.height / 2.0 - border_box_translation.y;
+        let thumb_y = track_rect.center().y;
         let thumb_x = if self.on {
             // Thumb on the right
             track_rect.x1 - thumb_radius - border_width / 2.0

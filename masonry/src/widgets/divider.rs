@@ -15,7 +15,7 @@ use crate::core::{
     WidgetId, WidgetMut, WidgetPod,
 };
 use crate::imaging::Painter;
-use crate::kurbo::{Axis, Cap, Join, Line, Size, Stroke};
+use crate::kurbo::{Axis, Cap, Join, Line, Rect, Size, Stroke};
 use crate::layout::LenReq;
 use crate::layout::{LayoutSize, Length, SizeDef, UnitPoint};
 use crate::properties::ContentColor;
@@ -754,14 +754,26 @@ impl Widget for Divider {
         props: &PropertiesRef<'_>,
         painter: &mut Painter<'_>,
     ) {
-        // TODO: Replace with snap-aware paint helper once that exists.
         let one_dp = 1. / ctx.scale_factor();
 
         let cache = ctx.property_cache();
         let color = props.get::<ContentColor>(cache);
         let thickness = self.thickness.map(|t| t.get()).unwrap_or(one_dp);
 
+        let half = self.axis.cross().pack_vec2(thickness * 0.5, 0.);
         for line in &self.lines {
+            let snapped =
+                ctx.snap_rect(Rect::from_points(line.line.p0 - half, line.line.p1 + half));
+            // Only across, as dashes are measured from where a line starts.
+            let cross = self.axis.cross();
+            let mut middle = line.line;
+            middle
+                .p0
+                .set_coord(cross, snapped.center().get_coord(cross));
+            middle
+                .p1
+                .set_coord(cross, snapped.center().get_coord(cross));
+            let thickness = snapped.size().get_coord(cross);
             let style = Stroke {
                 width: thickness,
                 join: Join::Miter,
@@ -770,7 +782,7 @@ impl Widget for Divider {
                 end_cap: self.end_cap,
                 ..Default::default()
             };
-            painter.stroke(line.line, &style, color.color).draw();
+            painter.stroke(middle, &style, color.color).draw();
         }
     }
 

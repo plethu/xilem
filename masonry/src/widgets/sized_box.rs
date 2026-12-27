@@ -227,9 +227,11 @@ impl Widget for SizedBox {
         len_req: LenReq,
         cross_length: Option<Length>,
     ) -> Length {
+        let scale_factor = ctx.scale_factor();
         let cache = ctx.property_cache();
-        let border = props.get::<BorderWidth>(cache);
-        let padding = props.get::<Padding>(cache);
+        let (border, padding) = props
+            .get::<BorderWidth>(cache)
+            .snapped_with_padding(props.get::<Padding>(cache), scale_factor);
 
         let border_length = border.length(axis);
         let padding_length = padding.length(axis);
@@ -533,7 +535,7 @@ mod tests {
         box_props.insert(CornerRadius::all(5.px()));
 
         // This is the difference
-        box_props.insert(BorderWidth::all(5.2.px()));
+        box_props.insert(BorderWidth::all(6.px()));
 
         let widget = SizedBox::empty()
             .width(20.px())

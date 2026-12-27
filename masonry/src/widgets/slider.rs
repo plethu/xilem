@@ -369,19 +369,23 @@ impl Widget for Slider {
         painter: &mut Painter<'_>,
     ) {
         let bbox = ctx.border_box();
-        let cache = ctx.property_cache();
-        let p = PrePaintProps::fetch(props, cache);
+        let p = PrePaintProps::fetch(ctx, props);
 
         paint_box_shadow(painter, bbox, p.box_shadow, p.corner_radius);
-        paint_background(painter, bbox, p.background, p.border_width, p.corner_radius);
+        paint_background(
+            painter,
+            bbox,
+            p.background,
+            &p.border_width,
+            p.corner_radius,
+        );
 
         if ctx.is_focus_target() || ctx.is_hovered() {
             // TODO: Replace this custom implementation with the general paint_border()
 
-            let focus_rect = bbox.inset(2.);
+            let (focus_rect, focus_width) = ctx.snap_outline(bbox.inset(2.), 2.);
 
             let focus_color = p.border_color.color;
-            let focus_width = 2.;
             let focus_radius = 4.;
 
             let focus_path = focus_rect.to_rounded_rect(focus_radius);
@@ -432,8 +436,14 @@ impl Widget for Slider {
         }
 
         let progress = (self.value - self.min) / (self.max - self.min).max(0.);
-        let track_rect = Rect::new(0., track_y, size.width, track_y + track_thickness)
-            .to_rounded_rect(track_thickness / 2.);
+        let track_rect = ctx.snap_rect(Rect::new(
+            0.,
+            track_y,
+            size.width,
+            track_y + track_thickness,
+        ));
+        let track_center = track_rect.center().y;
+        let track_rect = track_rect.to_rounded_rect(track_thickness / 2.);
         let track_active_frac =
             progress * (1. - thumb_radius * 2. / size.width) + thumb_radius / size.width;
 
@@ -448,8 +458,10 @@ impl Widget for Slider {
 
         // Paint thumb
         let thumb_x = thumb_radius + progress * (size.width - thumb_radius * 2.).max(0.);
-        let thumb_y = size.height / 2.;
-        let thumb_circle = Circle::new((thumb_x, thumb_y), thumb_radius - thumb_border_width / 2.);
+        let thumb_circle = Circle::new(
+            (thumb_x, track_center),
+            thumb_radius - thumb_border_width / 2.,
+        );
 
         painter.fill(thumb_circle, thumb_color).draw();
         painter

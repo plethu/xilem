@@ -272,20 +272,24 @@ impl Widget for Checkbox {
         painter: &mut Painter<'_>,
     ) {
         let bbox = ctx.border_box();
-        let cache = ctx.property_cache();
-        let p = PrePaintProps::fetch(props, cache);
+        let p = PrePaintProps::fetch(ctx, props);
 
         paint_box_shadow(painter, bbox, p.box_shadow, p.corner_radius);
-        paint_background(painter, bbox, p.background, p.border_width, p.corner_radius);
+        paint_background(
+            painter,
+            bbox,
+            p.background,
+            &p.border_width,
+            p.corner_radius,
+        );
 
         // Paint focus indicator around the entire widget (box + label)
         if ctx.is_focus_target() || ctx.is_hovered() {
             // TODO: Replace this custom implementation with the general paint_border()
 
-            let focus_rect = bbox.inflate(2.0, 2.0);
+            let (focus_rect, focus_width) = ctx.snap_outline(bbox.inflate(2.0, 2.0), 2.0);
 
             let focus_color = p.border_color.color;
-            let focus_width = 2.0;
             let focus_radius = 4.0;
 
             let focus_stroke = Stroke {
@@ -314,12 +318,15 @@ impl Widget for Checkbox {
         let check_side = props.get::<CheckmarkSize>(ctx.property_cache()).side.get();
         let check_size = Size::new(check_side, check_side);
 
+        let scale_factor = ctx.scale_factor();
         let cache = ctx.property_cache();
-        let border_width = *props.get::<BorderWidth>(cache);
+        let border_width = props.get::<BorderWidth>(cache).snapped(scale_factor);
         let border_radius = *props.get::<CornerRadius>(cache);
 
-        let border_rect = border_width.border_rect(check_size.to_rect(), &border_radius);
+        let check_box = ctx.snap_rect(check_size.to_rect());
+        let border_rect = border_width.border_rect(check_box, &border_radius);
 
+        let cache = ctx.property_cache();
         let border_color = *props.get::<BorderColor>(cache);
 
         // Paint the checkbox box border

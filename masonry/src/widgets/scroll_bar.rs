@@ -426,8 +426,9 @@ impl Widget for ScrollBar {
         let (inset_x1, inset_y1) = self.axis.pack_xy(0.0, cursor_padding);
         let cursor_rect = self
             .cursor_rect(size, cursor_min_length)
-            .inset((-inset_x0, -inset_y0, -inset_x1, -inset_y1))
-            .to_rounded_rect(radius);
+            .inset((-inset_x0, -inset_y0, -inset_x1, -inset_y1));
+        let (cursor_rect, edge_width) = ctx.snap_outline(cursor_rect, edge_width);
+        let cursor_rect = cursor_rect.to_rounded_rect(radius);
 
         painter.fill(cursor_rect, colors.fill).draw();
         painter

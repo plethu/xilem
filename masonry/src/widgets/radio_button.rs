@@ -322,20 +322,24 @@ impl Widget for RadioButton {
         painter: &mut Painter<'_>,
     ) {
         let bbox = ctx.border_box();
-        let cache = ctx.property_cache();
-        let p = PrePaintProps::fetch(props, cache);
+        let p = PrePaintProps::fetch(ctx, props);
 
         paint_box_shadow(painter, bbox, p.box_shadow, p.corner_radius);
-        paint_background(painter, bbox, p.background, p.border_width, p.corner_radius);
+        paint_background(
+            painter,
+            bbox,
+            p.background,
+            &p.border_width,
+            p.corner_radius,
+        );
 
         // Paint focus indicator around the entire widget (box + label)
         if ctx.is_focus_target() || ctx.is_hovered() {
             // TODO: Replace this custom implementation with the general paint_border()
 
-            let focus_rect = bbox.inflate(2.0, 2.0);
+            let (focus_rect, focus_width) = ctx.snap_outline(bbox.inflate(2.0, 2.0), 2.0);
 
             let focus_color = p.border_color.color;
-            let focus_width = 2.0;
             let focus_radius = 4.0;
 
             let focus_stroke = Stroke {
@@ -361,17 +365,19 @@ impl Widget for RadioButton {
         props: &PropertiesRef<'_>,
         painter: &mut Painter<'_>,
     ) {
+        let scale_factor = ctx.scale_factor();
         let cache = ctx.property_cache();
         let border_color = *props.get::<BorderColor>(cache);
-        let border_width = *props.get::<BorderWidth>(cache);
+        let border_width = props.get::<BorderWidth>(cache).snapped(scale_factor);
         let brush = *props.get::<CheckmarkColor>(cache);
 
         let check_side = props.get::<CheckmarkSize>(ctx.property_cache()).side.get();
         let check_size = Size::new(check_side, check_side);
 
+        let check_box = ctx.snap_rect(check_size.to_rect());
         let border_circle = Circle::new(
-            check_size.to_rect().center(),
-            (check_side - border_width.width.get()) * 0.5,
+            check_box.center(),
+            (check_box.size().min_side() - border_width.width.get()) * 0.5,
         );
 
         // Paint the radio button border
@@ -383,7 +389,7 @@ impl Widget for RadioButton {
         // Paint the checkmark if checked
         if self.selected {
             // TODO: Create a prop for ellipse size. Default: 50% of border size
-            let check_circle = Circle::new(check_size.to_rect().center(), check_side * 0.25);
+            let check_circle = Circle::new(check_box.center(), check_side * 0.25);
             painter.fill(check_circle, brush.color).draw();
         }
     }

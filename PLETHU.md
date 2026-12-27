@@ -104,6 +104,33 @@ neighbours; upstream's set no baselines and align by their bottom edge. Flex mea
 dimensions fix its cross length at that length, as CSS does, so a fixed-width label in a column
 wraps where it is laid out; upstream measures it at the column's width.
 
+## Pixel snapping
+
+Each edge of a box or a clip is rounded to a device pixel once, from where layout puts it in the
+window. Upstream rounds to logical pixels, from the parent's rounded edge, which blurs lines at 125%
+or 150% and adds up in nested widgets (linebender/xilem#1264). The rounding is one step of the compose
+pass (`WidgetState::align`), so layout sees only exact places, and a widget that moves has its
+descendants' edges rounded again without being laid out. `run_layout` and `place_child` are unchanged.
+
+Upstream's drafts round in device pixels too. linebender/xilem#1803 and #1876 both do it before
+`Widget::layout`, so that a widget is laid out at its rounded size; #1876 merges `run_layout` and
+`place_child` for that, and lays out again when a widget moves by part of a pixel. It also rounds
+inside a transform that scales, which this doesn't.
+
+Around it:
+
+- `WindowEvent::Rescale` lays everything out again, at the next `Resize` or redraw.
+- Borders are a whole number of device pixels wide, in layout too, so a child can't cover its parent's
+  border. Padding takes up the difference (`BorderWidth::snapped_with_padding`), so labels line up
+  whatever borders are around them.
+- Rows that a `VirtualScroll` moves together are rounded together
+  (`ComposeCtx::snap_scroll_translation`).
+- `PaintCtx::snap_rect`, `snap_edges` and `snap_outline` put what a widget paints itself on device
+  pixels. Masonry's own widgets use them.
+
+Drop the rounding when upstream has its own. The borders and the three `PaintCtx` methods need only the
+scale factor, and can stay or go apart from it.
+
 ## Keyed child reconciliation
 
 `keyed_flex`, `keyed_flex_row`, and `keyed_flex_col` in `xilem_masonry` reconcile dynamic child

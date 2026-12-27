@@ -10,7 +10,7 @@ use crate::app::PaintRecord;
 use crate::core::{
     ClassSetDiff, ImePurpose, PropertyCache, PropertyStackId, SubwindowId, WidgetId, WidgetOptions,
 };
-use crate::layout::MeasurementCache;
+use crate::layout::{MeasurementCache, PixelGrid};
 
 // TODO - Reduce WidgetState size.
 // See https://github.com/linebender/xilem/issues/706
@@ -75,6 +75,15 @@ pub(crate) struct WidgetState {
     pub(crate) subwindow_id: Option<SubwindowId>,
 
     // --- LAYOUT ---
+    /// Where the parent placed the widget's layout border-box,
+    /// in the parent's border-box coordinate space.
+    pub(crate) layout_origin: Point,
+    /// Where the parent's layout border-box begins in the window.
+    ///
+    /// This adds up the `layout_origin` of all ancestors. It leaves out what was rounded,
+    /// so that it can be rounded once, and transforms and scrolling, which come after that.
+    /// Compose keeps it up to date.
+    pub(crate) parent_layout_position: Point,
     /// The origin (top-left) of the widget's aligned border-box
     /// in the parent's border-box coordinate space.
     ///
@@ -83,7 +92,8 @@ pub(crate) struct WidgetState {
     /// The bottom right of the widget's aligned border-box
     /// in the parent's border-box coordinate space.
     ///
-    /// Computed from the widget's `origin` and `layout_border_box_size`, with some pixel snapping.
+    /// Computed from the widget's `layout_origin` and `layout_border_box_size`, with some
+    /// pixel snapping.
     pub(crate) end_point: Point,
     /// The widget's layout border-box size.
     ///
@@ -92,7 +102,7 @@ pub(crate) struct WidgetState {
     /// It is used to:
     /// * Determine layout cache validity.
     /// * Derive the widget's layout content-box size that will be given to `Widget::layout`.
-    /// * Compute `end_point` when the widget is placed to an `origin` by its parent.
+    /// * Compute `end_point` when the widget is aligned to device pixels.
     pub(crate) layout_border_box_size: Size,
     /// The insets for converting between content-box and border-box rects.
     ///
@@ -137,6 +147,8 @@ pub(crate) struct WidgetState {
     /// This clips the painting of `Widget::paint` and all the painting of children.
     /// It does not clip this widget's `Widget::pre_paint` nor `Widget::post_paint`.
     pub(crate) clip_path: Option<Rect>,
+    /// The clip path that `Widget::layout` asked for, which `clip_path` is aligned from.
+    pub(crate) layout_clip_path: Option<Rect>,
 
     /// Local transform used during the mapping of this widget's border-box coordinate space
     /// to the parent's border-box coordinate space.
@@ -319,6 +331,8 @@ impl WidgetState {
             subwindow_id,
 
             origin: Point::ORIGIN,
+            layout_origin: Point::ORIGIN,
+            parent_layout_position: Point::ORIGIN,
             end_point: Point::ORIGIN,
             layout_border_box_size: Size::ZERO,
             border_box_insets: Insets::ZERO,
@@ -327,6 +341,7 @@ impl WidgetState {
             bounding_box: Rect::ZERO,
             first_baseline: f64::NAN,
             last_baseline: f64::NAN,
+            layout_clip_path: Option::default(),
             clip_path: Option::default(),
             transform: options.transform,
             window_transform: Affine::IDENTITY,
@@ -460,6 +475,50 @@ impl WidgetState {
     /// and subtract this [`Vec2`] to translate from border-box to content-box.
     pub(crate) fn border_box_translation(&self) -> Vec2 {
         Vec2::new(self.border_box_insets.x0, self.border_box_insets.y0)
+    }
+
+    /// Returns where this widget's layout border-box begins in the window,
+    /// before any transforms and scrolling.
+    pub(crate) fn layout_position(&self) -> Point {
+        self.parent_layout_position + self.layout_origin.to_vec2()
+    }
+
+    /// Aligns the border-box and the clip path to device pixels.
+    ///
+    /// Each edge is rounded in the window's coordinate space, from where layout puts it.
+    /// Rounding it relative to the parent's aligned edge would add up in deeper widgets,
+    /// and edges that belong together would end up on different pixels.
+    pub(crate) fn align(&mut self, grid: PixelGrid) {
+        let parent_position = self.parent_layout_position;
+        let position = self.layout_position();
+        let end_position = position + self.layout_border_box_size.to_vec2();
+
+        let old_size = self.border_box().size();
+        let origin = grid.between(parent_position, position).to_point();
+        self.end_point = grid.between(parent_position, end_position).to_point();
+        if origin != self.origin {
+            self.origin = origin;
+            self.transform_changed = true;
+            self.needs_compose = true;
+        }
+
+        let clip_path = self.layout_clip_path.map(|path| {
+            let corner = |corner: Point| {
+                let corner = position + corner.to_vec2();
+                grid.between(position, corner).to_point()
+            };
+            Rect::from_points(corner(path.origin()), corner(Point::new(path.x1, path.y1)))
+        });
+
+        if self.border_box().size() != old_size || clip_path != self.clip_path {
+            self.clip_path = clip_path;
+            self.request_pre_paint = true;
+            self.request_paint = true;
+            self.request_post_paint = true;
+            self.needs_paint = true;
+            self.request_accessibility = true;
+            self.needs_accessibility = true;
+        }
     }
 
     /// Returns this widget's total local transform needed for composing.

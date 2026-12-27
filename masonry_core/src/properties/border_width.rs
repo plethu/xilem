@@ -3,8 +3,8 @@
 
 use crate::core::{Property, UsesProperty, Widget};
 use crate::kurbo::{Axis, Insets, Point, Rect, RoundedRect, Size, Vec2};
-use crate::layout::Length;
-use crate::properties::CornerRadius;
+use crate::layout::{Length, PixelGrid};
+use crate::properties::{CornerRadius, Padding};
 
 // Every widget has a border width.
 impl<W: Widget> UsesProperty<BorderWidth> for W {}
@@ -32,6 +32,39 @@ impl BorderWidth {
     /// Creates new `BorderWidth` with given value.
     pub const fn all(width: Length) -> Self {
         Self { width }
+    }
+
+    /// Returns this border with its width rounded to device pixels.
+    ///
+    /// A visible border is at least one device pixel wide, as in CSS.
+    pub fn snapped(&self, scale_factor: f64) -> Self {
+        Self {
+            width: Length::px(PixelGrid::new(scale_factor).length(self.width.get())),
+        }
+    }
+
+    /// Returns this border [`snapped`](Self::snapped), and the padding to use with it in layout.
+    ///
+    /// The padding takes up what rounding added to the border or took from it, so that the
+    /// content of a padded widget is where it would be without rounding. Sides without padding
+    /// stay so, as content there is right beside the border.
+    pub fn snapped_with_padding(&self, padding: &Padding, scale_factor: f64) -> (Self, Padding) {
+        let snapped = self.snapped(scale_factor);
+        let taken = self.width.get() - snapped.width.get();
+        let fit = |side: Length| {
+            if side == Length::ZERO {
+                side
+            } else {
+                Length::px((side.get() + taken).max(0.))
+            }
+        };
+        let padding = Padding {
+            top: fit(padding.top),
+            bottom: fit(padding.bottom),
+            left: fit(padding.left),
+            right: fit(padding.right),
+        };
+        (snapped, padding)
     }
 
     /// Returns the total [`Length`] of this border on the given `axis`.
@@ -141,5 +174,26 @@ impl BorderWidth {
         border_box
             .inset(-border_width / 2.0)
             .to_rounded_rect(border_radius.radius.get())
+    }
+}
+
+// --- MARK: TESTS
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn padding_takes_up_what_rounding_adds_to_the_border() {
+        let border = BorderWidth::all(Length::const_px(0.5));
+        let padding = Padding {
+            left: Length::const_px(2.),
+            top: Length::const_px(0.2),
+            ..Padding::ZERO
+        };
+        let (snapped, fitted) = border.snapped_with_padding(&padding, 1.);
+        assert_eq!(snapped.width.get(), 1.);
+        assert_eq!(fitted.left.get(), 1.5);
+        assert_eq!(fitted.top.get(), 0., "there is less padding than was added");
+        assert_eq!(fitted.right.get(), 0., "a side without padding stays so");
     }
 }
