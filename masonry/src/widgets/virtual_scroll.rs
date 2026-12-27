@@ -240,6 +240,7 @@ impl std::fmt::Debug for VirtualScroll {
             .field("direction", &self.direction)
             .field("scrolling", &self.scrolling)
             .field("focusable", &self.focusable)
+            .field("max_scroll_offset", &self.max_scroll_offset)
             .field("overscan", &self.overscan)
             .finish()
     }
@@ -359,6 +360,23 @@ impl VirtualScroll {
         self.virtual_list
             .scroll_by(-self.direction.appropriate(delta));
         self.needs_layout()
+    }
+
+    /// Moves the content by the specified amount of pixels because of an event.
+    ///
+    /// The event is handled if the list moved. One already at its end passes it on, so that an
+    /// enclosing scroll view scrolls instead.
+    fn scroll_on_event(&mut self, ctx: &mut EventCtx<'_>, delta: f64) {
+        let offset = self.virtual_list.scroll_offset();
+        if self.scroll_by(delta) {
+            ctx.request_layout();
+        }
+        if self.virtual_list.scroll_offset() != offset {
+            ctx.request_compose();
+            // The scroll position is part of this widget's accessibility node.
+            ctx.request_accessibility_update();
+            ctx.set_handled();
+        }
     }
 
     /// Ensures that the correct follow-up passes are requested after the scroll position changes.
@@ -637,17 +655,7 @@ impl Widget for VirtualScroll {
                 (Axis::Horizontal, true, _) | (Axis::Vertical, _, false) => delta_px.y,
             };
 
-            let offset = self.virtual_list.scroll_offset();
-            if self.scroll_by(-delta) {
-                ctx.request_layout();
-            }
-            ctx.request_compose();
-            ctx.request_accessibility_update();
-            // A list that moved keeps the wheel; one already at its end passes it on, so an
-            // enclosing scroll view scrolls instead of both scrolling at once.
-            if self.virtual_list.scroll_offset() != offset {
-                ctx.set_handled();
-            }
+            self.scroll_on_event(ctx, -delta);
         }
     }
 
@@ -674,35 +682,21 @@ impl Widget for VirtualScroll {
             return;
         };
 
-        // For vertical layouts, PageDown/ArrowDown scroll forward and PageUp/ArrowUp scroll back.
-        // For horizontal layouts, PageDown/ArrowRight scroll forward and PageUp/ArrowLeft scroll back.
-        // In both cases "forward" means increasing scroll offset (towards end of list).
-        // For BottomToTop and RightToLeft, direction.appropriate() negates the delta so that
-        // the arrow key which moves visually "forward" still increases the scroll offset correctly.
+        // The page keys follow the order of the items, and the arrows point where the view moves to.
+        // Either way, the content moves by `delta`, against the scroll.
+        let page = self.direction.appropriate(DELTA_PAGE);
         let delta = match (key, self.direction.axis()) {
-            (NamedKey::PageDown, _) => Some((DELTA_PAGE, true)),
-            (NamedKey::PageUp, _) => Some((-DELTA_PAGE, true)),
-            (NamedKey::ArrowDown, Axis::Vertical) => Some((DELTA_LINE, false)),
-            (NamedKey::ArrowUp, Axis::Vertical) => Some((-DELTA_LINE, false)),
-            (NamedKey::ArrowLeft, Axis::Horizontal) => Some((DELTA_LINE, false)),
-            (NamedKey::ArrowRight, Axis::Horizontal) => Some((-DELTA_LINE, false)),
-            _ => None,
-        };
-        if let Some((delta, direct)) = delta {
-            self.virtual_list.scroll_by(if direct {
-                delta
-            } else {
-                self.direction.appropriate(delta)
-            });
-
-            if self.needs_layout() {
-                ctx.request_layout();
+            (NamedKey::PageDown, _) => -page,
+            (NamedKey::PageUp, _) => page,
+            (NamedKey::ArrowDown, Axis::Vertical) | (NamedKey::ArrowRight, Axis::Horizontal) => {
+                -DELTA_LINE
             }
-            ctx.request_compose();
-            // The scroll position is part of this widget's accessibility node.
-            ctx.request_accessibility_update();
-            ctx.set_handled();
-        }
+            (NamedKey::ArrowUp, Axis::Vertical) | (NamedKey::ArrowLeft, Axis::Horizontal) => {
+                DELTA_LINE
+            }
+            _ => return,
+        };
+        self.scroll_on_event(ctx, delta);
     }
 
     fn on_access_event(
@@ -711,11 +705,11 @@ impl Widget for VirtualScroll {
         _props: &mut PropertiesMut<'_>,
         event: &AccessEvent,
     ) {
-        // TODO: I don't know if this behavior is correct.
-        // Should we consider `direction` here?
-        let backscroll = match event.action {
-            accesskit::Action::ScrollLeft | accesskit::Action::ScrollUp => true,
-            accesskit::Action::ScrollRight | accesskit::Action::ScrollDown => false,
+        let backscroll = match (event.action, self.direction.axis()) {
+            (accesskit::Action::ScrollLeft, Axis::Horizontal)
+            | (accesskit::Action::ScrollUp, Axis::Vertical) => true,
+            (accesskit::Action::ScrollRight, Axis::Horizontal)
+            | (accesskit::Action::ScrollDown, Axis::Vertical) => false,
             _ => return,
         };
 
@@ -726,12 +720,7 @@ impl Widget for VirtualScroll {
             _ => self.virtual_list.extent_of(self.anchor_index),
         };
 
-        if self.scroll_by(if backscroll { delta } else { -delta }) {
-            ctx.request_layout();
-        }
-        ctx.request_compose();
-        ctx.request_accessibility_update();
-        ctx.set_handled();
+        self.scroll_on_event(ctx, if backscroll { delta } else { -delta });
     }
 
     fn register_children(&mut self, ctx: &mut RegisterCtx<'_>) {
@@ -1003,12 +992,13 @@ impl Widget for VirtualScroll {
 // --- MARK: TESTS
 #[cfg(test)]
 mod tests {
-    use crate::core::{NewWidget, Widget, WidgetId, WidgetMut};
+    use crate::core::{Handled, NewWidget, Widget, WidgetId, WidgetMut};
     use crate::kurbo::Vec2;
+    use crate::layout::AsUnit;
     use crate::parley::StyleProperty;
     use crate::testing::{TestHarness, assert_render_snapshot};
     use crate::theme::test_property_set;
-    use crate::widgets::Label;
+    use crate::widgets::{Label, SizedBox};
 
     use super::*;
 
@@ -1224,36 +1214,17 @@ mod tests {
 
     #[test]
     fn wheel_is_kept_while_the_list_moves_and_passed_on_at_its_ends() {
-        use crate::core::{Handled, PointerEvent, PointerScrollEvent, PointerState, ScrollDelta};
+        use crate::core::{PointerEvent, PointerScrollEvent, PointerState, ScrollDelta};
         use crate::dpi::PhysicalPosition;
-        use crate::layout::AsUnit;
         use crate::testing::PRIMARY_MOUSE;
-        use crate::widgets::SizedBox;
 
-        fn driver(action: VirtualScrollFetchAction, mut scroll: WidgetMut<'_, VirtualScroll>) {
-            VirtualScroll::will_handle_action(&mut scroll, &action);
-            for idx in action.old_active.clone() {
-                if !action.target.contains(&idx) {
-                    VirtualScroll::remove_child(&mut scroll, idx);
-                }
-            }
-            for idx in action.target {
-                if !action.old_active.contains(&idx) {
-                    VirtualScroll::add_child(
-                        &mut scroll,
-                        idx,
-                        NewWidget::new(SizedBox::empty().height(20.px())).erased(),
-                    );
-                }
-            }
-        }
         let mut harness = TestHarness::create_with_size(
             test_property_set(),
             VirtualScroll::new(0, 20).prepare(),
             (100, 200),
         );
         let virtual_scroll_id = harness.root_id();
-        drive_to_fixpoint(&mut harness, virtual_scroll_id, driver);
+        drive_to_fixpoint(&mut harness, virtual_scroll_id, load_squares);
         harness.mouse_move_to(harness.root_tag());
         let wheel = |harness: &mut TestHarness<VirtualScroll>, y: f64| {
             let handled = harness.process_pointer_event(PointerEvent::Scroll(PointerScrollEvent {
@@ -1261,7 +1232,7 @@ mod tests {
                 delta: ScrollDelta::PixelDelta(PhysicalPosition { x: 0., y }),
                 state: PointerState::default(),
             }));
-            drive_to_fixpoint(harness, virtual_scroll_id, driver);
+            drive_to_fixpoint(harness, virtual_scroll_id, load_squares);
             handled
         };
         // At the start, scrolling back has nowhere to go.
@@ -1271,6 +1242,92 @@ mod tests {
         assert_eq!(wheel(&mut harness, -1000.), Handled::Yes);
         assert_eq!(wheel(&mut harness, -30.), Handled::No);
         assert_eq!(wheel(&mut harness, 30.), Handled::Yes);
+    }
+
+    /// Handles a fetch action by loading squares with 20 pixel long sides.
+    fn load_squares(action: VirtualScrollFetchAction, mut scroll: WidgetMut<'_, VirtualScroll>) {
+        VirtualScroll::will_handle_action(&mut scroll, &action);
+        for idx in action.old_active.clone() {
+            if !action.target.contains(&idx) {
+                VirtualScroll::remove_child(&mut scroll, idx);
+            }
+        }
+        for idx in action.target {
+            if !action.old_active.contains(&idx) {
+                let item = SizedBox::empty().size(20.px(), 20.px()).prepare();
+                VirtualScroll::add_child(&mut scroll, idx, item.erased());
+            }
+        }
+    }
+
+    #[test]
+    fn arrow_keys_and_scroll_actions_move_along_the_list_until_its_end() {
+        use accesskit::{Action, ActionRequest, TreeId};
+
+        fn scroll_offset(harness: &TestHarness<VirtualScroll>) -> f64 {
+            harness.root_widget().inner().virtual_list.scroll_offset()
+        }
+
+        const VERTICAL: [(NamedKey, Action); 2] = [
+            (NamedKey::ArrowDown, Action::ScrollDown),
+            (NamedKey::ArrowUp, Action::ScrollUp),
+        ];
+        const HORIZONTAL: [(NamedKey, Action); 2] = [
+            (NamedKey::ArrowRight, Action::ScrollRight),
+            (NamedKey::ArrowLeft, Action::ScrollLeft),
+        ];
+        let [down, up] = VERTICAL;
+        let [right, left] = HORIZONTAL;
+        for (direction, on, back, other_axis) in [
+            (ScrollDirection::TopToBottom, down, up, HORIZONTAL),
+            (ScrollDirection::BottomToTop, up, down, HORIZONTAL),
+            (ScrollDirection::LeftToRight, right, left, VERTICAL),
+            (ScrollDirection::RightToLeft, left, right, VERTICAL),
+        ] {
+            let list = VirtualScroll::new(0, 20).with_direction(direction);
+            let mut harness =
+                TestHarness::create_with_size(test_property_set(), list.prepare(), (200, 200));
+            let list_id = harness.root_id();
+            drive_to_fixpoint(&mut harness, list_id, load_squares);
+            harness.focus_on(harness.root_tag());
+
+            let press = |harness: &mut TestHarness<VirtualScroll>, key| {
+                let handled = harness.process_text_event(TextEvent::key_down(Key::Named(key)));
+                drive_to_fixpoint(harness, list_id, load_squares);
+                handled
+            };
+            let request = |harness: &mut TestHarness<VirtualScroll>, action| {
+                harness.process_access_event(ActionRequest {
+                    action,
+                    target_tree: TreeId::ROOT,
+                    target_node: list_id.into(),
+                    data: None,
+                });
+                drive_to_fixpoint(harness, list_id, load_squares);
+            };
+
+            assert_eq!(press(&mut harness, back.0), Handled::No, "{direction:?}");
+            assert_eq!(press(&mut harness, on.0), Handled::Yes, "{direction:?}");
+            assert_eq!(scroll_offset(&harness), 20., "{direction:?}");
+            request(&mut harness, on.1);
+            assert_eq!(scroll_offset(&harness), 40., "{direction:?}");
+            for (key, action) in other_axis {
+                assert_eq!(press(&mut harness, key), Handled::No, "{direction:?}");
+                request(&mut harness, action);
+                assert_eq!(scroll_offset(&harness), 40., "{direction:?}, {action:?}");
+            }
+            request(&mut harness, back.1);
+            assert_eq!(press(&mut harness, back.0), Handled::Yes, "{direction:?}");
+            assert_eq!(scroll_offset(&harness), 0., "{direction:?}");
+
+            assert_eq!(
+                press(&mut harness, NamedKey::PageDown),
+                Handled::Yes,
+                "{direction:?}"
+            );
+            assert_eq!(scroll_offset(&harness), 200., "{direction:?}");
+            assert_eq!(press(&mut harness, on.0), Handled::No, "{direction:?}");
+        }
     }
 
     #[test]
