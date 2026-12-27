@@ -94,6 +94,10 @@ of a `Slider` with `insert_stack` has to give `TrackColor` and `ThumbColor` for
 `with_disabled(true)`, and one that replaces those of a `Switch` `Background` and `ThumbColor`.
 Colours set on a widget itself hold in every state.
 
+`Outline` is the line drawn around a `Checkbox`, `RadioButton` or `Slider`, so each state can have a
+width, radius and colour of its own (#43). Upstream draws a fixed line while one is hovered or
+focused, and changes only its colour, along with the box's: `Outline::Auto`, the default, is that.
+
 ## Virtual scroll lists
 
 `VirtualScroll` takes the `Portal` focusable flag, keeps its accessibility node current while

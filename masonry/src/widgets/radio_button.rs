@@ -15,10 +15,10 @@ use crate::core::{
     keyboard::Key, paint_background, paint_box_shadow,
 };
 use crate::imaging::Painter;
-use crate::kurbo::{Axis, Cap, Circle, Dashes, Join, Point, Size, Stroke};
+use crate::kurbo::{Axis, Circle, Point, Size, Stroke};
 use crate::layout::{LayoutSize, LenReq, Length, SizeDef};
 use crate::properties::{
-    BorderColor, BorderWidth, CheckmarkColor, CheckmarkSize, CheckmarkStrokeWidth,
+    BorderColor, BorderWidth, CheckmarkColor, CheckmarkSize, CheckmarkStrokeWidth, Outline,
 };
 use crate::widgets::{Label, RadioGroup};
 
@@ -89,6 +89,7 @@ impl RadioButton {
     }
 }
 
+impl UsesProperty<Outline> for RadioButton {}
 impl UsesProperty<CheckmarkColor> for RadioButton {}
 impl UsesProperty<CheckmarkSize> for RadioButton {}
 
@@ -212,10 +213,11 @@ impl Widget for RadioButton {
 
                 self.parent_group = Some(id);
             }
-            Update::HoveredChanged(_)
-            | Update::ActiveChanged(_)
-            | Update::FocusChanged(_)
-            | Update::DisabledChanged(_) => {
+            Update::HoveredChanged(_) | Update::FocusChanged(_) => {
+                ctx.request_pre_paint();
+                ctx.request_paint_only();
+            }
+            Update::ActiveChanged(_) | Update::DisabledChanged(_) => {
                 ctx.request_paint_only();
             }
 
@@ -228,6 +230,7 @@ impl Widget for RadioButton {
     }
 
     fn property_changed(&mut self, ctx: &mut UpdateCtx<'_>, property_type: TypeId) {
+        Outline::prop_changed(ctx, property_type);
         if CheckmarkSize::matches(property_type) {
             ctx.request_layout();
         }
@@ -334,28 +337,8 @@ impl Widget for RadioButton {
         );
 
         // Paint focus indicator around the entire widget (box + label)
-        if ctx.is_focus_target() || ctx.is_hovered() {
-            // TODO: Replace this custom implementation with the general paint_border()
-
-            let (focus_rect, focus_width) = ctx.snap_outline(bbox.inflate(2.0, 2.0), 2.0);
-
-            let focus_color = p.border_color.color;
-            let focus_radius = 4.0;
-
-            let focus_stroke = Stroke {
-                width: focus_width,
-                join: Join::Round,
-                miter_limit: 10.0,
-                start_cap: Cap::Round,
-                end_cap: Cap::Round,
-                dash_pattern: Dashes::default(),
-                dash_offset: 0.0,
-            };
-            let focus_path = focus_rect.to_rounded_rect(focus_radius);
-            painter
-                .stroke(focus_path, &focus_stroke, focus_color)
-                .draw();
-        }
+        let outline = *props.get::<Outline>(ctx.property_cache());
+        outline.paint(ctx, painter, bbox, *p.border_color);
         // Skip painting the regular border while the check border uses that property
     }
 

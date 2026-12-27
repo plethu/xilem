@@ -51,3 +51,8 @@ pub(crate) fn assert_rect_approx_eq(name: &str, actual: Rect, expected: Rect) {
     assert_approx_eq(&format!("{name}.x1"), actual.x1, expected.x1);
     assert_approx_eq(&format!("{name}.y1"), actual.y1, expected.y1);
 }
+
+/// Whether there are pixels to look at. Without, every picture is a single white one.
+pub(crate) fn has_pixels() -> bool {
+    !std::env::var("SKIP_RENDER_TESTS").is_ok_and(|it| !it.is_empty())
+}
