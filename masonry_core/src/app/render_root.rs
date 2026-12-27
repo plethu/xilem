@@ -42,7 +42,7 @@ use crate::passes::mutate::{mutate_widget, run_mutate_pass};
 use crate::passes::paint::run_paint_pass;
 use crate::passes::timers::{duration_to_timer_ticks, run_timers_pass};
 use crate::passes::update::{
-    FocusScope, get_id_path, run_update_disabled_pass, run_update_focus_pass,
+    FocusScope, ScrollRequest, get_id_path, run_update_disabled_pass, run_update_focus_pass,
     run_update_focusable_pass, run_update_fonts_pass, run_update_pointer_pass,
     run_update_props_pass, run_update_scroll_pass, run_update_stashed_pass,
     run_update_widget_tree_pass,
@@ -139,12 +139,7 @@ pub(crate) struct RenderRootState {
     pub(crate) window_focused: bool,
 
     /// Widgets that have requested to be scrolled into view.
-    ///
-    /// The `WidgetId` is the id of the widget that made the request.
-    ///
-    /// The `Rect` is the area it wants to be scrolled into view,
-    /// in its border-box coordinate space.
-    pub(crate) scroll_request_targets: Vec<(WidgetId, Rect)>,
+    pub(crate) scroll_requests: Vec<ScrollRequest>,
 
     /// List of ancestors of the currently hovered widget.
     pub(crate) hovered_path: Vec<WidgetId>,
@@ -434,7 +429,7 @@ impl RenderRoot {
                 focus_fallback: None,
                 focus_subtree_pending: Vec::new(),
                 window_focused: true,
-                scroll_request_targets: Vec::new(),
+                scroll_requests: Vec::new(),
                 hovered_path: Vec::new(),
                 active_path: Vec::new(),
                 pointer_capture_target: None,

@@ -12,7 +12,7 @@ use crate::core::{
 };
 use crate::dpi::{LogicalPosition, PhysicalPosition};
 use crate::passes::timers::duration_to_timer_ticks;
-use crate::passes::update::find_next_focusable;
+use crate::passes::update::{ScrollRequest, find_next_focusable};
 use crate::passes::{enter_span, merge_state_up};
 
 // --- MARK: HELPERS
@@ -436,10 +436,12 @@ pub(crate) fn run_on_access_event_pass(
         }
         accesskit::Action::ScrollIntoView if !handled.is_handled() => {
             let widget_state = root.widget_arena.get_state(target);
-            let rect = widget_state.border_box();
-            root.global_state
-                .scroll_request_targets
-                .push((target, rect));
+            let request = ScrollRequest {
+                target,
+                rect: widget_state.border_box(),
+                room: 0.,
+            };
+            root.global_state.scroll_requests.push(request);
             handled = Handled::Yes;
         }
         _ => {}

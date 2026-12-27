@@ -177,7 +177,8 @@ out its percentage (`label_shown`), and then be thinner than a line of text.
 ## Focus into view
 
 Tab, Shift-Tab and AccessKit `Focus` bring the focused widget into view (WCAG 2.4.11). Pointer
-presses and the app's own `focus_on` don't scroll.
+presses and the app's own `focus_on` don't scroll. The widget comes with some room round it, so that
+its outline shows.
 
 What is scrolled into view is no longer cut off by a pixel: `Update::RequestPanToChild` has the edges
 that it is drawn with, as `content_box` does.
