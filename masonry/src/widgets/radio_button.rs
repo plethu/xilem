@@ -18,7 +18,8 @@ use crate::imaging::Painter;
 use crate::kurbo::{Axis, Circle, Point, Size, Stroke};
 use crate::layout::{LayoutSize, LenReq, Length, SizeDef};
 use crate::properties::{
-    BorderColor, BorderWidth, CheckmarkColor, CheckmarkSize, CheckmarkStrokeWidth, Outline,
+    BorderColor, BorderWidth, CheckmarkColor, CheckmarkSize, CheckmarkStrokeWidth, LABELLED_RADIUS,
+    Outline,
 };
 use crate::widgets::{Label, RadioGroup};
 
@@ -236,6 +237,9 @@ impl Widget for RadioButton {
         }
         CheckmarkStrokeWidth::prop_changed(ctx, property_type);
         CheckmarkColor::prop_changed(ctx, property_type);
+        if BorderColor::matches(property_type) {
+            ctx.request_paint_only();
+        }
     }
 
     fn measure(
@@ -338,7 +342,7 @@ impl Widget for RadioButton {
 
         // Paint focus indicator around the entire widget (box + label)
         let outline = *props.get::<Outline>(ctx.property_cache());
-        outline.paint(ctx, painter, bbox, *p.border_color);
+        outline.paint(ctx, painter, bbox, LABELLED_RADIUS, *p.border_color);
         // Skip painting the regular border while the check border uses that property
     }
 

@@ -5,11 +5,15 @@ use crate::core::{FromDynWidget, PropertyStack, Selector, UsesProperty, Widget, 
 use crate::kurbo::Rect;
 use crate::layout::{AsUnit, Length};
 use crate::palette::css::{BLUE, GOLD, GRAY, LIGHT_BLUE};
-use crate::properties::{ContentColor, Dimensions, Gap, ObjectFit, Outline, Padding};
+use crate::properties::{
+    BorderColor, BorderWidth, ContentColor, Dimensions, Gap, ObjectFit, Outline, Padding,
+};
 use crate::testing::{TestHarness, TestHarnessParams, assert_render_snapshot};
 use crate::tests::{assert_rect_approx_eq, has_pixels};
 use crate::theme::test_property_set;
-use crate::widgets::{Button, Checkbox, Flex, RadioButton, RadioGroup, Slider};
+use crate::widgets::{
+    Button, Checkbox, CollapsePanel, Flex, RadioButton, RadioGroup, SizedBox, Slider, Switch,
+};
 
 #[test]
 fn widget_new_properties() {
@@ -102,6 +106,7 @@ fn an_outline_can_be_set_and_is_painted_on_whole_pixels() {
     check(Checkbox::new(true, "Checkbox"));
     check(RadioButton::new(true, "Radio"));
     check(Slider::new(0., 1., 0.5));
+    check(Switch::new(true));
 }
 
 #[test]
@@ -168,4 +173,69 @@ fn choice_controls_have_an_outline_of_their_own_for_each_state() {
         checkbox.insert_prop(Outline::None);
     });
     assert_render_snapshot!(harness, "outline_none_and_two_disabled");
+}
+
+/// Looks that were written before there was an [`Outline`] have only this.
+#[test]
+fn an_automatic_outline_follows_the_state_and_the_border_color() {
+    fn check<W: Widget + FromDynWidget + UsesProperty<BorderColor>>(control: W) {
+        let mut border_colors = PropertyStack::new();
+        border_colors.push_layer(Selector::new().with_focused(true), BorderColor::new(GOLD));
+        let mut default_properties = test_property_set();
+        default_properties.insert_stack::<W>(border_colors);
+
+        let tag = WidgetTag::unique();
+        let control = control.prepare().with_tag(tag);
+        let root = RadioGroup::new(Flex::column().with_fixed(control).prepare()).prepare();
+        let root = root.with_props(Padding::all(10.px()));
+        let mut harness = TestHarness::create_with_size(default_properties, root, (140, 60));
+        let idle = harness.render();
+
+        let mut previous = idle.clone();
+        let mut assert_shown = |harness: &mut TestHarness<RadioGroup>, after: &str| {
+            let shown = harness.render();
+            assert!(
+                shown != previous || !has_pixels(),
+                "nothing changed after {after}"
+            );
+            harness.edit_widget(tag, |mut control| control.ctx.request_render());
+            assert!(
+                shown == harness.render(),
+                "not all was painted after {after}"
+            );
+            previous = shown.clone();
+            shown
+        };
+        harness.mouse_move_to(tag);
+        assert_shown(&mut harness, "hovering");
+        harness.mouse_move((139., 59.));
+        assert!(assert_shown(&mut harness, "leaving") == idle);
+        harness.focus_on(tag);
+        assert_shown(&mut harness, "focusing");
+        harness.edit_widget(tag, |mut control| {
+            control.insert_prop(BorderColor::new(LIGHT_BLUE));
+        });
+        assert_shown(&mut harness, "setting a color");
+    }
+
+    check(Checkbox::new(true, "Checkbox"));
+    check(RadioButton::new(true, "Radio"));
+    check(Slider::new(0., 1., 0.5));
+    check(Switch::new(true));
+}
+
+#[test]
+fn a_collapse_panel_shows_the_color_that_its_line_is_given() {
+    let panel = CollapsePanel::new(false, "Header", SizedBox::empty().prepare());
+    let line = (BorderWidth::all(2.px()), BorderColor::new(GOLD));
+    let panel = panel.prepare().with_props(line);
+    let mut harness = TestHarness::create_with_size(test_property_set(), panel, (100, 60));
+    let _ = harness.render();
+    harness.edit_root_widget(|mut panel| {
+        panel.insert_prop(BorderColor::new(BLUE));
+    });
+    // The border around the panel is painted by itself.
+    let shown = harness.render();
+    harness.edit_root_widget(|mut panel| panel.ctx.request_render());
+    assert!(shown == harness.render());
 }

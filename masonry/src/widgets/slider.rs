@@ -19,7 +19,9 @@ use crate::imaging::Painter;
 use crate::kurbo::{Axis, Circle, Rect, Size, Stroke};
 use crate::layout::{LenReq, Length};
 use crate::peniko;
-use crate::properties::{Outline, ThumbColor, ThumbRadius, TrackColor, TrackThickness};
+use crate::properties::{
+    LABELLED_RADIUS, Outline, ThumbColor, ThumbRadius, TrackColor, TrackThickness,
+};
 use crate::theme;
 
 /// A widget that allows a user to select a value from a continuous range.
@@ -402,7 +404,7 @@ impl Widget for Slider {
         );
 
         let outline = *props.get::<Outline>(ctx.property_cache());
-        outline.paint(ctx, painter, bbox, *p.border_color);
+        outline.paint(ctx, painter, bbox, LABELLED_RADIUS, *p.border_color);
     }
 
     fn paint(

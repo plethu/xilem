@@ -116,6 +116,8 @@ pub trait Style<State: 'static, Action: 'static>: WidgetView<State, Action> + Si
     }
 
     /// Sets the line drawn around the element.
+    ///
+    /// It then shows in every state, so it can't tell which element has the focus.
     fn outline(self, outline: Outline) -> Prop<Outline, Self, State, Action>
     where
         Self::Widget: UsesProperty<Outline>,

@@ -384,6 +384,16 @@ pub fn default_property_set() -> DefaultProperties {
         properties.insert_stack::<RadioButton>(stack);
     }
 
+    // ScrollBar
+    {
+        let mut stack = PropertyStack::new();
+        stack.push_layer(
+            Selector::new().with_focused(true),
+            BorderColor { color: FOCUS_COLOR },
+        );
+        properties.insert_stack::<ScrollBar>(stack);
+    }
+
     // Slider
     properties.insert::<Slider, _>(TrackThickness(4.px()));
     properties.insert::<Slider, _>(TrackColor {

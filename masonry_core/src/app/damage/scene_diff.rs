@@ -453,10 +453,9 @@ mod tests {
             painter.fill_rect(Rect::new(0., 60., 100., 70.), RED);
             scene
         };
-        assert_eq!(
-            diff(&scene(false), &scene(true)).unwrap(),
-            Rect::new(50., 0., 80., 30.)
-        );
+        let damage = Rect::new(50., 0., 80., 30.);
+        assert_eq!(diff(&scene(false), &scene(true)).unwrap(), damage);
+        assert_eq!(diff(&scene(true), &scene(false)).unwrap(), damage);
     }
 
     #[test]

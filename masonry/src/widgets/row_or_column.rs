@@ -505,10 +505,18 @@ mod tests {
                 Button::with_text("Leave").prepare().erased(),
             ];
             let (places, size) = placed_with(children, PropertySet::new(), width);
-            for place in places {
+            for place in &places {
                 assert!(
-                    size.to_rect().contains_rect(place),
+                    size.to_rect().contains_rect(*place),
                     "{place} in {size} at {width}"
+                );
+            }
+            if places[0].y0 < places[1].y0 {
+                let expected = 0.6 * size.width;
+                assert!(
+                    (places[0].width() - expected).abs() < 1.,
+                    "{} of {expected} at {width}",
+                    places[0]
                 );
             }
         }

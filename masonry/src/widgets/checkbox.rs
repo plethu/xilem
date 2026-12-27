@@ -19,7 +19,7 @@ use crate::kurbo::{Axis, BezPath, Cap, Dashes, Join, Point, Size, Stroke};
 use crate::layout::{LayoutSize, LenReq, Length, SizeDef};
 use crate::properties::{
     BorderColor, BorderWidth, CheckmarkColor, CheckmarkSize, CheckmarkStrokeWidth, CornerRadius,
-    Outline,
+    LABELLED_RADIUS, Outline,
 };
 use crate::theme;
 use crate::widgets::Label;
@@ -292,7 +292,7 @@ impl Widget for Checkbox {
 
         // Paint focus indicator around the entire widget (box + label)
         let outline = *props.get::<Outline>(ctx.property_cache());
-        outline.paint(ctx, painter, bbox, *p.border_color);
+        outline.paint(ctx, painter, bbox, LABELLED_RADIUS, *p.border_color);
         // Skip painting the regular border while the check border uses that property
     }
 

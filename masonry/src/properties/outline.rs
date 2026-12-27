@@ -37,11 +37,13 @@ pub enum Outline {
     },
 }
 
-/// The space between a widget's border box and its outline.
+/// The corner radius of what a control and its label take up together.
+pub(crate) const LABELLED_RADIUS: f64 = 2.;
+
+/// The space between a control and its outline.
 const GAP: f64 = 1.;
 
 const AUTO_WIDTH: Length = Length::const_px(2.);
-const AUTO_RADIUS: Length = Length::const_px(4.);
 
 impl Property for Outline {
     fn static_default() -> &'static Self {
@@ -58,33 +60,70 @@ impl Outline {
         }
     }
 
-    /// Paints the line around the outside of `border_box`.
+    /// Whether there is a line in the [`BorderColor`] now.
+    pub(crate) fn takes_border_color(self, ctx: &PaintCtx<'_>) -> bool {
+        self == Self::Auto && (ctx.is_focus_target() || ctx.is_hovered())
+    }
+
+    /// How much of each side of a rect a line along its inside takes, with a gap after it.
+    ///
+    /// This is zero without a line that can be seen.
+    pub(crate) fn inside_length(self, ctx: &PaintCtx<'_>, border_color: BorderColor) -> f64 {
+        let is_visible = |color: Color| color.components[3] > 0.;
+        match self {
+            Self::Line { width, color, .. } if width.get() > 0. && is_visible(color) => {
+                width.get() + GAP
+            }
+            Self::Auto if self.takes_border_color(ctx) && is_visible(border_color.color) => {
+                AUTO_WIDTH.get() + GAP
+            }
+            Self::Auto | Self::None | Self::Line { .. } => 0.,
+        }
+    }
+
+    /// Paints the line around the outside of a rect with this corner radius.
     pub(crate) fn paint(
         self,
         ctx: &PaintCtx<'_>,
         painter: &mut Painter<'_>,
-        border_box: Rect,
+        rect: Rect,
+        corner_radius: f64,
         border_color: BorderColor,
     ) {
         let (width, radius, color) = match self {
-            Self::Auto if ctx.is_focus_target() || ctx.is_hovered() => {
-                (AUTO_WIDTH, AUTO_RADIUS, border_color.color)
-            }
+            Self::Auto if self.takes_border_color(ctx) => (AUTO_WIDTH, None, border_color.color),
             Self::Line {
                 width,
                 radius,
                 color,
-            } if width.get() > 0. => (width, radius, color),
+            } if width.get() > 0. => (width, Some(radius.get()), color),
             Self::Auto | Self::None | Self::Line { .. } => return,
         };
         let width = width.get();
         // Strokes are centered on their path.
         let distance = GAP + width / 2.;
-        let (path, width) = ctx.snap_outline(border_box.inflate(distance, distance), width);
+        let radius = radius.unwrap_or(corner_radius + distance);
+        let (path, width) = ctx.snap_outline(rect.inflate(distance, distance), width);
         // Miter joins, as a line without a radius has square corners.
         let stroke = Stroke::new(width).with_join(Join::Miter);
         painter
-            .stroke(path.to_rounded_rect(radius.get()), &stroke, color)
+            .stroke(path.to_rounded_rect(radius), &stroke, color)
             .draw();
+    }
+
+    /// Paints the line along the inside of a rect with this corner radius.
+    ///
+    /// This is for a widget at the edge of a parent that clips it.
+    pub(crate) fn paint_inside(
+        self,
+        ctx: &PaintCtx<'_>,
+        painter: &mut Painter<'_>,
+        rect: Rect,
+        corner_radius: f64,
+        border_color: BorderColor,
+    ) {
+        let taken = self.inside_length(ctx, border_color);
+        let rect = rect.inflate(-taken, -taken);
+        self.paint(ctx, painter, rect, corner_radius - taken, border_color);
     }
 }

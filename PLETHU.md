@@ -90,13 +90,19 @@ it, and like a `Button` it ignores the release of a key pressed elsewhere. A dis
 `Slider` is painted in the colours it is given, with the default theme giving them fainter ones
 (#44); upstream fades both whatever their colours. The default theme also makes a `Switch` a pill at
 any thickness, and the empty part of a `Slider` light enough to see. A look that replaces the states
-of a `Slider` with `insert_stack` has to give `TrackColor` and `ThumbColor` for
-`with_disabled(true)`, and one that replaces those of a `Switch` `Background` and `ThumbColor`.
-Colours set on a widget itself hold in every state.
+of one of these with `insert_stack` has to give the colours for `with_disabled(true)`: `TrackColor`
+and `ThumbColor` of a `Slider`, `Background` and `ThumbColor` of a `Switch`, and, as upstream,
+`Background` and `CheckmarkColor` of a `Checkbox` or `RadioButton`. Colours set on a widget itself
+hold in every state.
 
-`Outline` is the line drawn around a `Checkbox`, `RadioButton` or `Slider`, so each state can have a
-width, radius and colour of its own (#43). Upstream draws a fixed line while one is hovered or
-focused, and changes only its colour, along with the box's: `Outline::Auto`, the default, is that.
+`Outline` is the line drawn around a `Checkbox`, `RadioButton`, `Slider` or `Switch`, so each state
+can have a width, radius and colour of its own (#43). Upstream draws a fixed line while one is
+hovered or focused, and changes only its colour, along with the box's: `Outline::Auto`, the default,
+is that. A `Switch` has only a border there. A `ScrollBar` has the line along its inside, and stays
+shown while it has the focus; upstream's takes the focus for keyboard users, but nothing shows it.
+The default colour of the focus is white, which can't be seen on a light ground: a light look has to
+set `BorderColor` or `Outline` for `with_focused(true)`. So does a look that replaces the states of a
+`ScrollBar` with `insert_stack`, as without a colour no line is drawn.
 
 ## Virtual scroll lists
 

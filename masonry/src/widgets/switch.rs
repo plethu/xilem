@@ -10,15 +10,15 @@ use tracing::{Span, trace, trace_span};
 use crate::core::keyboard::Key;
 use crate::core::{
     AccessCtx, AccessEvent, ChildrenIds, EventCtx, LayoutCtx, MeasureCtx, PaintCtx, PointerButton,
-    PointerButtonEvent, PointerEvent, PropertiesMut, PropertiesRef, RegisterCtx, TextEvent, Update,
-    UpdateCtx, UsesProperty, Widget, WidgetId, WidgetMut,
+    PointerButtonEvent, PointerEvent, PropertiesMut, PropertiesRef, Property, RegisterCtx,
+    TextEvent, Update, UpdateCtx, UsesProperty, Widget, WidgetId, WidgetMut,
 };
 use crate::imaging::Painter;
 use crate::kurbo::{Axis, Circle, Join, Point, Rect, Size, Stroke};
 use crate::layout::{LenReq, Length};
 use crate::properties::{
-    Background, BorderColor, BorderWidth, CornerRadius, ThumbColor, ThumbRadius, TrackLength,
-    TrackThickness,
+    Background, BorderColor, BorderWidth, CornerRadius, Outline, ThumbColor, ThumbRadius,
+    TrackLength, TrackThickness,
 };
 
 /// A switch switch that can be turned on or off.
@@ -104,6 +104,7 @@ impl Switch {
     }
 }
 
+impl UsesProperty<Outline> for Switch {}
 impl UsesProperty<ThumbRadius> for Switch {}
 impl UsesProperty<ThumbColor> for Switch {}
 impl UsesProperty<TrackLength> for Switch {}
@@ -210,6 +211,12 @@ impl Widget for Switch {
         ThumbColor::prop_changed(ctx, property_type);
         TrackLength::prop_changed(ctx, property_type);
         TrackThickness::prop_changed(ctx, property_type);
+        if Outline::matches(property_type)
+            || Background::matches(property_type)
+            || BorderColor::matches(property_type)
+        {
+            ctx.request_paint_only();
+        }
     }
 
     fn measure(
@@ -292,15 +299,26 @@ impl Widget for Switch {
         painter.fill(track_rounded, &brush).draw();
 
         let border_color = props.get::<BorderColor>(cache);
+        let outline = *props.get::<Outline>(cache);
 
         // Paint track border
         if border_width > 0.0 {
+            // An outline in the same color would look like a second border.
+            let brush = if outline.takes_border_color(ctx) {
+                brush
+            } else {
+                border_color.color.into()
+            };
             // Use miter joins so a zero-radius track keeps square corners.
             let stroke = Stroke::new(border_width).with_join(Join::Miter);
-            painter
-                .stroke(track_rounded, &stroke, border_color.color)
-                .draw();
+            painter.stroke(track_rounded, &stroke, &brush).draw();
         }
+
+        let (track_edge, radius) = (
+            track_rect.inflate(border_width / 2., border_width / 2.),
+            track_corner_radius + border_width / 2.,
+        );
+        outline.paint(ctx, painter, track_edge, radius, *border_color);
 
         // Calculate thumb position (centered vertically, left/right based on state)
         let thumb_y = track_rect.center().y;
@@ -362,6 +380,7 @@ mod tests {
     use crate::palette::css::GOLD;
     use crate::properties::types::{CrossAxisAlignment, MainAxisAlignment};
     use crate::testing::{TestHarness, assert_render_snapshot};
+    use crate::tests::has_pixels;
     use crate::theme::test_property_set;
     use crate::widgets::Flex;
 
@@ -617,5 +636,28 @@ mod tests {
             TestHarness::create_with_size(test_property_set(), column.prepare(), (70, 80));
 
         assert_render_snapshot!(harness, "switch_styled");
+    }
+
+    #[test]
+    fn a_color_that_is_set_is_painted() {
+        let tag = WidgetTag::unique();
+        let root = Switch::new(true).prepare().with_tag(tag);
+        let mut harness = TestHarness::create_with_size(test_property_set(), root, (60, 40));
+        let mut previous = harness.render();
+
+        let changes: [fn(&mut WidgetMut<'_, Switch>); 2] = [
+            |switch| {
+                switch.insert_prop(Background::Color(GOLD));
+            },
+            |switch| {
+                switch.insert_prop(BorderColor::new(GOLD));
+            },
+        ];
+        for change in changes {
+            harness.edit_widget(tag, |mut switch| change(&mut switch));
+            let shown = harness.render();
+            assert!(shown != previous || !has_pixels());
+            previous = shown;
+        }
     }
 }
