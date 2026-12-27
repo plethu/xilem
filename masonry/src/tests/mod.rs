@@ -20,6 +20,7 @@ mod mutate;
 mod paint;
 mod properties;
 mod snap;
+mod snap_areas;
 mod transforms;
 mod update;
 mod widget_tag;

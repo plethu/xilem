@@ -166,6 +166,12 @@ pub(crate) struct WidgetState {
     pub(crate) window_transform: Affine,
     /// Translation applied by scrolling, applied after applying `transform` to this widget.
     pub(crate) scroll_translation: Vec2,
+    /// Whether this widget is a [snap area](crate::doc::masonry_concepts#scroll-snapping).
+    pub(crate) is_snap_area: bool,
+    /// Whether this widget or one of its descendants is a snap area, or has been one.
+    pub(crate) holds_snap_area: bool,
+    /// How much a scrolling widget can cover of its view, at each end of an axis.
+    pub(crate) scroll_padding: Size,
     /// The effective compose transform has changed because `transform`, `scroll_translation`, or
     /// `origin` has changed.
     pub(crate) transform_changed: bool,
@@ -357,6 +363,9 @@ impl WidgetState {
             accepts_focus: false,
             auto_focus: options.auto_focus,
             is_focus_scope: options.focus_scope,
+            is_snap_area: options.snap_area,
+            holds_snap_area: options.snap_area,
+            scroll_padding: Size::ZERO,
             accepts_focus_changed: false,
             accepts_text_input: false,
             ime_purpose: ImePurpose::Normal,
@@ -432,6 +441,7 @@ impl WidgetState {
         self.needs_update_focusable |= child_state.needs_update_focusable;
         self.needs_update_stashed |= child_state.needs_update_stashed;
         self.needs_update_props |= child_state.needs_update_props;
+        self.holds_snap_area |= child_state.holds_snap_area;
     }
 
     // TODO: Add WidgetState::add_diff method that merges a ClassSetDiff into the WidgetState's class_diff.

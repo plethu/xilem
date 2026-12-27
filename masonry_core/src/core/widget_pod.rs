@@ -99,6 +99,10 @@ pub struct WidgetOptions {
     ///
     /// [focus scope]: crate::doc::masonry_concepts#focus-scopes
     pub focus_scope: bool,
+    /// Whether the widget will be created as a [snap area].
+    ///
+    /// [snap area]: crate::doc::masonry_concepts#scroll-snapping
+    pub snap_area: bool,
 }
 
 // TODO - This is a simple state machine that lets users create WidgetPods
@@ -236,6 +240,14 @@ impl<W: Widget + ?Sized> NewWidget<W> {
     /// [focus scope]: crate::doc::masonry_concepts#focus-scopes
     pub fn with_focus_scope(mut self, focus_scope: bool) -> Self {
         self.options.focus_scope = focus_scope;
+        self
+    }
+
+    /// Set whether the widget will be created as a [snap area].
+    ///
+    /// [snap area]: crate::doc::masonry_concepts#scroll-snapping
+    pub fn with_snap_area(mut self, snap_area: bool) -> Self {
+        self.options.snap_area = snap_area;
         self
     }
 

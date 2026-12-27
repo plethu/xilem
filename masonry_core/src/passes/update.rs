@@ -1065,10 +1065,18 @@ pub(crate) struct ScrollRequest {
 
 impl ScrollRequest {
     /// Adds the room to each side of `rect`, or as much of it as a view of this size can show.
-    fn with_room(&self, rect: Rect, view: Size) -> Rect {
-        let across = ((view.width - rect.width()) / 2.).clamp(0., self.room);
-        let down = ((view.height - rect.height()) / 2.).clamp(0., self.room);
-        rect.inflate(across, down)
+    ///
+    /// The view keeps `padding` at each end, unless `rect` needs that.
+    fn with_room(&self, rect: Rect, view: Size, padding: Size) -> Rect {
+        let room = |length: f64, view: f64, padding: f64| {
+            let uncovered = view - 2. * padding;
+            let view = if length > uncovered { view } else { uncovered };
+            ((view - length) / 2.).clamp(0., self.room)
+        };
+        rect.inflate(
+            room(rect.width(), view.width, padding.width),
+            room(rect.height(), view.height, padding.height),
+        )
     }
 }
 
@@ -1120,7 +1128,7 @@ pub(crate) fn run_update_scroll_pass(root: &mut RenderRoot) {
 
             let to_border_box = ctx.widget_state.border_box_translation();
             let view = ctx.content_box().size();
-            let shown = request.with_room(rect, view);
+            let shown = request.with_room(rect, view, ctx.widget_state.scroll_padding);
             let event = Update::RequestPanToChild {
                 child,
                 rect: shown - to_border_box,
