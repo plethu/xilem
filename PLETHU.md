@@ -112,6 +112,9 @@ scrolling, has configurable overscan, and scrolls an item into view by understor
 enclosing `Portal`. Children outside the loaded range are stashed before removal, which fixes a
 panic when a list is laid out again after scrolling far.
 
+A descendant that asks to be scrolled to shows whole wherever the list is, in each direction.
+Upstream forgets how far the list is into its first row, and scrolls a reversed list the wrong way.
+
 ## Layout
 
 `FlexBasis::Length` gives a flex child a fixed basis. `FlexParams::with_shrink` gives up main-axis
