@@ -331,6 +331,17 @@ What a widget paints within its box isn't aligned either.
 [`PaintCtx::snap_rect`], [`PaintCtx::snap_edges`] and [`PaintCtx::snap_outline`] put lines and fills on device pixels.
 
 
+## Scroll snapping
+
+A widget can be marked as a snap area with [`NewWidget::with_snap_area`] or [`MutateCtx::set_snap_area`], such as each row of a list.
+A scrolling container around it, such as `Portal`, then comes to rest where an area starts rather than partway through one.
+
+Areas can be nested, such as the rows in a group and the group itself.
+The container rests at the innermost ones, and when it brings one into view, it also shows the start of the group around it if there's space.
+
+This is like CSS's `scroll-snap-align: start`, for the vertical axis.
+
+
 [`PaintCtx::snap_rect`]: crate::core::PaintCtx::snap_rect
 [`PaintCtx::snap_edges`]: crate::core::PaintCtx::snap_edges
 [`PaintCtx::snap_outline`]: crate::core::PaintCtx::snap_outline
@@ -340,6 +351,8 @@ What a widget paints within its box isn't aligned either.
 [`FocusChanged`]: crate::core::Update::FocusChanged
 [`Widget::accepts_focus`]: crate::core::Widget::accepts_focus
 [`Widget::direction_use`]: crate::core::Widget::direction_use
+[`NewWidget::with_snap_area`]: crate::core::NewWidget::with_snap_area
+[`MutateCtx::set_snap_area`]: crate::core::MutateCtx::set_snap_area
 [`EventCtx::request_focus`]: crate::core::EventCtx::request_focus
 [`Widget::on_pointer_event`]: crate::core::Widget::on_pointer_event
 [`UsesProperty`]: crate::core::UsesProperty

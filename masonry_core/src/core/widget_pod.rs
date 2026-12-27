@@ -95,6 +95,10 @@ pub struct WidgetOptions {
     /// Non-focusable widgets pass this flag down to their children.
     /// The first focusable widget will then be automatically focused.
     pub auto_focus: bool,
+    /// Whether the widget will be created as a [snap area].
+    ///
+    /// [snap area]: crate::doc::masonry_concepts#scroll-snapping
+    pub snap_area: bool,
 }
 
 // TODO - This is a simple state machine that lets users create WidgetPods
@@ -224,6 +228,14 @@ impl<W: Widget + ?Sized> NewWidget<W> {
     /// [text focus]: crate::doc::masonry_concepts#text-focus
     pub fn with_auto_focus(mut self, auto_focus: bool) -> Self {
         self.options.auto_focus = auto_focus;
+        self
+    }
+
+    /// Set whether the widget will be created as a [snap area].
+    ///
+    /// [snap area]: crate::doc::masonry_concepts#scroll-snapping
+    pub fn with_snap_area(mut self, snap_area: bool) -> Self {
+        self.options.snap_area = snap_area;
         self
     }
 

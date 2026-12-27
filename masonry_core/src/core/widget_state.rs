@@ -166,6 +166,8 @@ pub(crate) struct WidgetState {
     pub(crate) window_transform: Affine,
     /// Translation applied by scrolling, applied after applying `transform` to this widget.
     pub(crate) scroll_translation: Vec2,
+    /// Whether this widget is a [snap area](crate::doc::masonry_concepts#scroll-snapping).
+    pub(crate) is_snap_area: bool,
     /// The effective compose transform has changed because `transform`, `scroll_translation`, or
     /// `origin` has changed.
     pub(crate) transform_changed: bool,
@@ -354,6 +356,7 @@ impl WidgetState {
             propagates_pointer_interaction: true,
             accepts_focus: false,
             auto_focus: options.auto_focus,
+            is_snap_area: options.snap_area,
             accepts_focus_changed: false,
             accepts_text_input: false,
             ime_purpose: ImePurpose::Normal,

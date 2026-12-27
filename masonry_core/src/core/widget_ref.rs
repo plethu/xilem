@@ -69,6 +69,13 @@ impl<W: Widget + ?Sized> Deref for WidgetRef<'_, W> {
 // --- MARK: IMPLS
 
 impl<'w, W: Widget + ?Sized> WidgetRef<'w, W> {
+    /// Creates a reference to `widget`, for its own [`Widget::find_widget_under_pointer`].
+    ///
+    /// `ctx` must be the context that `widget` was given.
+    pub fn new(widget: &'w W, ctx: QueryCtx<'w>) -> Self {
+        Self { ctx, widget }
+    }
+
     /// Gets a [`QueryCtx`] with information about the current widget.
     pub fn ctx(&self) -> &'_ QueryCtx<'w> {
         &self.ctx

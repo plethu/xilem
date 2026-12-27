@@ -21,9 +21,9 @@ use tree_arena::{ArenaMut, ArenaMutList, ArenaRefList};
 use crate::app::{MutateCallback, RenderRootSignal, RenderRootState};
 use crate::core::{
     AllowRawMut, BrushIndex, ClassSet, ErasedAction, FromDynWidget, NewWidget, PropertiesMut,
-    PropertiesRef, PropertyArena, PropertyCache, PropertyStackId, ResizeDirection, SubwindowId,
-    SubwindowType, TimerKey, Widget, WidgetArenaNode, WidgetId, WidgetMut, WidgetPod, WidgetRef,
-    WidgetState,
+    PropertiesRef, PropertyArena, PropertyCache, PropertyStackId, ResizeDirection, SnapArea,
+    SubwindowId, SubwindowType, TimerKey, Widget, WidgetArenaNode, WidgetId, WidgetMut, WidgetPod,
+    WidgetRef, WidgetState, collect_snap_areas, layout_transform,
 };
 use crate::kurbo::{Affine, Axis, Insets, Point, Rect, Size, Vec2};
 use crate::layout::{LayoutSize, LenDef, Length, PixelGrid, SizeDef};
@@ -1200,6 +1200,28 @@ impl LayoutCtx<'_> {
         self.get_child_state(child).layout_border_box_size
     }
 
+    /// Returns the [snap areas] in the given child, in tree order and in the child's border-box
+    /// coordinate space.
+    ///
+    /// An area that holds others is left out, and is the [`group`](SnapArea::group) of those.
+    ///
+    /// # Panics
+    ///
+    /// This method will panic if [`LayoutCtx::run_layout`] has not been called yet for
+    /// the child.
+    ///
+    /// [snap areas]: crate::doc::masonry_concepts#scroll-snapping
+    #[track_caller]
+    pub fn child_snap_areas(&self, child: &WidgetPod<impl Widget + ?Sized>) -> Vec<SnapArea> {
+        self.assert_layout_done(child, "child_snap_areas");
+        let mut areas = Vec::new();
+        if let Some(node) = self.children.item(child.id()) {
+            let to_child = layout_transform(&node.item.state).inverse();
+            collect_snap_areas(node, to_child, None, &mut areas);
+        }
+        areas
+    }
+
     /// Sets the widget's clip path in the widget's content-box coordinate space.
     ///
     /// A widget's clip path will have two effects:
@@ -1870,6 +1892,16 @@ impl_context_method!(
         pub fn set_disabled(&mut self, disabled: bool) {
             self.widget_state.needs_update_disabled = true;
             self.widget_state.is_explicitly_disabled = disabled;
+        }
+
+        /// Sets whether this widget is a [snap area].
+        ///
+        /// [snap area]: crate::doc::masonry_concepts#scroll-snapping
+        pub fn set_snap_area(&mut self, snap_area: bool) {
+            if self.widget_state.is_snap_area != snap_area {
+                self.widget_state.is_snap_area = snap_area;
+                self.request_layout();
+            }
         }
 
         /// Sets the local transform for this widget.
