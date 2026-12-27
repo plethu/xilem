@@ -131,6 +131,13 @@ Around it:
 Drop the rounding when upstream has its own. The borders and the three `PaintCtx` methods need only the
 scale factor, and can stay or go apart from it.
 
+## A row that turns into a column
+
+`RowOrColumn`, with the view `row_or_column`, places its children in a row of equal widths, or in a
+column if one of them wouldn't fit in its share. The buttons of a dialog need it, as a translation or
+a larger font can make them too long for a row. Upstream's `Flex` doesn't wrap, and wrapping would
+leave them at different widths. Drop it if upstream gets a container that does this.
+
 ## Keyed child reconciliation
 
 `keyed_flex`, `keyed_flex_row`, and `keyed_flex_col` in `xilem_masonry` reconcile dynamic child
