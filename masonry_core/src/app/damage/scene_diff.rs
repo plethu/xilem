@@ -116,6 +116,24 @@ impl Token<'_> {
     fn is_draw(&self) -> bool {
         matches!(self.command, Command::Draw(_))
     }
+
+    /// How many more clips and groups are open after this command than before it.
+    fn depth_change(&self) -> isize {
+        match self.command {
+            Command::PushClip(_) | Command::PushGroup(_) => 1,
+            Command::PopClip | Command::PopGroup => -1,
+            Command::Draw(_) | Command::PushContext(_) | Command::PopContext => 0,
+        }
+    }
+}
+
+/// The fewest clips and groups open anywhere in `tokens`, and those open at their end, both
+/// relative to their start.
+fn depths(tokens: &[Token<'_>]) -> (isize, isize) {
+    tokens.iter().fold((0, 0), |(lowest, depth), token| {
+        let depth = depth + token.depth_change();
+        (lowest.min(depth), depth)
+    })
 }
 
 /// Reduces a scene to tokens, computing each command's clipped effect.
@@ -199,7 +217,8 @@ pub(crate) fn scene_bounds(scene: &Scene) -> Option<Rect> {
 ///
 /// The common prefix and suffix are skipped. If the remaining commands have the same clip and
 /// group structure, draws are matched in order within each structural segment, and only unmatched
-/// draws are damaged; otherwise every remaining command is.
+/// draws are damaged; otherwise every remaining command is, with the part of the common suffix
+/// that is inside a clip or group that differs.
 fn diff_tokens(old: &Scene, a: &[Token<'_>], new: &Scene, b: &[Token<'_>]) -> Option<Rect> {
     let eq = |i: usize, j: usize| same(old, &a[i], new, &b[j]);
 
@@ -227,7 +246,22 @@ fn diff_tokens(old: &Scene, a: &[Token<'_>], new: &Scene, b: &[Token<'_>]) -> Op
 
     let mut damage = None;
     if !same_structure {
-        for token in a[mid_a].iter().chain(&b[mid_b]) {
+        // Common commands after the difference draw something else while they are inside a clip or
+        // group that differs.
+        let (lowest_a, mut depth) = depths(&a[mid_a.clone()]);
+        let (lowest_b, _) = depths(&b[mid_b.clone()]);
+        let shared = lowest_a.min(lowest_b);
+        let affected = a[mid_a.end..]
+            .iter()
+            .take_while(|token| {
+                let inside = depth > shared;
+                depth += token.depth_change();
+                inside
+            })
+            .count();
+        let changed_a = &a[mid_a.start..mid_a.end + affected];
+        let changed_b = &b[mid_b.start..mid_b.end + affected];
+        for token in changed_a.iter().chain(changed_b) {
             damage = union(damage, token.effect);
         }
         return damage;
@@ -356,6 +390,73 @@ mod tests {
         }
         // Every line is now clipped: the whole content changes.
         assert_eq!(diff(&old, &new).unwrap(), Rect::new(0., 0., 100., 190.));
+    }
+
+    /// A line, a second line over it that is cut off at `cut`, and a third.
+    fn cut_off(cut: f64) -> Scene {
+        let mut scene = Scene::new();
+        let mut painter = Painter::new(&mut scene);
+        painter.fill_rect(Rect::new(0., 0., 100., 10.), RED);
+        painter.push_fill_clip(Rect::new(0., 0., cut, 10.));
+        painter.fill_rect(Rect::new(0., 0., 100., 10.), BLUE);
+        painter.pop_clip();
+        painter.fill_rect(Rect::new(0., 20., 100., 30.), RED);
+        scene
+    }
+
+    #[test]
+    fn a_changed_clip_damages_what_it_clips() {
+        assert_eq!(
+            diff(&cut_off(40.), &cut_off(60.)).unwrap(),
+            Rect::new(0., 0., 60., 10.)
+        );
+        assert_eq!(
+            diff(&cut_off(60.), &cut_off(40.)).unwrap(),
+            Rect::new(0., 0., 60., 10.)
+        );
+    }
+
+    #[test]
+    fn a_changed_group_damages_what_is_in_it() {
+        let faded = |alpha: f32| {
+            let mut scene = Scene::new();
+            let mut painter = Painter::new(&mut scene);
+            let group = GroupRef {
+                composite: Composite::new(BlendMode::default(), alpha),
+                ..GroupRef::new()
+            };
+            painter.with_group(group, |painter| {
+                painter.fill_rect(Rect::new(10., 10., 20., 20.), RED);
+            });
+            painter.fill_rect(Rect::new(0., 40., 100., 50.), RED);
+            scene
+        };
+        assert_eq!(
+            diff(&faded(1.), &faded(0.5)).unwrap(),
+            Rect::new(10., 10., 20., 20.)
+        );
+    }
+
+    #[test]
+    fn a_draw_that_changes_clip_is_damaged() {
+        let scene = |second_clip: bool| {
+            let mut scene = Scene::new();
+            let mut painter = Painter::new(&mut scene);
+            painter.push_fill_clip(Rect::new(0., 0., 100., 10.));
+            painter.fill_rect(Rect::new(0., 0., 20., 10.), RED);
+            if second_clip {
+                painter.pop_clip();
+                painter.push_fill_clip(Rect::new(0., 0., 100., 30.));
+            }
+            painter.fill_rect(Rect::new(50., 0., 80., 40.), BLUE);
+            painter.pop_clip();
+            painter.fill_rect(Rect::new(0., 60., 100., 70.), RED);
+            scene
+        };
+        assert_eq!(
+            diff(&scene(false), &scene(true)).unwrap(),
+            Rect::new(50., 0., 80., 30.)
+        );
     }
 
     #[test]
