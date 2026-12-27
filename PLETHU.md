@@ -197,6 +197,9 @@ the target has there. Upstream asks for the place it would have without the inne
 for its content: upstream's jumps to the start when Tab stops on its scroll bar. Whoever handles
 the update matches on `RequestPanToChild { rect, .. }` instead of `RequestPanToChild(rect)`.
 
+What is scrolled to also shows whole in a view whose padding ends within a pixel. A request from a
+widget that is removed before it is scrolled to is skipped; upstream panics.
+
 ## Focus by direction
 
 `RenderRoot::focus_toward` moves the focus up, down, left or right, for a game controller, a TV
