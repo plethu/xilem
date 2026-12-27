@@ -1,7 +1,7 @@
 // Copyright 2026 the Xilem Authors
 // SPDX-License-Identifier: Apache-2.0
 
-use kurbo::{Point, Rect, Size, Vec2};
+use kurbo::{Insets, Point, Rect, Size, Vec2};
 
 /// How far apart two coordinates can be and still count as the same place, in device pixels.
 const TOLERANCE: f64 = 1e-6;
@@ -71,6 +71,20 @@ impl PixelGrid {
         Rect::from_points(corner(rect.origin()), corner(Point::new(rect.x1, rect.y1)))
     }
 
+    /// How far the edges of `rect` are from the whole pixels inside of it.
+    pub(crate) fn insets_to_whole(self, rect: Rect) -> Insets {
+        let after = |edge: f64| {
+            let pixels = edge * self.pixels_per_unit;
+            ((pixels - TOLERANCE).ceil() - pixels).max(0.) / self.pixels_per_unit
+        };
+        Insets::new(
+            after(rect.x0),
+            after(rect.y0),
+            after(-rect.x1),
+            after(-rect.y1),
+        )
+    }
+
     /// Returns whether `length` is less than a device pixel, in either direction.
     pub(crate) fn is_within_a_pixel(self, length: f64) -> bool {
         length.abs() * self.pixels_per_unit < 1. - TOLERANCE
@@ -82,6 +96,15 @@ mod tests {
     use super::*;
 
     const SCALES: [f64; 6] = [0.75, 1., 1.07, 1.25, 1.5, 2.];
+
+    #[test]
+    fn insets_reach_the_whole_pixels_inside() {
+        let insets = PixelGrid::new(2.).insets_to_whole(Rect::new(7.2, 3., 10.6, 9.));
+        let insets = [insets.x0, insets.y0, insets.x1, insets.y1];
+        for (inset, expected) in insets.into_iter().zip([0.3, 0., 0.1, 0.]) {
+            assert!((inset - expected).abs() < 1e-9, "{insets:?}");
+        }
+    }
 
     #[test]
     fn edges_meant_for_one_place_share_a_pixel() {

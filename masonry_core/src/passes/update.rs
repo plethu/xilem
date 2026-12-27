@@ -1097,6 +1097,10 @@ pub(crate) fn run_update_scroll_pass(root: &mut RenderRoot) {
 
     let scroll_requests = std::mem::take(&mut root.global_state.scroll_requests);
     for request in scroll_requests {
+        // It may have been removed since.
+        if !root.widget_arena.has(request.target) {
+            continue;
+        }
         let grid = PixelGrid::new(root.global_state.scale_factor);
         // Where layout puts the target in the window.
         let mut position = get_id_path(root, Some(request.target))
@@ -1120,7 +1124,9 @@ pub(crate) fn run_update_scroll_pass(root: &mut RenderRoot) {
 
             let to_border_box = ctx.widget_state.border_box_translation();
             let view = ctx.content_box().size();
-            let shown = request.with_room(rect, view);
+            // Padding can end within a pixel, and the target would be cut off there.
+            let shown = request.with_room(rect, view)
+                + grid.insets_to_whole(ctx.widget_state.content_box());
             let event = Update::RequestPanToChild {
                 child,
                 rect: shown - to_border_box,

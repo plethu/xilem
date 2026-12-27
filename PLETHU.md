@@ -73,11 +73,12 @@ Parley's `PlainEditor` over a parallel editor.
 
 ## Portals and scrolling
 
-`Portal` keeps its scroll bars where a new layout would put them, however it was scrolled, and finite
-along an axis with nothing to scroll. It can leave the Tab order (`focusable`), keeps `scroll_y`
-current for assistive technology, and with `content_fits` sizes its content to the view (#17 tracks
-the overlap with Writer's `FitContent`). `ScrollThumbColor` replaces the scroll bar colour constants
-so dark themes don't get a white thumb.
+`Portal` keeps its scroll bars where a new layout would put them, however it was scrolled, and
+finite along an axis with nothing to scroll. It can leave the Tab order (`focusable`), keeps
+`scroll_y` current for assistive technology, and with `content_fits` sizes its content to the view
+(#17 tracks the overlap with Writer's `FitContent`). `ScrollThumbColor` replaces the scroll bar
+colour constants so dark themes don't get a white thumb. The thumb of a bar that is too short for it
+is half of the bar, so that it can be dragged; upstream's runs out of the bar.
 
 ## Buttons and choice controls
 
@@ -199,6 +200,9 @@ the target has there. Upstream asks for the place it would have without the inne
 `Update::RequestPanToChild` also says through which child the request comes. A `Portal` scrolls only
 for its content: upstream's jumps to the start when Tab stops on its scroll bar. Whoever handles
 the update matches on `RequestPanToChild { rect, .. }` instead of `RequestPanToChild(rect)`.
+
+What is scrolled to also shows whole in a view whose padding ends within a pixel. A request from a
+widget that is removed before it is scrolled to is skipped; upstream panics.
 
 ## Focus by direction
 

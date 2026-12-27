@@ -83,8 +83,8 @@ impl ScrollBar {
 
     /// Returns `(cursor_length, empty_space_length)`.
     ///
-    /// `cursor_Length` is guaranteed to be at least `min_length`
-    /// and the remainder of the layout length is `empty_space_length`.
+    /// `cursor_Length` is guaranteed to be at least `min_length`, or half of a bar that is
+    /// too short for it, and the remainder of the layout length is `empty_space_length`.
     fn lengths(&self, layout_size: Size, min_length: f64) -> (f64, f64) {
         let size_ratio = if self.content_size != 0. {
             self.portal_size / self.content_size
@@ -93,8 +93,9 @@ impl ScrollBar {
         };
         let size_ratio = size_ratio.clamp(0.0, 1.0);
 
-        let cursor_length = (size_ratio * layout_size.get_coord(self.axis)).max(min_length);
-        let empty_space_length = layout_size.get_coord(self.axis) - cursor_length;
+        let length = layout_size.get_coord(self.axis);
+        let cursor_length = (size_ratio * length).max(min_length.min(length / 2.));
+        let empty_space_length = length - cursor_length;
 
         (cursor_length, empty_space_length)
     }
@@ -461,16 +462,22 @@ impl Widget for ScrollBar {
             } else {
                 cursor_padding + scrollbar_width / 2.
             };
-        // The thumb and its edge, which is centered on its sides, stay clear of the outline.
+        // The thumb and its edge, which is centered on its sides, stay clear of the outline,
+        // by as many device pixels on each side.
         let line = match outline.inside_length(ctx, border_color) {
             0. => 0.,
-            length => length + edge_width / 2.,
+            length => (length * ctx.scale_factor()).round() / ctx.scale_factor() + edge_width / 2.,
         };
-        let (inset_x0, inset_y0) = self.axis.pack_xy(line, inset_start.max(line));
-        let (inset_x1, inset_y1) = self.axis.pack_xy(line, cursor_padding.max(line));
-        let cursor_rect = self
-            .cursor_rect(size, cursor_min_length)
-            .inset((-inset_x0, -inset_y0, -inset_x1, -inset_y1));
+        let cursor_rect = self.cursor_rect(size, cursor_min_length);
+        // A wide outline would turn the thumb inside out. This leaves some of it.
+        let room = |axis| (cursor_rect.size().get_coord(axis) / 2. - edge_width).max(0.);
+        let line_along = line.min(room(self.axis));
+        let line_across = line.min(room(self.axis.cross()));
+        let (inset_x0, inset_y0) = self.axis.pack_xy(line_along, inset_start.max(line_across));
+        let (inset_x1, inset_y1) = self
+            .axis
+            .pack_xy(line_along, cursor_padding.max(line_across));
+        let cursor_rect = cursor_rect.inset((-inset_x0, -inset_y0, -inset_x1, -inset_y1));
         let (cursor_rect, edge_width) = ctx.snap_outline(cursor_rect, edge_width);
         let cursor_rect = cursor_rect.to_rounded_rect(radius);
 
@@ -563,10 +570,11 @@ mod tests {
     use super::*;
     use crate::core::FocusDirection::{Down, Left, Right, Up};
     use crate::core::keyboard::{Key, NamedKey};
+    use crate::core::pointer::PointerButton;
     use crate::core::{NewWidget, PropertyStack, TextEvent};
-    use crate::palette::css::BLUE;
+    use crate::palette::css::{BLACK, BLUE};
     use crate::properties::Dimensions;
-    use crate::testing::{TestHarness, assert_render_snapshot};
+    use crate::testing::{TestHarness, TestHarnessParams, assert_render_snapshot};
     use crate::tests::has_pixels;
     use crate::theme::test_property_set;
 
@@ -699,6 +707,77 @@ mod tests {
         // The line is set for every state.
         harness.clear_focus();
         assert!(render_all(&mut harness) == hidden);
+    }
+
+    const LINE_COLOR: [u8; 4] = [0, 0, 255, 255];
+    const BLACK_PIXEL: [u8; 4] = [0, 0, 0, 255];
+
+    /// The middle row and column of a focused bar that is shown whole, `line` wide in blue.
+    fn focused_bar(size: (u32, u32), line: Length, scale: f64) -> [Vec<[u8; 4]>; 2] {
+        let line = Outline::Line {
+            width: line,
+            radius: Length::ZERO,
+            color: BLUE,
+        };
+        let widget = NewWidget::new(ScrollBar::new(Axis::Vertical, 200., 200.))
+            .with_props((Dimensions::STRETCH, line));
+        let params = TestHarnessParams::default()
+            .with_size(size)
+            .with_scale(scale)
+            .with_background(BLACK);
+        let mut harness = TestHarness::create_with(test_property_set(), widget, params);
+        harness.focus_on(harness.root_tag());
+        let image = harness.render();
+        let row = (0..image.width()).map(|x| image.get_pixel(x, image.height() / 2).0);
+        let column = (0..image.height()).map(|y| image.get_pixel(image.width() / 2, y).0);
+        [row.collect(), column.collect()]
+    }
+
+    #[test]
+    fn the_gap_between_thumb_and_line_is_even() {
+        if !has_pixels() {
+            return;
+        }
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            for pixels in focused_bar((12, 100), 2.px(), scale) {
+                let gap = |pixels: &mut dyn Iterator<Item = &[u8; 4]>| {
+                    pixels
+                        .skip_while(|pixel| **pixel == LINE_COLOR)
+                        .take_while(|pixel| **pixel == BLACK_PIXEL)
+                        .count()
+                };
+                let (before, after) = (gap(&mut pixels.iter()), gap(&mut pixels.iter().rev()));
+                assert_eq!(before, after, "at {scale}");
+                assert!(before > 0, "at {scale}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_thumb_is_not_painted_over_a_wide_line() {
+        if !has_pixels() {
+            return;
+        }
+        for pixels in focused_bar((12, 12), 9.px(), 1.) {
+            assert_eq!(pixels[..4], [LINE_COLOR; 4], "{pixels:?}");
+            assert_eq!(pixels[8..], [LINE_COLOR; 4], "{pixels:?}");
+        }
+    }
+
+    #[test]
+    fn the_thumb_of_a_short_bar_can_be_dragged() {
+        let widget = NewWidget::new(ScrollBar::new(Axis::Vertical, 30., 600.));
+        let mut harness = TestHarness::create_with_size(test_property_set(), widget, (12, 30));
+        let progress = |harness: &TestHarness<ScrollBar>| {
+            harness.get_widget(harness.root_tag()).cursor_progress()
+        };
+        harness.mouse_move((6., 5.));
+        harness.mouse_button_press(Some(PointerButton::Primary));
+        assert_eq!(progress(&harness), 0., "it took hold of the thumb");
+        harness.mouse_move((6., 12.5));
+        assert_eq!(progress(&harness), 0.5);
+        harness.mouse_move((6., 29.));
+        assert_eq!(progress(&harness), 1.);
     }
 
     #[test]

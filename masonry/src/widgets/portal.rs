@@ -903,10 +903,10 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::WidgetTag;
     use crate::core::keyboard::{Key, NamedKey};
+    use crate::core::{CollectionWidget, WidgetTag};
     use crate::layout::AsUnit;
-    use crate::properties::{Dimensions, Gap};
+    use crate::properties::{BorderWidth, Dimensions, Gap, Padding};
     use crate::testing::{ModularWidget, TestHarness, TestHarnessParams, assert_render_snapshot};
     use crate::theme::test_property_set;
     use crate::widgets::{Button, Flex, SizedBox};
@@ -1098,6 +1098,14 @@ mod tests {
     /// Where the widget is drawn in the window, from its top to its bottom.
     fn drawn_at(ctx: &QueryCtx<'_>) -> Range<f64> {
         let rect = ctx.window_transform().transform_rect_bbox(ctx.border_box());
+        rect.y0..rect.y1
+    }
+
+    /// Where the inside of the widget is in the window, from its top to its bottom.
+    fn content_drawn_at(ctx: &QueryCtx<'_>) -> Range<f64> {
+        let rect = ctx
+            .window_transform()
+            .transform_rect_bbox(ctx.content_box());
         rect.y0..rect.y1
     }
 
@@ -1335,6 +1343,71 @@ mod tests {
 
     fn block(height: f64) -> NewWidget<SizedBox> {
         SizedBox::empty().size(40.px(), height.px()).prepare()
+    }
+
+    #[test]
+    fn a_widget_can_be_removed_right_after_it_asked_to_be_scrolled_to() {
+        let leaving = WidgetTag::unique();
+        let asks = ModularWidget::new(()).access_event_fn(|_, ctx, _, _| {
+            ctx.request_scroll_to_this();
+        });
+        let rows = Flex::column().with_fixed(asks.prepare().with_tag(leaving));
+        let rows = rows.prepare();
+        let rows_id = rows.id();
+        let removes = ModularWidget::new_parent(rows).access_event_fn(move |_, ctx, _, _| {
+            ctx.mutate_later(rows_id, |mut rows| {
+                Flex::remove(&mut rows.downcast(), 0);
+            });
+        });
+        let view = Portal::new(removes.prepare()).prepare();
+        let mut harness = TestHarness::create(test_property_set(), view);
+        let target = harness.get_widget(leaving).id();
+        harness.process_access_event(accesskit::ActionRequest {
+            action: accesskit::Action::Click,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: target.to_raw().into(),
+            data: None,
+        });
+        assert!(harness.try_get_widget_with_id(target).is_none());
+    }
+
+    #[test]
+    fn padding_that_ends_within_a_pixel_cuts_off_nothing() {
+        for scale in [1., 1.25, 1.5] {
+            let tags = [(); 6].map(|_| WidgetTag::unique());
+            let rows = tags.iter().fold(Flex::column(), |rows, tag| {
+                let button = Button::with_text("go").prepare().with_tag(*tag);
+                rows.with_fixed(button.with_props(Dimensions::fixed(60.px(), 30.px())))
+            });
+            let inner = Portal::new(rows.prepare()).constrain_horizontal(true);
+            let inner_tag = WidgetTag::unique();
+            let inner = inner.prepare().with_tag(inner_tag).with_props((
+                Dimensions::fixed(90.px(), 80.4.px()),
+                Padding::all(7.3.px()),
+                BorderWidth::all(2.px()),
+            ));
+            let mut harness = show_in_outer_view(inner, 60, scale);
+            harness.edit_root_widget(|mut outer| {
+                outer.insert_prop(Padding::all(3.7.px()));
+            });
+            let outer_tag = harness.root_tag();
+
+            // The first and the last can't be scrolled any further from the padding.
+            let between = &tags[1..tags.len() - 1];
+            for tag in between.iter().chain(between.iter().rev()) {
+                harness.scroll_into_view(*tag);
+                let row = drawn_at(harness.get_widget(*tag).ctx());
+                for view in [
+                    content_drawn_at(harness.get_widget(inner_tag).ctx()),
+                    content_drawn_at(harness.get_widget(outer_tag).ctx()),
+                ] {
+                    assert!(
+                        view.start < row.start + 1e-6 && row.end - 1e-6 < view.end,
+                        "{row:?} in {view:?} at {scale}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
