@@ -1796,6 +1796,11 @@ impl_context_method!(
                 if global_state.focus_anchor == Some(state.id) {
                     global_state.focus_anchor = Some(parent_state.id);
                 }
+                // The same goes for what a dialog gives the focus back to, up to another dialog.
+                let heir = (!state.is_focus_scope).then_some(parent_state.id);
+                for scope in &mut global_state.focus_scopes {
+                    scope.replace_return_to(state.id, heir);
+                }
 
                 global_state.scene_cache.remove(&state.id);
                 global_state.damage.removed(state.paint_record.as_ref());
@@ -1829,6 +1834,16 @@ impl_context_method!(
         pub fn set_disabled(&mut self, disabled: bool) {
             self.widget_state.needs_update_disabled = true;
             self.widget_state.is_explicitly_disabled = disabled;
+        }
+
+        /// Sets whether this widget is a [focus scope].
+        ///
+        /// [focus scope]: crate::doc::masonry_concepts#focus-scopes
+        pub fn set_focus_scope(&mut self, focus_scope: bool) {
+            if self.widget_state.is_focus_scope != focus_scope {
+                self.widget_state.is_focus_scope = focus_scope;
+                self.widget_state.needs_update_focusable = true;
+            }
         }
 
         /// Sets the local transform for this widget.

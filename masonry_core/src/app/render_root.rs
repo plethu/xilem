@@ -18,7 +18,7 @@ use tree_arena::{ArenaMut, TreeArena};
 use understory_timing::{TimerId, TimerInstant, TimerQueue};
 
 use crate::app::RenderRootSignal::UnhandledTextEvent;
-use crate::app::focus_toward::{Next, find_next};
+use crate::app::focus_toward::{Next, find_next, first_stop};
 use crate::app::subwindow_stack::SubwindowStack;
 use crate::app::{DamageTracker, FocusOutcome, FocusStep, VisualLayerPlan};
 use crate::core::keyboard::Key;
@@ -42,7 +42,7 @@ use crate::passes::mutate::{mutate_widget, run_mutate_pass};
 use crate::passes::paint::run_paint_pass;
 use crate::passes::timers::{duration_to_timer_ticks, run_timers_pass};
 use crate::passes::update::{
-    find_first_focusable, get_id_path, run_update_disabled_pass, run_update_focus_pass,
+    FocusScope, get_id_path, run_update_disabled_pass, run_update_focus_pass,
     run_update_focusable_pass, run_update_fonts_pass, run_update_pointer_pass,
     run_update_props_pass, run_update_scroll_pass, run_update_stashed_pass,
     run_update_widget_tree_pass,
@@ -117,6 +117,15 @@ pub(crate) struct RenderRootState {
     ///
     /// This is used to pick the focused widget on Tab events.
     pub(crate) focus_anchor: Option<WidgetId>,
+
+    /// The [focus scopes](crate::doc::masonry_concepts#focus-scopes), the last opened last. That one
+    /// is open; those below may have been disabled since.
+    pub(crate) focus_scopes: Vec<FocusScope>,
+
+    /// Whether all of these have closed while what they give the focus back to was disabled.
+    ///
+    /// It gets the focus once it is enabled, unless there is any input before that.
+    pub(crate) focus_is_owed: bool,
 
     /// Widget which will get text events if no widget is focused.
     pub(crate) focus_fallback: Option<WidgetId>,
@@ -420,6 +429,8 @@ impl RenderRoot {
                 focus_into_view: false,
                 direction_kept_by: None,
                 focus_anchor: None,
+                focus_scopes: Vec::new(),
+                focus_is_owed: false,
                 focus_fallback: None,
                 focus_subtree_pending: Vec::new(),
                 window_focused: true,
@@ -1116,6 +1127,44 @@ impl RenderRoot {
         !state.is_stashed && !state.is_disabled
     }
 
+    /// The [focus scope](crate::doc::masonry_concepts#focus-scopes) that the keyboard is kept in.
+    pub(crate) fn focus_scope(&self) -> Option<WidgetId> {
+        let scope = self.global_state.focus_scopes.last()?;
+        Some(scope.widget)
+    }
+
+    /// The subwindows on top of the one that `id` is in, the lowest first.
+    ///
+    /// A menu opened from a dialog is in one of them, so they count as part of its focus scope.
+    pub(crate) fn subwindows_over(&self, id: WidgetId) -> Vec<WidgetId> {
+        let mut subwindows = self.subwindow_root_ids();
+        let own = subwindows.iter().position(|&root| self.is_within(id, root));
+        subwindows.split_off(own.map_or(subwindows.len(), |own| own + 1))
+    }
+
+    /// Whether `id` is in a subwindow on top of the one that `scope` is in.
+    pub(crate) fn is_over(&self, id: WidgetId, scope: WidgetId) -> bool {
+        let subwindows = self.subwindows_over(scope);
+        subwindows.iter().any(|&root| self.is_within(id, root))
+    }
+
+    pub(crate) fn accepts_focus(&self, id: WidgetId) -> bool {
+        let node = self.widget_arena.nodes.find(id);
+        node.is_some_and(|node| node.item.state.accepts_focus)
+    }
+
+    /// Forgets what the focus would have been given back to, as whoever uses the app has moved on.
+    pub(crate) fn drop_owed_focus(&mut self) {
+        if std::mem::take(&mut self.global_state.focus_is_owed) {
+            self.global_state.focus_scopes.clear();
+        }
+    }
+
+    /// Whether `ancestor` holds `id`, or is that widget.
+    pub(crate) fn is_within(&self, id: WidgetId, ancestor: WidgetId) -> bool {
+        get_id_path(self, Some(id)).contains(&ancestor)
+    }
+
     /// Returns the [`WidgetId`] of the [focused widget](crate::doc::masonry_concepts#text-focus).
     pub fn focused_widget(&self) -> Option<WidgetId> {
         self.global_state.focused_widget
@@ -1136,6 +1185,7 @@ impl RenderRoot {
         {
             return false;
         }
+        self.drop_owed_focus();
         self.global_state.next_focused_widget = id;
         self.global_state.focus_anchor = id;
         self.run_rewrite_passes();
@@ -1150,8 +1200,9 @@ impl RenderRoot {
     /// the same row. A scrolling area is gone through, and scrolled to its end, before the focus
     /// leaves it. A widget can also [keep the direction for itself](Widget::direction_use).
     ///
-    /// Only a new press goes round from one end of a row or column to the other, or starts to work
-    /// a widget that keeps the direction. One that is [held](FocusStep::repeat) stops there.
+    /// Only a new press goes round from one end of a row or column to the other, leads from a widget
+    /// that lies over another one to that one, or starts to work a widget that keeps the direction.
+    /// One that is [held](FocusStep::repeat) stops there.
     ///
     /// Which input stands for a direction, and how fast it repeats, is for the caller to choose.
     /// The caller should also decide whether a widget that [accepts text input] gets the arrow
@@ -1161,16 +1212,24 @@ impl RenderRoot {
     pub fn focus_toward(&mut self, step: impl Into<FocusStep>) -> FocusOutcome {
         let step = step.into();
         let _span = info_span!("focus_toward").entered();
+        self.drop_owed_focus();
 
         let kept_by = self.global_state.direction_kept_by.take();
         let focused = self.global_state.focused_widget;
         let anchor = self.global_state.focus_anchor;
         let from = focused.or(anchor).filter(|&id| self.has_widget(id));
-        if let Some(within) = step.within
+        // From a subwindow over the scope, the step stays in that subwindow.
+        let is_over = |scope| from.is_some_and(|from| self.is_over(from, scope));
+        let scope = self.focus_scope().filter(|&scope| !is_over(scope));
+        let within = match (step.within, scope) {
+            (Some(within), Some(scope)) if !self.is_within(scope, within) => Some(within),
+            (within, scope) => scope.or(within),
+        };
+        if let Some(within) = within
             && self.has_widget(within)
-            && !get_id_path(self, from).contains(&within)
+            && from.is_none_or(|from| !self.is_within(from, within))
         {
-            let Some(first) = find_first_focusable(self, &[], within, true) else {
+            let Some(first) = first_stop(self, within) else {
                 return FocusOutcome::Unmoved;
             };
             self.move_focus_into_view(first);
@@ -1201,7 +1260,7 @@ impl RenderRoot {
             }
         }
 
-        match find_next(self, from, step) {
+        match find_next(self, from, step, within) {
             Some(Next::Focus(id)) => {
                 self.move_focus_into_view(id);
                 FocusOutcome::Moved(id)

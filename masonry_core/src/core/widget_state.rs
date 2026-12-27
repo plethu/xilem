@@ -179,6 +179,8 @@ pub(crate) struct WidgetState {
     /// Unlike `accepts_focus`, this is mutable after creation (e.g. via
     /// [`MutateCtx::set_auto_focus`](crate::core::MutateCtx::set_auto_focus)).
     pub(crate) auto_focus: bool,
+    /// Whether this widget is a [focus scope](crate::doc::masonry_concepts#focus-scopes).
+    pub(crate) is_focus_scope: bool,
     /// The widget called `accepts_focus_changed`, so `accepts_focus` must be re-read.
     pub(crate) accepts_focus_changed: bool,
 
@@ -339,6 +341,7 @@ impl WidgetState {
             propagates_pointer_interaction: true,
             accepts_focus: false,
             auto_focus: options.auto_focus,
+            is_focus_scope: options.focus_scope,
             accepts_focus_changed: false,
             accepts_text_input: false,
             ime_purpose: ImePurpose::Normal,

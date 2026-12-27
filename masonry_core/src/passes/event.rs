@@ -155,6 +155,10 @@ pub(crate) fn run_on_pointer_event_pass(root: &mut RenderRoot, event: &PointerEv
         pointer_event_short_name(event)
     );
 
+    if matches!(event, PointerEvent::Down { .. }) {
+        root.drop_owed_focus();
+    }
+
     let event_pos = try_event_position(event).map(|p| p.to_logical(root.global_state.scale_factor));
 
     if event_pos != root.global_state.last_mouse_pos {
@@ -315,6 +319,15 @@ pub(crate) fn run_on_text_event_pass(root: &mut RenderRoot, event: &TextEvent) -
         root.global_state.window_focused = *focused;
     }
 
+    let is_input = match event {
+        TextEvent::Keyboard(key) => key.state == KeyState::Down,
+        TextEvent::Ime(Ime::Commit(_)) | TextEvent::ClipboardPaste(_) => true,
+        TextEvent::Ime(_) | TextEvent::WindowFocusChange(_) => false,
+    };
+    if is_input {
+        root.drop_owed_focus();
+    }
+
     let target = root.global_state.focused_widget.or_else(|| {
         if let Some(focus_fallback) = root.global_state.focus_fallback
             && root.is_still_interactive(focus_fallback)
@@ -390,6 +403,10 @@ pub(crate) fn run_on_access_event_pass(
 ) -> Handled {
     let _span = info_span!("access_event").entered();
     trace!("Running ON_ACCESS_EVENT pass with {}", event.short_name());
+
+    if event.action == accesskit::Action::Click {
+        root.drop_owed_focus();
+    }
 
     let skip_if_disabled = true;
     let mut handled = run_event_pass(

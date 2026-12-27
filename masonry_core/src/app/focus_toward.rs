@@ -11,7 +11,7 @@ use crate::app::RenderRoot;
 use crate::core::keyboard::NamedKey;
 use crate::core::{DirectionUse, FocusDirection, Handled, Widget, WidgetId, WidgetRef};
 use crate::kurbo::{Axis, Point, Rect, Vec2};
-use crate::passes::update::get_id_path;
+use crate::passes::update::{find_first_focusable, get_id_path};
 
 /// How far past what a scrolling area shows to look for a widget before scrolling, in logical
 /// pixels. This is as far as one step scrolls it.
@@ -38,12 +38,15 @@ pub struct FocusStep {
     /// shared window.
     ///
     /// The first widget in it gets the focus if that is somewhere else. If `None`, the focus stays
-    /// in its subwindow.
+    /// in its subwindow, or in the last open [focus scope]. A scope inside of this part still
+    /// keeps the focus, and one outside of it is left alone.
+    ///
+    /// [focus scope]: crate::doc::masonry_concepts#focus-scopes
     pub within: Option<WidgetId>,
 }
 
 impl FocusStep {
-    /// A new press, which can go anywhere in the subwindow.
+    /// A new press, with nothing given to stay within.
     pub const fn new(direction: FocusDirection) -> Self {
         Self {
             direction,
@@ -106,14 +109,20 @@ struct Stop {
     rect: Rect,
 }
 
-/// What a step in this direction leads to from the widget `from`.
+/// What a step in this direction leads to from the widget `from`, without leaving `within`, or its
+/// subwindow if that is `None`.
 ///
 /// What `from` holds comes first. Then each scrolling area around it is searched, and scrolled,
 /// before anything outside of it. If nothing lies in that direction, an area that can't take the
 /// focus but has more to show scrolls, as there is no other way to read it.
-pub(crate) fn find_next(root: &RenderRoot, from: WidgetId, step: FocusStep) -> Option<Next> {
+pub(crate) fn find_next(
+    root: &RenderRoot,
+    from: WidgetId,
+    step: FocusStep,
+    within: Option<WidgetId>,
+) -> Option<Next> {
     let direction = step.direction;
-    let path = path_within(root, from, step.within)?;
+    let path = path_within(root, from, within)?;
     let scope = root.get_widget(*path.last()?)?;
     let focused = root.get_widget(from)?;
     // A slider at its end, for instance.
@@ -154,7 +163,7 @@ pub(crate) fn find_next(root: &RenderRoot, from: WidgetId, step: FocusStep) -> O
 
     let stops = shown_stops(root, scope);
     if let Some(next) = nearest(&stops, start) {
-        let entered = entered_area(root, next, step.within, &path);
+        let entered = entered_area(root, next, within, &path);
         let next = entered
             .and_then(|area| first_met(area, start, direction))
             .unwrap_or(next);
@@ -220,6 +229,16 @@ fn other_end(
 }
 
 // --- MARK: STOPS
+
+/// The widget that takes the focus as a dialog or another part of the tree is entered.
+///
+/// One that only scrolls is passed over for the others, unless it has more to show.
+pub(crate) fn first_stop(root: &mut RenderRoot, within: WidgetId) -> Option<WidgetId> {
+    let mut stops = Vec::new();
+    collect_stops(root.get_widget(within)?, None, &mut stops);
+    let first = stops.first().map(|stop| stop.widget);
+    first.or_else(|| find_first_focusable(root, &[], within, true))
+}
 
 fn shown_stops(root: &RenderRoot, scope: Node<'_>) -> Vec<Stop> {
     let window = root.get_kurbo_size().to_rect();
