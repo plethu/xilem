@@ -114,6 +114,8 @@ panic when a list is laid out again after scrolling far.
 
 A descendant that asks to be scrolled to shows whole wherever the list is, in each direction.
 Upstream forgets how far the list is into its first row, and scrolls a reversed list the wrong way.
+Rows that load before it don't move it: a list keeps its place by the first row in view that is
+loaded, and keeps how that row is rounded to device pixels.
 
 ## Layout
 
