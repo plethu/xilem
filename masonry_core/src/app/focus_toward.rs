@@ -172,6 +172,16 @@ pub(crate) fn find_next(
     if beside_only {
         return None;
     }
+    // From a place on a map with no other further on, a new press goes to the map itself. A held
+    // one would go to and fro between them.
+    if !step.repeat
+        && let Some(under) = stops
+            .iter()
+            .filter(|stop| stop.widget != from && stop.rect.contains_rect(start))
+            .min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
+    {
+        return Some(Next::Focus(under.widget));
+    }
     if let Some(area) = readable_area(scope, direction) {
         return Some(Next::Scroll(area));
     }
@@ -287,12 +297,24 @@ fn nearest(
     direction: FocusDirection,
     beside_only: bool,
 ) -> Option<WidgetId> {
-    stops
+    let mut found: Vec<(&Stop, Distance)> = stops
         .iter()
-        .filter_map(|stop| Some((stop.widget, Distance::between(start, stop.rect, direction)?)))
+        .filter_map(|stop| Some((stop, Distance::between(start, stop.rect, direction)?)))
         .filter(|(_, distance)| distance.in_line || !beside_only)
-        .min_by(|(_, a), (_, b)| a.compare(b))
-        .map(|(widget, _)| widget)
+        .collect();
+    let mut nearest = None;
+    // From one place on a map, the others go before the map itself, as not all of them may be
+    // the nearest from there.
+    while let Some(&(stop, _)) = found.iter().min_by(|(_, a), (_, b)| a.compare(b)) {
+        nearest = Some(stop.widget);
+        if !stop.rect.contains_rect(start) {
+            break;
+        }
+        found.retain(|(other, _)| {
+            other.widget != stop.widget && stop.rect.contains_rect(other.rect)
+        });
+    }
+    nearest
 }
 
 // --- MARK: AREAS
