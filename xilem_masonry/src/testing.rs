@@ -666,8 +666,15 @@ fn shown_nodes(root: NodeRef<'_>) -> Vec<NodeRef<'_>> {
     shown
 }
 
+#[cfg(test)]
+thread_local! {
+    static WIDGETS_VISITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Every widget under and including `widget`, by its raw id.
 fn collect_widgets(widget: WidgetRef<'_, dyn Widget>, found: &mut HashMap<u64, WidgetId>) {
+    #[cfg(test)]
+    WIDGETS_VISITED.set(WIDGETS_VISITED.get() + 1);
     found.insert(widget.id().to_raw(), widget.id());
     for child in widget.children() {
         collect_widgets(child, found);
@@ -690,9 +697,9 @@ fn describe(harness: &TestHarness<Passthrough>, widget: WidgetId) -> String {
 mod tests {
     use std::cell::Cell;
     use std::sync::mpsc::{self, RecvTimeoutError};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
-    use super::{Query, ViewHarness};
+    use super::{Query, ViewHarness, WIDGETS_VISITED};
     use crate::accessibility::Accessibility as _;
     use crate::core::fork;
     use masonry::accesskit::{Action, ActionRequest, Role, TreeId};
@@ -971,31 +978,24 @@ mod tests {
 
     #[test]
     fn finding_every_match_costs_in_proportion_to_the_tree() {
-        // Lookups once walked the widget tree for each match, so a query matching every button
-        // took four times as long per button with four times as many.
-        fn per_button(buttons: usize) -> Duration {
-            let mut mounted = ViewHarness::new((), move |_: &mut ()| {
-                flex_col(
-                    (0..buttons)
-                        .map(|n| button(label(format!("Item {n}")), |_: &mut ()| {}))
-                        .collect::<Vec<_>>(),
-                )
-            });
-            let mut fastest = Duration::MAX;
-            for _ in 0..3 {
-                let start = Instant::now();
-                let found = mounted.all(Query::new().role(Role::Button));
-                fastest = fastest.min(start.elapsed());
-                assert_eq!(found.len(), buttons);
-            }
-            fastest / u32::try_from(buttons).unwrap()
-        }
-        let few = per_button(250);
-        let many = per_button(1000);
-        assert!(
-            many < few * 3,
-            "{many:?} per button among 1000, against {few:?} among 250"
-        );
+        // Lookups once walked the widget tree for each match.
+        let buttons = 100;
+        let mut mounted = ViewHarness::new((), move |_: &mut ()| {
+            flex_col(
+                (0..buttons)
+                    .map(|n| button(label(format!("Item {n}")), |_: &mut ()| {}))
+                    .collect::<Vec<_>>(),
+            )
+        });
+        let mut visits = |query, matches| {
+            WIDGETS_VISITED.set(0);
+            assert_eq!(mounted.all(query).len(), matches);
+            WIDGETS_VISITED.get()
+        };
+        let for_none = visits(Query::new().role(Role::Slider), 0);
+        let for_every_button = visits(Query::new().role(Role::Button), buttons);
+        assert!(for_none >= buttons, "a lookup visits every widget");
+        assert_eq!(for_every_button, for_none);
     }
 
     #[test]
