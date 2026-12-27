@@ -150,6 +150,18 @@ of its range a slider only lets the focus go to something beside it, and otherwi
 Upstream has nothing on moving the focus by direction, and is likely to question a new `Widget`
 method. Without it the host has to know every widget that uses arrow keys.
 
+## Focus scopes
+
+A widget can be a focus scope (`NewWidget::with_focus_scope`, `MutateCtx::set_focus_scope`, Xilem's
+`focus_scope` view), as a dialog is. The first widget in it takes the focus as it opens, Tab and
+`focus_toward` stay in it, and the focus goes back to what had it once the scope is gone, stashed or
+disabled, also when dialogs lie over or take the place of each other. If that is disabled, it gets
+the focus once it no longer is, unless there is a key press, text, a pointer press, a click by
+assistive technology or a move of the focus before that. `AccessibleModal` only tells assistive
+technology about a modal surface, and disabling what it covers keeps Tab out but forgets what had
+the focus. Upstream has neither; Flutter's `FocusScope` is the nearest relation. Drop the theme when
+upstream has a dialog that does this.
+
 ## CPU rendering
 
 These two themes are the least aligned with upstream. They are a stopgap so Writer stays usable on
