@@ -790,7 +790,16 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
                 let portal_size = self.portal_size;
                 let content_size = self.content_size;
 
-                let position = self.viewport_pos_to_show(portal_size, *target);
+                // Both on device pixels, so that no edge of the target is cut off.
+                let mut position = self.viewport_pos_to_show(ctx.content_box().size(), *target);
+                let end = self.scroll_range(portal_size, content_size).to_vec2();
+                let pixel = 1. / ctx.scale_factor();
+                if end.y - position.y < pixel {
+                    position.y = end.y;
+                }
+                if end.x - position.x < pixel {
+                    position.x = end.x;
+                }
                 self.set_viewport_pos_raw(portal_size, content_size, position);
                 ctx.request_compose();
                 ctx.request_accessibility_update();
@@ -1075,7 +1084,7 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
         self.focusable && !(self.constrain_horizontal && self.constrain_vertical)
     }
 
-    fn direction_use(&self, ctx: &QueryCtx<'_>, direction: FocusDirection) -> DirectionUse {
+    fn direction_use(&self, _ctx: &QueryCtx<'_>, direction: FocusDirection) -> DirectionUse {
         let axis = direction.axis();
         let constrained = match axis {
             Axis::Horizontal => self.constrain_horizontal,
@@ -1105,7 +1114,7 @@ mod tests {
     use crate::layout::AsUnit;
     use crate::palette;
     use crate::properties::{Dimensions, Gap};
-    use crate::testing::{ModularWidget, TestHarness, assert_render_snapshot};
+    use crate::testing::{ModularWidget, TestHarness, TestHarnessParams, assert_render_snapshot};
     use crate::theme::test_property_set;
     use crate::widgets::{Button, Flex, SizedBox};
 
@@ -1472,33 +1481,121 @@ mod tests {
         });
     }
 
+    /// A view of 60 by `height`, `top` below a pixel, on a column with these children.
+    fn show_off_the_pixels(
+        children: impl IntoIterator<Item = NewWidget<SizedBox>>,
+        top: f64,
+        height: f64,
+        scale: f64,
+    ) -> (TestHarness<impl Widget>, WidgetTag<Portal<Flex>>) {
+        let portal_tag = WidgetTag::unique();
+        let column = children.into_iter().fold(Flex::column(), Flex::with_fixed);
+        let content = column.prepare().with_props(Gap::ZERO);
+        let portal = Portal::new(content).prepare().with_tag(portal_tag);
+        let root = ModularWidget::new_parent(portal).layout_fn(move |child, ctx, _, _| {
+            ctx.run_layout(child, Size::new(60., height));
+            ctx.place_child(child, Point::new(0., top));
+        });
+        let params = TestHarnessParams::default()
+            .with_size((120, 120))
+            .with_scale(scale);
+        let mut harness = TestHarness::create_with(test_property_set(), root.prepare(), params);
+        let _ = harness.redraw();
+        (harness, portal_tag)
+    }
+
+    fn block(height: f64) -> NewWidget<SizedBox> {
+        SizedBox::empty().size(40.px(), height.px()).prepare()
+    }
+
     #[test]
     fn the_thumb_is_where_a_new_layout_would_put_it() {
-        let portal_tag = WidgetTag::unique();
-        let content = SizedBox::empty().size(60.px(), 300.px()).prepare();
-        let portal = Portal::new(content).prepare().with_tag(portal_tag);
-        let root = ModularWidget::new_parent(portal).layout_fn(|child, ctx, _, _| {
-            ctx.run_layout(child, Size::new(59.4, 40.6));
-            ctx.place_child(child, Point::ORIGIN);
-        });
-        let mut harness =
-            TestHarness::create_with_size(test_property_set(), root.prepare(), (100, 100));
-        let progress = |harness: &mut TestHarness<_>| {
-            harness.edit_widget(portal_tag, |mut portal| {
-                let scrollbar = Portal::vertical_scrollbar_mut(&mut portal);
-                scrollbar.widget.cursor_progress()
-            })
-        };
+        let (first, last) = (WidgetTag::unique(), WidgetTag::unique());
+        let rows = [
+            block(20.).with_tag(first),
+            block(260.),
+            block(20.).with_tag(last),
+        ];
+        let (mut harness, portal_tag) = show_off_the_pixels(rows, 0., 60.6, 1.);
 
-        for position in [100., f64::INFINITY] {
-            harness.edit_widget(portal_tag, |mut portal| {
-                Portal::set_viewport_pos(&mut portal, Point::new(0., position));
-            });
-            let scrolled = progress(&mut harness);
-            harness.edit_widget(portal_tag, |mut portal| portal.ctx.request_layout());
-            assert_eq!(scrolled, progress(&mut harness));
+        for (scroll_by, expected) in [
+            ("position", Some(1.)),
+            ("child", Some(0.)),
+            ("child at the end", Some(1.)),
+            ("wheel, back", None),
+            ("wheel, to the end", Some(1.)),
+            ("thumb, to the start", Some(0.)),
+            ("thumb", None),
+            ("thumb, to the end", Some(1.)),
+        ] {
+            match scroll_by {
+                "position" => {
+                    harness.edit_widget(portal_tag, |mut portal| {
+                        Portal::set_viewport_pos(&mut portal, Point::new(0., f64::INFINITY))
+                    });
+                }
+                "child" => harness.scroll_into_view(first),
+                "child at the end" => harness.scroll_into_view(last),
+                "wheel, back" => {
+                    harness.mouse_move((10., 20.));
+                    harness.mouse_wheel(Vec2::new(0., 31.7));
+                }
+                "wheel, to the end" => harness.mouse_wheel(Vec2::new(0., -1000.)),
+                _ => {
+                    let (from, to) = match scroll_by {
+                        "thumb, to the start" => (55., 0.),
+                        "thumb" => (5., 20.),
+                        _ => (25., 119.),
+                    };
+                    harness.mouse_move((57., from));
+                    harness.mouse_button_press(None);
+                    harness.mouse_move((57., to));
+                    harness.mouse_button_release(None);
+                }
+            }
+            let mut progress = || {
+                harness.edit_widget(portal_tag, |mut portal| {
+                    portal.ctx.request_layout();
+                    let scrollbar = Portal::vertical_scrollbar_mut(&mut portal);
+                    scrollbar.widget.cursor_progress()
+                })
+            };
+            let scrolled = progress();
+            assert_eq!(scrolled, progress(), "{scroll_by}");
+            match expected {
+                Some(expected) => assert_eq!(scrolled, expected, "{scroll_by}"),
+                None => assert!(scrolled > 0. && scrolled < 1., "{scroll_by}"),
+            }
         }
-        assert_eq!(progress(&mut harness), 1.);
+    }
+
+    #[test]
+    fn a_child_scrolled_into_view_is_not_cut_off() {
+        for scale in [1., 1.25, 1.5, 2.] {
+            for top in [0., 0.3, 0.5, 2.7] {
+                for height in [40., 40.4, 40.6, 41.5] {
+                    let child = WidgetTag::unique();
+                    let rows = [block(130.3), block(17.).with_tag(child), block(150.)];
+                    let (mut harness, portal) = show_off_the_pixels(rows, top, height, scale);
+                    for start in [0., 1000.] {
+                        harness.edit_widget(portal, |mut portal| {
+                            Portal::set_viewport_pos(&mut portal, Point::new(0., start))
+                        });
+                        harness.scroll_into_view(child);
+                        let shown = |ctx: &QueryCtx<'_>| {
+                            let rect = ctx.window_transform().transform_rect_bbox(ctx.border_box());
+                            (rect.y0 * scale).round()..(rect.y1 * scale).round()
+                        };
+                        let view = shown(harness.get_widget(portal).ctx());
+                        let child = shown(harness.get_widget(child).ctx());
+                        assert!(
+                            view.start <= child.start && child.end <= view.end,
+                            "{child:?} in {view:?}, at scale {scale}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
