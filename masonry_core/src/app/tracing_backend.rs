@@ -4,7 +4,8 @@
 //! Configures a suitable default [`tracing`] implementation for a Masonry application.
 //!
 //! This uses a custom log format specialised for GUI applications,
-//! and will write all logs to a temporary file in debug mode.
+//! and will write all logs to a temporary file in debug mode. Only the newest few files are kept.
+//! Unit tests write one only if the `MASONRY_TEST_LOG` environment variable is set.
 //! This also uses a default filter, which can be overwritten using `RUST_LOG`.
 //! This will include all [`DEBUG`](tracing::Level::DEBUG) messages in debug mode,
 //! and all [`INFO`](tracing::Level::INFO) level messages in release mode.
@@ -16,7 +17,9 @@
 use std::error::Error;
 use std::fmt;
 #[cfg(not(target_arch = "wasm32"))]
-use std::fs::File;
+use std::fs::{self, File};
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::UNIX_EPOCH;
 
@@ -30,12 +33,45 @@ use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::fmt::time::UtcTime;
 use tracing_subscriber::prelude::*;
 
+/// How many log files there are at most, with the one that is being written.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_LOG_FILES: usize = 5;
+
+/// Removes the oldest log files in `dir`, to leave room for a new one.
+///
+/// A log file has the time of its start in its name, always with as many digits.
+#[cfg(not(target_arch = "wasm32"))]
+fn remove_old_log_files(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let is_log_file = |path: &Path| {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix("masonry-")?.strip_suffix("-dense.log"))
+            .is_some_and(|id| id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_digit()))
+    };
+    let mut log_files: Vec<_> = entries
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|path| is_log_file(path))
+        .collect();
+    log_files.sort();
+    let surplus = (log_files.len() + 1).saturating_sub(MAX_LOG_FILES);
+    for path in &log_files[..surplus] {
+        // Another user's can't be removed.
+        let _ = fs::remove_file(path);
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 /// Get the tracing subscriber we wish to set-up for a non-web platform with the given `default_level`.
+///
+/// In debug mode this writes a log file if `log_to_file` is set.
 ///
 /// Returns the subscriber, and the error in case of a (recoverable) error.
 fn default_tracing_subscriber_native(
     default_level: LevelFilter,
+    log_to_file: bool,
 ) -> (impl Subscriber, Option<Box<dyn Error>>) {
     // Use EnvFilter to allow the user to override the log level without recompiling.
     let env_filter_builder = EnvFilter::builder()
@@ -64,7 +100,7 @@ fn default_tracing_subscriber_native(
         .with_filter(env_filter);
 
     // We skip the layer which stores to a file in `--release` mode for performance.
-    let log_file_layer = if cfg!(debug_assertions) {
+    let log_file_layer = if cfg!(debug_assertions) && log_to_file {
         // TODO - Replace with a more targeted subscriber.
         // See https://github.com/linebender/xilem/issues/1556
 
@@ -72,7 +108,9 @@ fn default_tracing_subscriber_native(
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_millis();
-        let tmp_path = std::env::temp_dir().join(format!("masonry-{id:016}-dense.log"));
+        let tmp_dir = std::env::temp_dir();
+        remove_old_log_files(&tmp_dir);
+        let tmp_path = tmp_dir.join(format!("masonry-{id:016}-dense.log"));
         // If modifying, also update the module level docs
         let log_file_layer = tracing_subscriber::fmt::layer()
             .with_timer(timer)
@@ -145,7 +183,7 @@ pub fn default_tracing_subscriber(
 ) -> (impl Subscriber, Option<Box<dyn Error>>) {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        default_tracing_subscriber_native(max_level)
+        default_tracing_subscriber_native(max_level, true)
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -178,14 +216,23 @@ fn verify_subscriber_has_not_been_set() -> Result<(), TracingSubscriberHasBeenSe
 }
 
 /// Initialise tracing with a default subscriber for a unit test.
-/// This ignores most messages to limit noise (but will still log all messages to a file).
+/// This ignores most messages to limit noise.
+///
+/// In debug mode all messages are written to a file if the `MASONRY_TEST_LOG` environment
+/// variable is set.
 pub fn try_init_test_tracing() -> Result<(), TracingSubscriberHasBeenSetError> {
     // For unit tests we want to suppress most messages.
     let default_level = LevelFilter::WARN;
 
     verify_subscriber_has_not_been_set()?;
 
-    let (subscriber, err) = default_tracing_subscriber(default_level);
+    #[cfg(not(target_arch = "wasm32"))]
+    let (subscriber, err) = {
+        let log_to_file = std::env::var("MASONRY_TEST_LOG").is_ok_and(|it| !it.is_empty());
+        default_tracing_subscriber_native(default_level, log_to_file)
+    };
+    #[cfg(target_arch = "wasm32")]
+    let (subscriber, err) = default_tracing_subscriber_wasm(default_level);
 
     // We may ignore potential errors here because we already checked that no subscriber has been set.
     let _ = tracing::subscriber::set_global_default(subscriber);
@@ -229,5 +276,29 @@ mod tests {
         let _first_result = try_init_test_tracing();
         let second_result = try_init_test_tracing();
         assert!(second_result.is_err());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_newest_log_files_are_kept() {
+        let dir = std::env::temp_dir().join(format!("masonry-log-files-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let other = "masonry-0000000000000000-screenshot.png".to_owned();
+        let log_file = |id: usize| format!("masonry-{id:016}-dense.log");
+        for name in (0..8).map(log_file).chain([other.clone()]) {
+            File::create(dir.join(name)).unwrap();
+        }
+
+        remove_old_log_files(&dir);
+
+        let mut left: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        fs::remove_dir_all(&dir).unwrap();
+        // With the new one there are as many as there may be.
+        let expected: Vec<_> = [other].into_iter().chain((4..8).map(log_file)).collect();
+        assert_eq!(left, expected);
     }
 }
