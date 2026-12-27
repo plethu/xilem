@@ -11,7 +11,7 @@ use crate::core::keyboard::{Key, KeyState, NamedKey};
 use crate::core::{
     AccessCtx, AccessEvent, AllowRawMut, ChildrenIds, DirectionUse, EventCtx, FocusDirection,
     LayoutCtx, MeasureCtx, NoAction, PaintCtx, PointerButtonEvent, PointerEvent, PointerUpdate,
-    PropertiesMut, PropertiesRef, Property, QueryCtx, RegisterCtx, TextEvent, UpdateCtx,
+    PropertiesMut, PropertiesRef, Property, QueryCtx, RegisterCtx, TextEvent, Update, UpdateCtx,
     UsesProperty, Widget, WidgetId, WidgetMut,
 };
 use crate::imaging::{Composite, GroupRef, Painter};
@@ -376,6 +376,16 @@ impl Widget for ScrollBar {
 
     fn register_children(&mut self, _ctx: &mut RegisterCtx<'_>) {}
 
+    fn update(&mut self, ctx: &mut UpdateCtx<'_>, _props: &mut PropertiesMut<'_>, event: &Update) {
+        match event {
+            Update::HoveredChanged(_)
+            | Update::FocusChanged(_)
+            | Update::ActiveChanged(_)
+            | Update::DisabledChanged(_) => ctx.request_paint_only(),
+            _ => {}
+        }
+    }
+
     fn property_changed(&mut self, ctx: &mut UpdateCtx<'_>, property_type: TypeId) {
         if Collapsible::matches(property_type)
             || ScrollThumbColor::matches(property_type)
@@ -427,16 +437,16 @@ impl Widget for ScrollBar {
         let opacity = if is_focused { 1. } else { self.opacity.value() };
 
         let border_box = ctx.border_box();
-        let radius = border_box.size().min_side() / 2.;
-        outline.paint_inside(ctx, painter, border_box, radius, border_color);
-
         if opacity != 1. {
-            painter.push_fill_clip(ctx.border_box());
+            painter.push_fill_clip(border_box);
             painter.push_group(
                 GroupRef::new()
                     .with_composite(Composite::new(crate::peniko::BlendMode::default(), opacity)),
             );
         }
+
+        let radius = border_box.size().min_side() / 2.;
+        outline.paint_inside(ctx, painter, border_box, radius, border_color);
 
         let radius = theme::SCROLLBAR_RADIUS;
         let edge_width = theme::SCROLLBAR_EDGE_WIDTH;
@@ -553,9 +563,11 @@ mod tests {
     use super::*;
     use crate::core::FocusDirection::{Down, Left, Right, Up};
     use crate::core::keyboard::{Key, NamedKey};
-    use crate::core::{NewWidget, TextEvent};
+    use crate::core::{NewWidget, PropertyStack, TextEvent};
+    use crate::palette::css::BLUE;
     use crate::properties::Dimensions;
     use crate::testing::{TestHarness, assert_render_snapshot};
+    use crate::tests::has_pixels;
     use crate::theme::test_property_set;
 
     #[test]
@@ -627,6 +639,66 @@ mod tests {
             harness.press_tab_key(false);
             assert_render_snapshot!(harness, name);
         }
+    }
+
+    /// Renders the bar, and checks that nothing of it was left as it was before.
+    fn render_all(harness: &mut TestHarness<ScrollBar>) -> Vec<u8> {
+        let shown = harness.render();
+        harness.edit_root_widget(|mut bar| bar.ctx.request_render());
+        assert!(shown == harness.render(), "not all was painted");
+        shown.into_raw()
+    }
+
+    #[test]
+    fn a_scrollbar_shows_its_state_in_a_look_without_a_border_color() {
+        let mut default_properties = test_property_set();
+        default_properties.insert_stack::<ScrollBar>(PropertyStack::new());
+        let widget = NewWidget::new(ScrollBar::new(Axis::Vertical, 200., 600.))
+            .with_props((Dimensions::fixed(12.px(), 100.px()), Collapsible(true)));
+        let mut harness = TestHarness::create_with_size(default_properties, widget, (50, 200));
+        let bar = harness.root_tag();
+        let idle = render_all(&mut harness);
+
+        harness.mouse_move_to(bar);
+        assert!(render_all(&mut harness) != idle || !has_pixels());
+        harness.mouse_move((49., 199.));
+        assert!(render_all(&mut harness) == idle);
+
+        harness.focus_on(bar);
+        assert!(render_all(&mut harness) != idle || !has_pixels());
+        harness.clear_focus();
+        assert!(render_all(&mut harness) == idle);
+    }
+
+    #[test]
+    fn a_hidden_scrollbar_shows_while_it_has_the_focus() {
+        const BLUE_LINE: Outline = Outline::Line {
+            width: Length::const_px(2.),
+            radius: Length::const_px(4.),
+            color: BLUE,
+        };
+        let widget = NewWidget::new(ScrollBar::new(Axis::Vertical, 200., 600.))
+            .with_props((Dimensions::FIT, Outline::None));
+        let mut harness = TestHarness::create_with_size(test_property_set(), widget, (12, 200));
+        let bar = harness.root_tag();
+        harness.edit_root_widget(|mut bar| {
+            bar.widget.opacity = AnimatedF32::stable(0.);
+            bar.ctx.request_render();
+        });
+        let hidden = render_all(&mut harness);
+        assert!(hidden.chunks(4).all(|pixel| pixel == &hidden[..4]));
+
+        harness.focus_on(bar);
+        let without_line = render_all(&mut harness);
+        assert!(without_line != hidden || !has_pixels());
+        harness.edit_root_widget(|mut bar| {
+            bar.insert_prop(BLUE_LINE);
+        });
+        assert!(render_all(&mut harness) != without_line || !has_pixels());
+
+        // The line is set for every state.
+        harness.clear_focus();
+        assert!(render_all(&mut harness) == hidden);
     }
 
     #[test]

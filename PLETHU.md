@@ -101,7 +101,8 @@ hovered or focused, and changes only its colour, along with the box's: `Outline:
 is that. A `Switch` has only a border there. A `ScrollBar` has the line along its inside, and stays
 shown while it has the focus; upstream's takes the focus for keyboard users, but nothing shows it.
 The default colour of the focus is white, which can't be seen on a light ground: a light look has to
-set `BorderColor` or `Outline` for `with_focused(true)`.
+set `BorderColor` or `Outline` for `with_focused(true)`. So does a look that replaces the states of a
+`ScrollBar` with `insert_stack`, as without a colour no line is drawn.
 
 ## Virtual scroll lists
 

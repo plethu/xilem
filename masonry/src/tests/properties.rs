@@ -5,11 +5,15 @@ use crate::core::{FromDynWidget, PropertyStack, Selector, UsesProperty, Widget, 
 use crate::kurbo::Rect;
 use crate::layout::{AsUnit, Length};
 use crate::palette::css::{BLUE, GOLD, GRAY, LIGHT_BLUE};
-use crate::properties::{BorderColor, ContentColor, Dimensions, Gap, ObjectFit, Outline, Padding};
+use crate::properties::{
+    BorderColor, BorderWidth, ContentColor, Dimensions, Gap, ObjectFit, Outline, Padding,
+};
 use crate::testing::{TestHarness, TestHarnessParams, assert_render_snapshot};
 use crate::tests::{assert_rect_approx_eq, has_pixels};
 use crate::theme::test_property_set;
-use crate::widgets::{Button, Checkbox, Flex, RadioButton, RadioGroup, Slider, Switch};
+use crate::widgets::{
+    Button, Checkbox, CollapsePanel, Flex, RadioButton, RadioGroup, SizedBox, Slider, Switch,
+};
 
 #[test]
 fn widget_new_properties() {
@@ -218,4 +222,20 @@ fn an_automatic_outline_follows_the_state_and_the_border_color() {
     check(RadioButton::new(true, "Radio"));
     check(Slider::new(0., 1., 0.5));
     check(Switch::new(true));
+}
+
+#[test]
+fn a_collapse_panel_shows_the_color_that_its_line_is_given() {
+    let panel = CollapsePanel::new(false, "Header", SizedBox::empty().prepare());
+    let line = (BorderWidth::all(2.px()), BorderColor::new(GOLD));
+    let panel = panel.prepare().with_props(line);
+    let mut harness = TestHarness::create_with_size(test_property_set(), panel, (100, 60));
+    let _ = harness.render();
+    harness.edit_root_widget(|mut panel| {
+        panel.insert_prop(BorderColor::new(BLUE));
+    });
+    // The border around the panel is painted by itself.
+    let shown = harness.render();
+    harness.edit_root_widget(|mut panel| panel.ctx.request_render());
+    assert!(shown == harness.render());
 }
