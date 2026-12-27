@@ -1655,7 +1655,7 @@ impl<T: Steppable> StepInput<T> {
         arrow.line_to(arrow_top_shoulder);
 
         // We want the arrow to move within three full widths of itself,
-        // i.e. [AWW] -> [WWA] where A is the arrow and W is empty sapce of the same width.
+        // i.e. [AWW] -> [WWA] where A is the arrow and W is empty space of the same width.
         let arrow_move_range = 3.;
         // Actual available space for arrow movement depends on the label and our total size.
         let label_width = self.label_x_end - self.label_x_start;

@@ -10,6 +10,7 @@ use accesskit_winit::Adapter;
 #[cfg(not(target_os = "linux"))]
 use copypasta::ClipboardContext;
 use copypasta::ClipboardProvider;
+#[cfg(target_os = "linux")]
 use copypasta::nop_clipboard::NopClipboardContext;
 use imaging_wgpu::{TextureImageRenderer, TextureRenderer, TextureViewTarget};
 use masonry_core::app::{RenderRoot, RenderRootSignal, VisualLayerKind, VisualLayerPlan};

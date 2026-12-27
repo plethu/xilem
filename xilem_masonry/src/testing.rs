@@ -651,11 +651,18 @@ where
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static NODES_WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The nodes under and including `root` that assistive technology is shown, in reading order.
 fn shown_nodes(root: NodeRef<'_>) -> Vec<NodeRef<'_>> {
     let mut shown = Vec::new();
     let mut pending = vec![root];
     while let Some(node) = pending.pop() {
+        #[cfg(test)]
+        NODES_WALKED.set(NODES_WALKED.get() + 1);
         // A hidden node's subtree is pruned here, so its own flag is enough.
         if node.data().is_hidden() {
             continue;
@@ -690,12 +697,15 @@ fn describe(harness: &TestHarness<Passthrough>, widget: WidgetId) -> String {
 mod tests {
     use std::cell::Cell;
     use std::sync::mpsc::{self, RecvTimeoutError};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
-    use super::{Query, ViewHarness};
+    use super::{NODES_WALKED, Query, ViewHarness};
     use crate::accessibility::Accessibility as _;
-    use crate::core::fork;
+    use crate::core::{MessageCtx, MessageResult, Mut, View, ViewMarker, fork};
+    use crate::{Pod, ViewCtx};
     use masonry::accesskit::{Action, ActionRequest, Role, TreeId};
+    use masonry::core::ChildrenIds;
+    use masonry::testing::ModularWidget;
     use masonry::widgets::{self, InsertNewline};
 
     use crate::view::{button, flex_col, label, task, text_input, virtual_scroll};
@@ -969,32 +979,73 @@ mod tests {
         assert!(mounted.try_get(Query::new().value("Title")).is_some());
     }
 
+    /// A view of a widget that counts how often it is asked for its children, which any walk of
+    /// the widgets does when it comes by.
+    struct Milestone;
+
+    thread_local! {
+        static MILESTONE_PASSED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    impl ViewMarker for Milestone {}
+    impl<State: 'static> View<State, (), ViewCtx> for Milestone {
+        type Element = Pod<ModularWidget<()>>;
+        type ViewState = ();
+
+        fn build(&self, ctx: &mut ViewCtx, _: &mut State) -> (Self::Element, ()) {
+            let widget = ModularWidget::new(()).children_fn(|()| {
+                MILESTONE_PASSED.set(MILESTONE_PASSED.get() + 1);
+                ChildrenIds::new()
+            });
+            (ctx.create_pod(widget), ())
+        }
+
+        fn rebuild(
+            &self,
+            _: &Self,
+            (): &mut (),
+            _: &mut ViewCtx,
+            _: Mut<'_, Self::Element>,
+            _: &mut State,
+        ) {
+        }
+
+        fn teardown(&self, (): &mut (), _: &mut ViewCtx, _: Mut<'_, Self::Element>) {}
+
+        fn message(
+            &self,
+            (): &mut (),
+            _: &mut MessageCtx,
+            _: Mut<'_, Self::Element>,
+            _: &mut State,
+        ) -> MessageResult<()> {
+            MessageResult::Stale
+        }
+    }
+
     #[test]
     fn finding_every_match_costs_in_proportion_to_the_tree() {
-        // Lookups once walked the widget tree for each match, so a query matching every button
-        // took four times as long per button with four times as many.
-        fn per_button(buttons: usize) -> Duration {
-            let mut mounted = ViewHarness::new((), move |_: &mut ()| {
-                flex_col(
-                    (0..buttons)
-                        .map(|n| button(label(format!("Item {n}")), |_: &mut ()| {}))
-                        .collect::<Vec<_>>(),
-                )
-            });
-            let mut fastest = Duration::MAX;
-            for _ in 0..3 {
-                let start = Instant::now();
-                let found = mounted.all(Query::new().role(Role::Button));
-                fastest = fastest.min(start.elapsed());
-                assert_eq!(found.len(), buttons);
-            }
-            fastest / u32::try_from(buttons).unwrap()
-        }
-        let few = per_button(250);
-        let many = per_button(1000);
-        assert!(
-            many < few * 3,
-            "{many:?} per button among 1000, against {few:?} among 250"
+        // Lookups once walked the widget tree for each match. The milestone comes first, so that
+        // a walk that stops at its match passes it too.
+        let buttons = 100;
+        let mut mounted = ViewHarness::new((), move |_: &mut ()| {
+            let buttons: Vec<_> = (0..buttons)
+                .map(|n| button(label(format!("Item {n}")), |_: &mut ()| {}))
+                .collect();
+            flex_col((Milestone, buttons))
+        });
+        let mut walked = |query, matches| {
+            MILESTONE_PASSED.set(0);
+            NODES_WALKED.set(0);
+            assert_eq!(mounted.all(query).len(), matches);
+            (MILESTONE_PASSED.get(), NODES_WALKED.get())
+        };
+        let (widget_walks, nodes) = walked(Query::new().role(Role::Slider), 0);
+        assert!(widget_walks > 0, "a lookup passes the milestone");
+        assert!(nodes >= buttons, "a lookup visits every node");
+        assert_eq!(
+            walked(Query::new().role(Role::Button), buttons),
+            (widget_walks, nodes)
         );
     }
 

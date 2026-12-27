@@ -12,7 +12,7 @@ use crate::{Pod, ViewCtx, WidgetView};
 /// that content from assistive technology, add
 /// [`accessibility_hidden`](crate::accessibility::Accessibility::accessibility_hidden).
 ///
-/// Controls with their own `disabled` builder, such as [`checkbox`](crate::view::checkbox),
+/// Controls with their own `disabled` builder, such as [`checkbox`](fn@crate::view::checkbox),
 /// set the same state: use one or the other on a given view.
 ///
 /// # Example

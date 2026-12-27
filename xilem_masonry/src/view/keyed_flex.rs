@@ -21,7 +21,7 @@ use crate::{Pod, ViewCtx, WidgetView as _};
 /// A [`Flex`](super::Flex) layout that reconciles its children by caller-supplied keys
 /// rather than positional index.
 ///
-/// Unlike [`flex`](super::flex) with a `Vec`, reordering, inserting, or removing items keeps
+/// Unlike [`flex`](fn@super::flex) with a `Vec`, reordering, inserting, or removing items keeps
 /// surviving child widgets, their `WidgetId`s, AccessKit/AT-SPI node identities, keyboard focus,
 /// view states, and callback routes attached to their keys. Removing a focused item removes its
 /// widget so focus clears cleanly instead of moving to another row, and reinserting a previously
