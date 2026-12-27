@@ -92,7 +92,7 @@ where
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "testing"))]
 mod tests {
     use super::focus_scope;
     use crate::testing::ViewHarness;
