@@ -186,6 +186,14 @@ impl_context_method!(
             self.widget_state.id
         }
 
+        /// Returns the DPI scaling factor.
+        ///
+        /// This can be useful for loading image resources meant for a specific scale, or for
+        /// sizing something in device pixels. A new scale lays out every widget again.
+        pub fn scale_factor(&self) -> f64 {
+            self.global_state.scale_factor
+        }
+
         /// The `SubwindowId` of the current subwindow.
         ///
         /// Returns `None` if this widget isn't the root of a subwindow.
@@ -1469,13 +1477,6 @@ impl_context_method!(
         pub fn to_window(&self, point: Point) -> Point {
             let translation = self.widget_state.border_box_translation();
             self.widget_state.window_transform * (point + translation)
-        }
-
-        /// Returns the DPI scaling factor.
-        ///
-        /// This can be useful for loading image resources meant for a specific scale.
-        pub fn scale_factor(&self) -> f64 {
-            self.global_state.scale_factor
         }
     }
 );

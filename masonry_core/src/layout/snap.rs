@@ -50,6 +50,14 @@ impl PixelGrid {
         self.between(Point::ORIGIN, translation.to_point())
     }
 
+    /// Returns `length` in whole device pixels, and at least one unless it is zero.
+    pub(crate) fn length(self, length: f64) -> f64 {
+        if length <= 0. {
+            return length;
+        }
+        self.pixel(length).max(1.) / self.pixels_per_unit
+    }
+
     /// Returns whether `length` is less than a device pixel, in either direction.
     pub(crate) fn is_within_a_pixel(self, length: f64) -> bool {
         length.abs() * self.pixels_per_unit < 1. - TOLERANCE
@@ -78,6 +86,14 @@ mod tests {
             let coordinate = f64::from(eighth) / 8.;
             assert_eq!(grid.pixel(coordinate + 3.), grid.pixel(coordinate) + 3.);
         }
+    }
+
+    #[test]
+    fn nothing_visible_is_rounded_away() {
+        assert_eq!(PixelGrid::new(1.).length(0.1), 1.);
+        assert_eq!(PixelGrid::new(1.).length(0.), 0.);
+        assert_eq!(PixelGrid::new(1.5).length(1.) * 1.5, 2.);
+        assert_eq!(PixelGrid::new(1.25).length(1.) * 1.25, 1.);
     }
 
     #[test]

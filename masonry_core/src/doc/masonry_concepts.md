@@ -310,6 +310,10 @@ Once layout is done, Masonry rounds each edge of a widget's border-box and clip 
 Every edge is rounded once, from where layout puts it in the window, and not from the parent's rounded edge.
 So two edges that layout puts in the same place are drawn on the same pixel, with no gap or overlap, however deep in the tree they are.
 
+The width of a border is a whole number of device pixels in layout as well, and at least one if the border has any width.
+Because of that, a child that fills its parent never covers the parent's border.
+Padding takes up the difference, so the content of padded widgets lines up whatever borders they have.
+
 This is done in the compose pass.
 Layout doesn't depend on where a widget is on the pixel grid, so a widget that only moves isn't laid out again, although its size can change by a device pixel.
 

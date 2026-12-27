@@ -369,11 +369,16 @@ impl Widget for Slider {
         painter: &mut Painter<'_>,
     ) {
         let bbox = ctx.border_box();
-        let cache = ctx.property_cache();
-        let p = PrePaintProps::fetch(props, cache);
+        let p = PrePaintProps::fetch(ctx, props);
 
         paint_box_shadow(painter, bbox, p.box_shadow, p.corner_radius);
-        paint_background(painter, bbox, p.background, p.border_width, p.corner_radius);
+        paint_background(
+            painter,
+            bbox,
+            p.background,
+            &p.border_width,
+            p.corner_radius,
+        );
 
         if ctx.is_focus_target() || ctx.is_hovered() {
             // TODO: Replace this custom implementation with the general paint_border()

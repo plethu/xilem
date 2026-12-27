@@ -35,9 +35,11 @@ fn measure_border_box(
     len_req: LenReq,
     cross_length: Option<Length>,
 ) -> Length {
+    let scale_factor = ctx.scale_factor();
     let cache = ctx.property_cache();
-    let border = props.get::<BorderWidth>(cache);
-    let padding = props.get::<Padding>(cache);
+    let (border, padding) = props
+        .get::<BorderWidth>(cache)
+        .snapped_with_padding(props.get::<Padding>(cache), scale_factor);
 
     let border_and_padding_length = border.length(axis).saturating_add(padding.length(axis));
 
@@ -313,8 +315,9 @@ pub(crate) fn resolve_baselines(
         stack,
         class_set,
     };
-    let border = props.get::<BorderWidth>(cache);
-    let padding = props.get::<Padding>(cache);
+    let (border, padding) = props
+        .get::<BorderWidth>(cache)
+        .snapped_with_padding(props.get::<Padding>(cache), global_state.scale_factor);
 
     let border_box_size = padding.size_up(border.size_up(Size::ZERO)).max(size);
     if let Some(baselines) = node
@@ -462,8 +465,10 @@ pub(crate) fn run_layout_on(
         class_set,
     };
 
-    let border_width = props.get::<BorderWidth>(&mut state.property_cache);
-    let padding = props.get::<Padding>(&mut state.property_cache);
+    let cache = &mut state.property_cache;
+    let (border_width, padding) = props
+        .get::<BorderWidth>(cache)
+        .snapped_with_padding(props.get::<Padding>(cache), global_state.scale_factor);
 
     // Force the border-box size to be large enough to actually contain the border and padding.
     let minimum_size = Size::ZERO;

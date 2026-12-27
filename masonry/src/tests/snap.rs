@@ -5,14 +5,20 @@ use crate::core::{NewWidget, Widget, WidgetTag, WindowEvent};
 use crate::dpi::PhysicalSize;
 use crate::kurbo::{Point, Rect};
 use crate::layout::AsUnit;
-use crate::palette::css::{BLACK, BLUE, GREEN};
+use crate::palette::css::{BLACK, BLUE, GREEN, RED};
+use crate::peniko::Color;
 use crate::properties::types::CrossAxisAlignment;
-use crate::properties::{Background, BorderColor, BorderWidth, Gap, Padding};
+use crate::properties::{Background, BorderColor, BorderWidth, Dimensions, Gap, Padding};
 use crate::testing::{Record, TestHarness, TestHarnessParams, TestWidgetExt};
 use crate::theme::test_property_set;
 use crate::widgets::{Flex, Portal, SizedBox};
 
 const SCALES: [f64; 6] = [1., 1.07, 1.25, 1.5, 1.75, 2.];
+
+/// Whether there are pixels to look at. Without, every picture is a single white one.
+fn has_pixels() -> bool {
+    !std::env::var("SKIP_RENDER_TESTS").is_ok_and(|it| !it.is_empty())
+}
 
 fn at_scale<W: Widget>(root: NewWidget<W>, scale: f64) -> TestHarness<W> {
     let params = TestHarnessParams::default()
@@ -68,6 +74,110 @@ fn edges_in_line_share_a_pixel_at_any_depth() {
             "{scale}: {deep} {shallow}"
         );
         assert!((deep.x0 - deep.x0.round()).abs() < 1e-6, "{scale}: {deep}");
+    }
+}
+
+/// The top of the first of a column of bordered rows, and the bottom of every row.
+fn row_edges(scale: f64) -> Vec<f64> {
+    let tags: Vec<_> = (0..12).map(|_| WidgetTag::unique()).collect();
+    let mut column = Flex::column().cross_axis_alignment(CrossAxisAlignment::Start);
+    for tag in &tags {
+        let row = SizedBox::new(SizedBox::empty().size(30.px(), 9.px()).prepare())
+            .prepare()
+            .with_tag(*tag)
+            .with_props((BorderWidth::all(1.px()), Padding::all(3.px())));
+        column = column.with_fixed(row);
+    }
+    let harness = at_scale(column.prepare().with_props(Gap::ZERO), scale);
+    let rows: Vec<_> = tags.iter().map(|tag| device_box(&harness, *tag)).collect();
+    let bottoms = rows.iter().map(|row| row.y1);
+    std::iter::once(rows[0].y0).chain(bottoms).collect()
+}
+
+#[test]
+fn rows_with_borders_do_not_creep() {
+    for scale in SCALES {
+        let edges = row_edges(scale);
+        // Rounding is done once for each edge, so it never adds up from row to row.
+        let height = 17. * scale;
+        for (row, edge) in edges.iter().enumerate() {
+            let exact = row as f64 * height;
+            assert!((edge - exact).abs() <= 0.5 + 1e-3, "{scale}: {edges:?}");
+        }
+    }
+}
+
+#[test]
+fn whole_units_stay_where_they_are_at_whole_scales() {
+    for scale in [1., 2.] {
+        let expected: Vec<_> = (0..=12).map(|row| f64::from(row) * 17. * scale).collect();
+        assert_eq!(row_edges(scale), expected);
+    }
+}
+
+#[test]
+fn padded_content_lines_up_whatever_border_is_around_it() {
+    for scale in SCALES {
+        let content_from_left = |border: f64| {
+            let tag = WidgetTag::unique();
+            let content = SizedBox::empty().size(9.px(), 9.px()).prepare();
+            let root = SizedBox::new(content.with_tag(tag)).prepare().with_props((
+                BorderWidth::all(border.px()),
+                Padding::all((18. - border).px()),
+            ));
+            device_box(&at_scale(root, scale), tag).x0
+        };
+        for border in [0.5, 1., 2., 3.3, 4.] {
+            assert_eq!(
+                content_from_left(border),
+                content_from_left(0.),
+                "{border} at {scale}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_child_that_fills_its_parent_leaves_the_border_free() {
+    if !has_pixels() {
+        return;
+    }
+    for scale in SCALES {
+        for top in [0., 1., 2., 3.] {
+            let child = SizedBox::empty()
+                .prepare()
+                .with_props((Background::Color(GREEN), Dimensions::MAX));
+            let card = SizedBox::new(child)
+                .size(21.px(), 11.px())
+                .prepare()
+                .with_props((
+                    BorderColor::new(RED),
+                    BorderWidth::all(1.px()),
+                    Background::Color(BLUE),
+                ));
+            let root = Flex::column()
+                .cross_axis_alignment(CrossAxisAlignment::Start)
+                .with_fixed_spacer(top.px())
+                .with_fixed(card)
+                .prepare()
+                .with_props(Gap::ZERO);
+            let image = at_scale(root, scale).render();
+
+            let mut runs: Vec<(Color, usize)> = Vec::new();
+            for y in 0..40 {
+                let [r, g, b, a] = image.get_pixel(10, y).0;
+                let color = Color::from_rgba8(r, g, b, a);
+                match runs.last_mut() {
+                    Some((last, count)) if *last == color => *count += 1,
+                    _ => runs.push((color, 1)),
+                }
+            }
+            runs.retain(|(color, _)| *color != BLACK);
+            let border = (scale + 1e-6).round().max(1.) as usize;
+            let colors: Vec<_> = runs.iter().map(|(color, _)| *color).collect();
+            assert_eq!(colors, [RED, GREEN, RED], "{scale}, {top} from the top");
+            assert_eq!((runs[0].1, runs[2].1), (border, border), "{scale} {top}");
+        }
     }
 }
 
@@ -215,4 +325,22 @@ fn scrolled_to_the_end_the_content_ends_where_the_view_does() {
             }
         }
     }
+}
+
+#[test]
+fn a_border_is_at_least_one_device_pixel() {
+    if !has_pixels() {
+        return;
+    }
+    let tag = WidgetTag::unique();
+    let hairline = |width: f64| {
+        SizedBox::empty()
+            .size(20.px(), 20.px())
+            .prepare()
+            .with_props((BorderColor::new(RED), BorderWidth::all(width.px())))
+    };
+    let mut harness = at_scale(padded(hairline(0.2).with_tag(tag), 4.), 1.25);
+    assert_eq!(harness.render().get_pixel(5, 20).0, [255, 0, 0, 255]);
+    let mut harness = at_scale(padded(hairline(0.), 4.), 1.25);
+    assert_eq!(harness.render().get_pixel(5, 20).0, [0, 0, 0, 255]);
 }
