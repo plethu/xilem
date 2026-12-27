@@ -11,15 +11,17 @@ pub use understory_virtual_list::ScrollAlign;
 
 use crate::core::keyboard::{Key, KeyState, NamedKey};
 use crate::core::{
-    AccessCtx, AccessEvent, ChildrenIds, ComposeCtx, EventCtx, KeyboardEvent, LayoutCtx,
-    MeasureCtx, NewWidget, PaintCtx, PointerEvent, PointerScrollEvent, PropertiesMut,
-    PropertiesRef, RegisterCtx, TextEvent, Update, UpdateCtx, Widget, WidgetMut, WidgetPod,
+    AccessCtx, AccessEvent, ChildrenIds, ComposeCtx, DirectionUse, EventCtx, FocusDirection,
+    KeyboardEvent, LayoutCtx, MeasureCtx, NewWidget, PaintCtx, PointerEvent, PointerScrollEvent,
+    PropertiesMut, PropertiesRef, QueryCtx, RegisterCtx, TextEvent, Update, UpdateCtx, Widget,
+    WidgetMut, WidgetPod,
 };
 use crate::dpi::PhysicalPosition;
 use crate::imaging::Painter;
 use crate::kurbo::{Axis, Size};
 use crate::layout::{LenDef, LenReq, Length, SizeDef};
 use crate::util::debug_panic;
+use crate::widgets::portal::MIN_HIDDEN;
 
 /// The action type sent by the [`VirtualScroll`] widget when as of yet un-fetched children need to be fetched.
 ///
@@ -220,6 +222,8 @@ pub struct VirtualScroll {
     scrolling: bool,
 
     focusable: bool,
+    /// The scroll offset at which the last item ends with the viewport, as of the last layout.
+    max_scroll_offset: f64,
     /// How far past the viewport items stay loaded, before and after it, in viewport lengths.
     overscan: (f64, f64),
 }
@@ -280,6 +284,7 @@ impl VirtualScroll {
             direction: ScrollDirection::TopToBottom,
             scrolling: false,
             focusable: true,
+            max_scroll_offset: 0.0,
             overscan: Self::DEFAULT_OVERSCAN,
         }
     }
@@ -819,6 +824,9 @@ impl Widget for VirtualScroll {
         self.virtual_list
             .set_scroll_offset(offset_of_anchor_re_viewport + offset_of_anchor);
         self.virtual_list.clamp_scroll_to_content();
+        self.max_scroll_offset = (self.virtual_list.viewport_strip().content_extent
+            - self.virtual_list.viewport_extent())
+        .max(0.0);
 
         self.anchor_index = self.virtual_list.viewport_range().start;
 
@@ -979,6 +987,20 @@ impl Widget for VirtualScroll {
         // It defaults to true to allow PageDown events to be handled; a list whose descendants
         // take focus can opt out, since their unhandled key events still bubble here.
         self.focusable
+    }
+
+    fn direction_use(&self, _ctx: &QueryCtx<'_>, direction: FocusDirection) -> DirectionUse {
+        let offset = self.virtual_list.scroll_offset();
+        let hidden = if direction.is_forward() != self.direction.is_reverse() {
+            self.max_scroll_offset - offset
+        } else {
+            offset
+        };
+        if direction.axis() == self.direction.axis() && hidden > MIN_HIDDEN {
+            DirectionUse::Scroll
+        } else {
+            DirectionUse::MoveFocus
+        }
     }
 
     // TODO: Optimise using binary search?

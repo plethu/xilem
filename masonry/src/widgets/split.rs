@@ -7,16 +7,19 @@ use tracing::{Span, trace_span};
 
 use crate::core::keyboard::{Key, NamedKey};
 use crate::core::{
-    AccessCtx, AccessEvent, ChildrenIds, CursorIcon, EventCtx, FromDynWidget, LayoutCtx,
-    MeasureCtx, NewWidget, NoAction, PaintCtx, PointerButtonEvent, PointerEvent, PointerUpdate,
-    PropertiesMut, PropertiesRef, QueryCtx, RegisterCtx, TextEvent, Update, UpdateCtx, Widget,
-    WidgetId, WidgetMut, WidgetPod,
+    AccessCtx, AccessEvent, ChildrenIds, CursorIcon, DirectionUse, EventCtx, FocusDirection,
+    FromDynWidget, LayoutCtx, MeasureCtx, NewWidget, NoAction, PaintCtx, PointerButtonEvent,
+    PointerEvent, PointerUpdate, PropertiesMut, PropertiesRef, QueryCtx, RegisterCtx, TextEvent,
+    Update, UpdateCtx, Widget, WidgetId, WidgetMut, WidgetPod,
 };
 use crate::imaging::Painter;
 use crate::kurbo::{Axis, Join, Line, Point, Size, Stroke};
 use crate::layout::{AsUnit, LayoutSize, LenReq, Length};
 use crate::peniko::Color;
 use crate::theme;
+
+/// The bar is at its limit if there is less room than this to move it, in logical pixels.
+const MIN_MOVE: f64 = 0.5;
 
 /// The split point, specifying how the available space is divided between the two children.
 ///
@@ -448,6 +451,26 @@ where
 
     fn accepts_focus(&self) -> bool {
         true
+    }
+
+    fn direction_use(&self, ctx: &QueryCtx<'_>, direction: FocusDirection) -> DirectionUse {
+        if !self.draggable || direction.axis() != self.split_axis {
+            return DirectionUse::MoveFocus;
+        }
+        let length = ctx.content_box().size().get_coord(self.split_axis);
+        let split_space = (length - self.bar_thickness.get()).max(0.0);
+        let (min_limit, max_limit) = self.split_side_limits(split_space);
+        let child1_len = split_space * self.split_point_effective;
+        let room = if direction.is_forward() {
+            max_limit - child1_len
+        } else {
+            child1_len - min_limit
+        };
+        if room > MIN_MOVE {
+            DirectionUse::Keep
+        } else {
+            DirectionUse::MoveFocus
+        }
     }
 
     fn on_pointer_event(

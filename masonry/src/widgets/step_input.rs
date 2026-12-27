@@ -10,9 +10,9 @@ use masonry_core::debug_panic;
 
 use crate::core::keyboard::{Code, Key, NamedKey};
 use crate::core::{
-    AccessCtx, AccessEvent, ChildrenIds, CursorIcon, EventCtx, LayoutCtx, MeasureCtx, PaintCtx,
-    PointerButton, PointerEvent, PropertiesMut, PropertiesRef, Property, QueryCtx, RegisterCtx,
-    TextEvent, Update, UpdateCtx, Widget, WidgetMut, WidgetPod,
+    AccessCtx, AccessEvent, ChildrenIds, CursorIcon, DirectionUse, EventCtx, FocusDirection,
+    LayoutCtx, MeasureCtx, PaintCtx, PointerButton, PointerEvent, PropertiesMut, PropertiesRef,
+    Property, QueryCtx, RegisterCtx, TextEvent, Update, UpdateCtx, Widget, WidgetMut, WidgetPod,
 };
 use crate::imaging::Painter;
 use crate::kurbo::{Affine, Axis, BezPath, Cap, Line, Point, Size, Stroke};
@@ -1482,6 +1482,20 @@ impl<T: Steppable> Widget for StepInput<T> {
         true
     }
 
+    fn direction_use(&self, _ctx: &QueryCtx<'_>, direction: FocusDirection) -> DirectionUse {
+        let has_steps_left = if direction.is_forward() {
+            self.ticks < self.max_ticks
+        } else {
+            self.ticks > self.min_ticks
+        };
+        let wraps = self.wrap && self.min < self.max;
+        if direction.axis() == Axis::Horizontal && (has_steps_left || wraps) {
+            DirectionUse::Keep
+        } else {
+            DirectionUse::MoveFocus
+        }
+    }
+
     fn accepts_text_input(&self) -> bool {
         true
     }
@@ -1864,6 +1878,7 @@ impl<T: Steppable> StepInput<T> {
 // --- MARK: TESTS
 #[cfg(test)]
 mod tests {
+    use crate::core::FocusDirection::{Down, Left, Right, Up};
     use std::fmt::Display;
 
     use super::*;
@@ -2379,6 +2394,36 @@ mod tests {
         assert_update(is, -32 * TPS, 0, Some(20), 0);
         // Wrap around to max edge 3x + 2 steps
         assert_update(is, -55 * TPS, 0, Some(18), -2 * TPS);
+    }
+
+    #[test]
+    fn a_step_input_keeps_a_direction_until_it_cant_go_further() {
+        let uses = |input: StepInput<i32>, key: Option<NamedKey>| {
+            let mut harness =
+                TestHarness::create_with_size(test_property_set(), input.prepare(), (100, 30));
+            harness.focus_on(harness.root_tag());
+            if let Some(key) = key {
+                harness.process_text_event(TextEvent::key_down(Key::Named(key)));
+            }
+            let input = harness.root_widget();
+            [Up, Down, Left, Right].map(|direction| input.direction_use(input.ctx(), direction))
+        };
+        let (keep, leave) = (DirectionUse::Keep, DirectionUse::MoveFocus);
+        // Up, down, left and right.
+        let middle = || StepInput::new(5, 3, 0, 10);
+        assert_eq!(uses(middle(), None), [leave, leave, keep, keep]);
+        let at_end = uses(middle(), Some(NamedKey::End));
+        assert_eq!(at_end, [leave, leave, keep, leave]);
+        let at_start = uses(middle(), Some(NamedKey::Home));
+        assert_eq!(at_start, [leave, leave, leave, keep]);
+        // One step short of the end, with less than a step left.
+        let last = uses(StepInput::new(6, 3, 0, 10), Some(NamedKey::ArrowRight));
+        assert_eq!(last, [leave, leave, keep, keep]);
+
+        let round = uses(middle().with_wrap(true), Some(NamedKey::End));
+        assert_eq!(round, [leave, leave, keep, keep]);
+        let stuck = StepInput::new(5, 1, 5, 5).with_wrap(true);
+        assert_eq!(uses(stuck, None), [leave; 4]);
     }
 
     #[test]

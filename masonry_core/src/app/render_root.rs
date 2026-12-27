@@ -18,14 +18,16 @@ use tree_arena::{ArenaMut, TreeArena};
 use understory_timing::{TimerId, TimerInstant, TimerQueue};
 
 use crate::app::RenderRootSignal::UnhandledTextEvent;
+use crate::app::focus_toward::{Next, find_next};
 use crate::app::subwindow_stack::SubwindowStack;
-use crate::app::{DamageTracker, VisualLayerPlan};
+use crate::app::{DamageTracker, FocusOutcome, FocusStep, VisualLayerPlan};
+use crate::core::keyboard::Key;
 use crate::core::{
-    AccessCtx, AccessEvent, BrushIndex, CursorIcon, DefaultProperties, ErasedAction, FromDynWidget,
-    Handled, Ime, ImePurpose, NewWidget, PointerEvent, PropertiesRef, PropertyArena, PropertyStack,
-    PropertyStackId, QueryCtx, ResizeDirection, SubwindowId, SubwindowType, TextEvent, TimerData,
-    TimerKey, Widget, WidgetArena, WidgetArenaNode, WidgetId, WidgetMut, WidgetPod, WidgetRef,
-    WidgetState, WidgetTag, WidgetTagInner, WindowEvent,
+    AccessCtx, AccessEvent, BrushIndex, CursorIcon, DefaultProperties, DirectionUse, ErasedAction,
+    FromDynWidget, Handled, Ime, ImePurpose, NewWidget, PointerEvent, PropertiesRef, PropertyArena,
+    PropertyStack, PropertyStackId, QueryCtx, ResizeDirection, SubwindowId, SubwindowType,
+    TextEvent, TimerData, TimerKey, Widget, WidgetArena, WidgetArenaNode, WidgetId, WidgetMut,
+    WidgetPod, WidgetRef, WidgetState, WidgetTag, WidgetTagInner, WindowEvent,
 };
 use crate::imaging::record::Scene;
 use crate::passes::accessibility::run_accessibility_pass;
@@ -40,9 +42,10 @@ use crate::passes::mutate::{mutate_widget, run_mutate_pass};
 use crate::passes::paint::run_paint_pass;
 use crate::passes::timers::{duration_to_timer_ticks, run_timers_pass};
 use crate::passes::update::{
-    run_update_disabled_pass, run_update_focus_pass, run_update_focusable_pass,
-    run_update_fonts_pass, run_update_pointer_pass, run_update_props_pass, run_update_scroll_pass,
-    run_update_stashed_pass, run_update_widget_tree_pass,
+    find_first_focusable, get_id_path, run_update_disabled_pass, run_update_focus_pass,
+    run_update_focusable_pass, run_update_fonts_pass, run_update_pointer_pass,
+    run_update_props_pass, run_update_scroll_pass, run_update_stashed_pass,
+    run_update_widget_tree_pass,
 };
 use crate::passes::{PassTracing, recurse_on_children};
 use crate::properties::Dimensions;
@@ -106,6 +109,9 @@ pub(crate) struct RenderRootState {
     /// when the keyboard or assistive technology moves focus, not when a
     /// pointer press or the app does.
     pub(crate) focus_into_view: bool,
+
+    /// The focused widget, if the last direction was one it kept for itself.
+    pub(crate) direction_kept_by: Option<WidgetId>,
 
     /// Most recently clicked/focused widget.
     ///
@@ -412,6 +418,7 @@ impl RenderRoot {
                 focused_path: Vec::new(),
                 next_focused_widget: None,
                 focus_into_view: false,
+                direction_kept_by: None,
                 focus_anchor: None,
                 focus_fallback: None,
                 focus_subtree_pending: Vec::new(),
@@ -1133,6 +1140,93 @@ impl RenderRoot {
         self.global_state.focus_anchor = id;
         self.run_rewrite_passes();
         true
+    }
+
+    /// Moves the [text focus](crate::doc::masonry_concepts#text-focus) to what lies in some
+    /// direction from the focused widget, for input such as a game controller or a TV remote.
+    ///
+    /// The search starts from the [focus anchor](crate::doc::masonry_concepts#focus-anchor) if
+    /// nothing has the focus. The nearest widget in that direction wins, and left and right prefer
+    /// the same row. A scrolling area is gone through, and scrolled to its end, before the focus
+    /// leaves it. A widget can also [keep the direction for itself](Widget::direction_use).
+    ///
+    /// Only a new press goes round from one end of a row or column to the other, or starts to work
+    /// a widget that keeps the direction. One that is [held](FocusStep::repeat) stops there.
+    ///
+    /// Which input stands for a direction, and how fast it repeats, is for the caller to choose.
+    /// The caller should also decide whether a widget that [accepts text input] gets the arrow
+    /// keys instead, to move its cursor.
+    ///
+    /// [accepts text input]: Widget::accepts_text_input
+    pub fn focus_toward(&mut self, step: impl Into<FocusStep>) -> FocusOutcome {
+        let step = step.into();
+        let _span = info_span!("focus_toward").entered();
+
+        let kept_by = self.global_state.direction_kept_by.take();
+        let focused = self.global_state.focused_widget;
+        let anchor = self.global_state.focus_anchor;
+        let from = focused.or(anchor).filter(|&id| self.has_widget(id));
+        if let Some(within) = step.within
+            && self.has_widget(within)
+            && !get_id_path(self, from).contains(&within)
+        {
+            let Some(first) = find_first_focusable(self, &[], within, true) else {
+                return FocusOutcome::Unmoved;
+            };
+            self.move_focus_into_view(first);
+            return FocusOutcome::Moved(first);
+        }
+        let Some(from) = from else {
+            return FocusOutcome::Unmoved;
+        };
+
+        if focused == Some(from) {
+            let keeps = self.get_widget(from).is_some_and(|widget| {
+                widget.direction_use(widget.ctx(), step.direction) == DirectionUse::Keep
+            });
+            let was_kept = step.repeat && kept_by == Some(from);
+            if keeps || was_kept {
+                if step.repeat && !was_kept {
+                    return FocusOutcome::Unmoved;
+                }
+                self.global_state.direction_kept_by = Some(from);
+                if !keeps {
+                    return FocusOutcome::Unmoved;
+                }
+                let key = Key::Named(step.direction.arrow_key());
+                run_on_text_event_pass(self, &TextEvent::key_down(key.clone()));
+                run_on_text_event_pass(self, &TextEvent::key_up(key));
+                self.run_rewrite_passes();
+                return FocusOutcome::Kept;
+            }
+        }
+
+        match find_next(self, from, step) {
+            Some(Next::Focus(id)) => {
+                self.move_focus_into_view(id);
+                FocusOutcome::Moved(id)
+            }
+            Some(Next::Scroll(id)) => {
+                let event = AccessEvent {
+                    action: step.direction.scroll_action(),
+                    data: None,
+                };
+                let handled = run_on_access_event_pass(self, &event, id);
+                self.run_rewrite_passes();
+                if handled.is_handled() {
+                    FocusOutcome::Scrolled(id)
+                } else {
+                    FocusOutcome::Unmoved
+                }
+            }
+            None => FocusOutcome::Unmoved,
+        }
+    }
+
+    fn move_focus_into_view(&mut self, id: WidgetId) {
+        self.global_state.next_focused_widget = Some(id);
+        self.global_state.focus_into_view = true;
+        self.run_rewrite_passes();
     }
 
     /// Sets the [focus fallback](crate::doc::masonry_concepts#focus-fallback).

@@ -100,6 +100,13 @@ Active focus is the default one; inactive focus is when the window your app runs
 
 In that case, we still mark the widget as focused, but with a different color to signal that e.g. typing on the keyboard won't actually affect it.
 
+### Moving focus by direction
+
+Input such as a game controller, a TV remote or arrow keys can move the focus up, down, left or right with [`RenderRoot::focus_toward`].
+Masonry doesn't do so by itself: the app or driver decides which input stands for a direction, and calls it if no widget handled that input.
+
+A widget that has a use for a direction itself, such as a slider for left and right, says so in [`Widget::direction_use`].
+
 ### Focus fallback
 
 Masonry drivers have the option to give set a widget as the "focus fallback".
@@ -320,9 +327,11 @@ DPI-aware pixel snapping is a future feature.
 [`Ime::Disabled`]: crate::core::Ime::Disabled
 [`FocusChanged`]: crate::core::Update::FocusChanged
 [`Widget::accepts_focus`]: crate::core::Widget::accepts_focus
+[`Widget::direction_use`]: crate::core::Widget::direction_use
 [`EventCtx::request_focus`]: crate::core::EventCtx::request_focus
 [`Widget::on_pointer_event`]: crate::core::Widget::on_pointer_event
 [`UsesProperty`]: crate::core::UsesProperty
 [`Selector`]: crate::core::Selector
 [`RenderRoot`]: crate::app::RenderRoot
+[`RenderRoot::focus_toward`]: crate::app::RenderRoot::focus_toward
 [`WidgetTag`]: crate::core::WidgetTag

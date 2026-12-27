@@ -10,10 +10,10 @@ use tracing::{Span, trace_span};
 use crate::core::keyboard::{Key, NamedKey};
 use crate::core::pointer::PointerButton;
 use crate::core::{
-    AccessCtx, AccessEvent, ArcStr, ChildrenIds, EventCtx, LayoutCtx, MeasureCtx, PaintCtx,
-    PointerButtonEvent, PointerEvent, PointerUpdate, PrePaintProps, PropertiesMut, PropertiesRef,
-    Property, RegisterCtx, TextEvent, Update, UpdateCtx, UsesProperty, Widget, WidgetId, WidgetMut,
-    paint_background, paint_box_shadow,
+    AccessCtx, AccessEvent, ArcStr, ChildrenIds, DirectionUse, EventCtx, FocusDirection, LayoutCtx,
+    MeasureCtx, PaintCtx, PointerButtonEvent, PointerEvent, PointerUpdate, PrePaintProps,
+    PropertiesMut, PropertiesRef, Property, QueryCtx, RegisterCtx, TextEvent, Update, UpdateCtx,
+    UsesProperty, Widget, WidgetId, WidgetMut, paint_background, paint_box_shadow,
 };
 use crate::imaging::{Composite, GroupRef, Painter};
 use crate::kurbo::{Axis, Circle, Rect, Size, Stroke};
@@ -83,6 +83,23 @@ impl Slider {
         } else {
             clamped_value
         };
+    }
+
+    /// How far an arrow key moves the slider.
+    fn key_step(&self) -> f64 {
+        self.step
+            .unwrap_or((self.max - self.min) / 100.0)
+            .max(f64::EPSILON)
+    }
+
+    /// The closest value to this one that the slider can have.
+    fn closest_value(&self, value: f64) -> f64 {
+        let clamped_value = value.clamp(self.min, self.max);
+        if let Some(s) = self.step {
+            ((clamped_value / s).round() * s).clamp(self.min, self.max)
+        } else {
+            clamped_value
+        }
     }
 
     fn update_value_from_position(&mut self, x: f64, width: f64) -> bool {
@@ -169,6 +186,23 @@ impl Widget for Slider {
         true
     }
 
+    fn direction_use(&self, _ctx: &QueryCtx<'_>, direction: FocusDirection) -> DirectionUse {
+        if direction.axis() == Axis::Vertical {
+            return DirectionUse::MoveFocus;
+        }
+        let change = if direction.is_forward() {
+            self.key_step()
+        } else {
+            -self.key_step()
+        };
+        let moved = self.closest_value(self.value + change) - self.value;
+        if moved.abs() > f64::EPSILON {
+            DirectionUse::Keep
+        } else {
+            DirectionUse::MoveFocus
+        }
+    }
+
     fn on_pointer_event(
         &mut self,
         ctx: &mut EventCtx<'_>,
@@ -220,10 +254,7 @@ impl Widget for Slider {
             }
 
             let mut new_value = self.value;
-            let step = self
-                .step
-                .unwrap_or((self.max - self.min) / 100.0)
-                .max(f64::EPSILON);
+            let step = self.key_step();
             let big_step = step * 10.0;
 
             match &key_event.key {
@@ -249,13 +280,7 @@ impl Widget for Slider {
             ctx.set_handled();
 
             if new_value != self.value {
-                let clamped_value = new_value.clamp(self.min, self.max);
-                let final_value = if let Some(s) = self.step {
-                    ((clamped_value / s).round() * s).clamp(self.min, self.max)
-                } else {
-                    clamped_value
-                };
-
+                let final_value = self.closest_value(new_value);
                 if (final_value - self.value).abs() > f64::EPSILON {
                     self.value = final_value;
                     ctx.request_render();
@@ -284,10 +309,7 @@ impl Widget for Slider {
             return;
         }
 
-        let step = self
-            .step
-            .unwrap_or((self.max - self.min) / 100.0)
-            .max(f64::EPSILON);
+        let step = self.key_step();
         let mut new_value = self.value;
 
         match event.action {
@@ -310,12 +332,7 @@ impl Widget for Slider {
         }
 
         if (new_value - self.value).abs() > f64::EPSILON {
-            let clamped_value = new_value.clamp(self.min, self.max);
-            self.value = if let Some(s) = self.step {
-                ((clamped_value / s).round() * s).clamp(self.min, self.max)
-            } else {
-                clamped_value
-            };
+            self.value = self.closest_value(new_value);
             ctx.request_render();
             ctx.submit_action::<Self::Action>(SliderMoved { value: self.value });
         }
@@ -509,6 +526,7 @@ impl Widget for Slider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::FocusDirection::{Down, Left, Right, Up};
     use crate::core::{Handled, TextEvent};
     use crate::kurbo::Point;
     use crate::testing::{TestHarness, assert_render_snapshot};
@@ -570,6 +588,25 @@ mod tests {
             Some((SliderMoved { value: 60.0 }, slider_id))
         );
         assert_render_snapshot!(harness, "slider_keyboard_moved");
+    }
+
+    #[test]
+    fn a_slider_keeps_a_direction_until_it_cant_go_further() {
+        let uses = |slider: Slider| {
+            let harness =
+                TestHarness::create_with_size(test_property_set(), slider.prepare(), (100, 30));
+            let slider = harness.root_widget();
+            [Up, Down, Left, Right].map(|direction| slider.direction_use(slider.ctx(), direction))
+        };
+        let (keep, leave) = (DirectionUse::Keep, DirectionUse::MoveFocus);
+        // Up, down, left and right.
+        assert_eq!(uses(Slider::new(0., 1., 0.5)), [leave, leave, keep, keep]);
+        assert_eq!(uses(Slider::new(0., 1., 0.)), [leave, leave, leave, keep]);
+        assert_eq!(uses(Slider::new(0., 1., 1.)), [leave, leave, keep, leave]);
+        assert_eq!(uses(Slider::new(1., 1., 1.)), [leave; 4]);
+        // The next step would be past the end.
+        let slider = Slider::new(0., 10., 9.).with_step(3.);
+        assert_eq!(uses(slider), [leave, leave, keep, leave]);
     }
 
     #[test]

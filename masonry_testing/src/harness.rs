@@ -40,8 +40,8 @@ use masonry_core::accesskit::{
 };
 use masonry_core::anymore::AnyDebug;
 use masonry_core::app::{
-    RenderRoot, RenderRootOptions, RenderRootSignal, VisualLayerKind, VisualLayerPlan,
-    WindowSizePolicy, try_init_test_tracing,
+    FocusOutcome, FocusStep, RenderRoot, RenderRootOptions, RenderRootSignal, VisualLayerKind,
+    VisualLayerPlan, WindowSizePolicy, try_init_test_tracing,
 };
 use masonry_core::core::keyboard::{Code, Key, KeyState, NamedKey};
 use masonry_core::core::{
@@ -878,6 +878,15 @@ impl<W: Widget> TestHarness<W> {
             "RenderRoot::focus_on refused a widget which TestHarness::focus_on accepted."
         );
         self.process_signals();
+    }
+
+    /// Moves the [focus](masonry_core::doc::masonry_concepts#text-focus) in a direction.
+    ///
+    /// See [`RenderRoot::focus_toward`].
+    pub fn focus_toward(&mut self, step: impl Into<FocusStep>) -> FocusOutcome {
+        let outcome = self.render_root.focus_toward(step);
+        self.process_signals();
+        outcome
     }
 
     /// Sets the [focused widget](masonry_core::doc::masonry_concepts#text-focus) to `None`.

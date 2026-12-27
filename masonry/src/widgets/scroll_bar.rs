@@ -9,9 +9,10 @@ use tracing::{Span, trace_span};
 
 use crate::core::keyboard::{Key, KeyState, NamedKey};
 use crate::core::{
-    AccessCtx, AccessEvent, AllowRawMut, ChildrenIds, EventCtx, LayoutCtx, MeasureCtx, NoAction,
-    PaintCtx, PointerButtonEvent, PointerEvent, PointerUpdate, PropertiesMut, PropertiesRef,
-    Property, RegisterCtx, TextEvent, UpdateCtx, UsesProperty, Widget, WidgetId, WidgetMut,
+    AccessCtx, AccessEvent, AllowRawMut, ChildrenIds, DirectionUse, EventCtx, FocusDirection,
+    LayoutCtx, MeasureCtx, NoAction, PaintCtx, PointerButtonEvent, PointerEvent, PointerUpdate,
+    PropertiesMut, PropertiesRef, Property, QueryCtx, RegisterCtx, TextEvent, UpdateCtx,
+    UsesProperty, Widget, WidgetId, WidgetMut,
 };
 use crate::imaging::{Composite, GroupRef, Painter};
 use crate::kurbo::{Axis, Point, Rect, Size, Stroke};
@@ -495,6 +496,19 @@ impl Widget for ScrollBar {
     fn accepts_focus(&self) -> bool {
         true
     }
+
+    fn direction_use(&self, _ctx: &QueryCtx<'_>, direction: FocusDirection) -> DirectionUse {
+        let at_end = if direction.is_forward() {
+            self.cursor_progress >= 1.0
+        } else {
+            self.cursor_progress <= 0.0
+        };
+        if direction.axis() == self.axis && self.scroll_range() > 0.0 && !at_end {
+            DirectionUse::Keep
+        } else {
+            DirectionUse::MoveFocus
+        }
+    }
 }
 
 impl AllowRawMut for ScrollBar {}
@@ -503,11 +517,39 @@ impl AllowRawMut for ScrollBar {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::FocusDirection::{Down, Left, Right, Up};
     use crate::core::keyboard::{Key, NamedKey};
     use crate::core::{NewWidget, TextEvent};
     use crate::properties::Dimensions;
     use crate::testing::{TestHarness, assert_render_snapshot};
     use crate::theme::test_property_set;
+
+    #[test]
+    fn a_scroll_bar_keeps_a_direction_until_it_cant_go_further() {
+        let uses = |axis, content_length, progress| {
+            let bar = ScrollBar::new(axis, 100.0, content_length).prepare();
+            let mut harness = TestHarness::create_with_size(test_property_set(), bar, (100, 100));
+            harness.edit_root_widget(|bar| bar.widget.cursor_progress = progress);
+            let bar = harness.root_widget();
+            [Up, Down, Left, Right].map(|direction| bar.direction_use(bar.ctx(), direction))
+        };
+        let (keep, leave) = (DirectionUse::Keep, DirectionUse::MoveFocus);
+        // Up, down, left and right.
+        assert_eq!(uses(Axis::Vertical, 300.0, 0.5), [keep, keep, leave, leave]);
+        assert_eq!(
+            uses(Axis::Vertical, 300.0, 0.0),
+            [leave, keep, leave, leave]
+        );
+        assert_eq!(
+            uses(Axis::Vertical, 300.0, 1.0),
+            [keep, leave, leave, leave]
+        );
+        assert_eq!(
+            uses(Axis::Horizontal, 300.0, 0.5),
+            [leave, leave, keep, keep]
+        );
+        assert_eq!(uses(Axis::Vertical, 100.0, 0.5), [leave; 4]);
+    }
 
     #[test]
     fn simple_scrollbar() {
