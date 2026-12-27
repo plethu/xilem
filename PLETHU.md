@@ -118,11 +118,12 @@ Upstream's likely direction (discussed in linebender/xilem#318) is a keyed `View
 containers share it. This fork keeps the change contained to a `Flex` container view in
 `xilem_masonry` and drops it once upstream Xilem ships keyed view sequences.
 
-## Slider and split values
+## Slider, split and progress bar values
 
-Sliders take `accessible_value_text`, and sliders and splits put only speakable text in their string
-value. AccessKit/accesskit#891, carried by the accesskit fork, publishes it as AT-SPI `Value.Text`,
-where a bare float would be read out digit by digit.
+Sliders and progress bars take `accessible_value_text`, and sliders and splits put only speakable
+text in their string value. AccessKit/accesskit#891, carried by the accesskit fork, publishes it as
+AT-SPI `Value.Text`, where a bare float would be read out digit by digit. A `ProgressBar` can leave
+out its percentage (`label_shown`), and then be thinner than a line of text.
 
 ## Focus into view
 
