@@ -1,7 +1,7 @@
 // Copyright 2026 the Xilem Authors
 // SPDX-License-Identifier: Apache-2.0
 
-use kurbo::{Point, Vec2};
+use kurbo::{Point, Rect, Size, Vec2};
 
 /// How far apart two coordinates can be and still count as the same place, in device pixels.
 const TOLERANCE: f64 = 1e-6;
@@ -58,6 +58,19 @@ impl PixelGrid {
         self.pixel(length).max(1.) / self.pixels_per_unit
     }
 
+    /// Rounds the origin and the size of `rect`, each on its own.
+    pub(crate) fn rect(self, rect: Rect) -> Rect {
+        let origin = self.translation(rect.origin().to_vec2()).to_point();
+        let size = Size::new(self.length(rect.width()), self.length(rect.height()));
+        Rect::from_origin_size(origin, size)
+    }
+
+    /// Rounds each edge of `rect`.
+    pub(crate) fn edges(self, rect: Rect) -> Rect {
+        let corner = |corner: Point| self.translation(corner.to_vec2()).to_point();
+        Rect::from_points(corner(rect.origin()), corner(Point::new(rect.x1, rect.y1)))
+    }
+
     /// Returns whether `length` is less than a device pixel, in either direction.
     pub(crate) fn is_within_a_pixel(self, length: f64) -> bool {
         length.abs() * self.pixels_per_unit < 1. - TOLERANCE
@@ -94,6 +107,22 @@ mod tests {
         assert_eq!(PixelGrid::new(1.).length(0.), 0.);
         assert_eq!(PixelGrid::new(1.5).length(1.) * 1.5, 2.);
         assert_eq!(PixelGrid::new(1.25).length(1.) * 1.25, 1.);
+    }
+
+    #[test]
+    fn the_size_of_a_rect_does_not_depend_on_where_it_is() {
+        for scale in SCALES {
+            let grid = PixelGrid::new(scale);
+            let size = Size::new(10.3, 0.2);
+            for step in 0..20 {
+                let at = Point::new(f64::from(step) * 0.37, f64::from(step) * 1.13);
+                let rect = grid.rect(Rect::from_origin_size(at, size));
+                let device = rect.scale_from_origin(scale);
+                assert!((device.width() - (size.width * scale).round()).abs() < 1e-9);
+                assert!((device.height() - 1.).abs() < 1e-9);
+                assert!((device.x0 - device.x0.round()).abs() < 1e-9);
+            }
+        }
     }
 
     #[test]

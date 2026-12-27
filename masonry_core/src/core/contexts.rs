@@ -2366,6 +2366,55 @@ impl Drop for RawCtx<'_> {
     }
 }
 
+// --- MARK: PIXEL SNAPPING
+/// Helpers for painting shapes that begin and end on device pixels.
+///
+/// Masonry aligns the boxes, borders and clips of widgets. What a widget paints within its box
+/// is up to the widget, and looks blurry if it ends between two pixels.
+///
+/// Coordinates are in this widget's content-box space.
+///
+/// These methods know the window's scale factor, but not the transforms of widgets.
+/// In a widget that is scaled or rotated by one, the result isn't aligned to device pixels.
+impl PaintCtx<'_> {
+    /// Rounds the position and the size of `rect` to device pixels, each on its own.
+    ///
+    /// The size doesn't depend on the position, so that things of the same size look the same.
+    /// It is at least one device pixel, unless `rect` is empty.
+    ///
+    /// Two rects that share an edge may be left with a gap or an overlap of a device pixel.
+    /// Use [`Self::snap_edges`] if they have to meet.
+    pub fn snap_rect(&self, rect: Rect) -> Rect {
+        // The border-box begins on a pixel, but the content-box may not.
+        let translation = self.widget_state.border_box_translation();
+        let grid = PixelGrid::new(self.global_state.scale_factor);
+        grid.rect(rect + translation) - translation
+    }
+
+    /// Rounds each edge of `rect` to a device pixel.
+    ///
+    /// Rects that share an edge still do afterwards, but the size of each can change by a
+    /// device pixel depending on where it is.
+    ///
+    /// Edges are measured from this widget's aligned border-box. A child that layout puts beside
+    /// `rect` has its edge rounded in the window, which is the same pixel if this widget begins
+    /// on one in layout.
+    pub fn snap_edges(&self, rect: Rect) -> Rect {
+        let translation = self.widget_state.border_box_translation();
+        let grid = PixelGrid::new(self.global_state.scale_factor);
+        grid.edges(rect + translation) - translation
+    }
+
+    /// Returns the path and the width of a stroke whose edges are on device pixels.
+    ///
+    /// `path` is the middle of the stroke, as for painting it.
+    pub fn snap_outline(&self, path: Rect, width: f64) -> (Rect, f64) {
+        let outer = self.snap_rect(path.inflate(width * 0.5, width * 0.5));
+        let width = PixelGrid::new(self.global_state.scale_factor).length(width);
+        (outer.inset(-width * 0.5), width)
+    }
+}
+
 // --- MARK: DEBUG PAINT
 impl PaintCtx<'_> {
     /// Whether debug paint is enabled.

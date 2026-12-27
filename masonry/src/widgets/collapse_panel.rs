@@ -8,7 +8,7 @@ use crate::core::{
     PropertiesRef, RegisterCtx, UpdateCtx, Widget, WidgetMut, WidgetPod,
 };
 use crate::imaging::Painter;
-use crate::kurbo::{Axis, Line, Point, Size, Stroke};
+use crate::kurbo::{Axis, Point, Rect, Size};
 use crate::layout::{AsUnit, LayoutSize, LenDef, LenReq, Length, SizeDef};
 use crate::properties::{BorderColor, BorderWidth, Dimensions, Padding};
 use crate::widgets::{DisclosureButton, Label};
@@ -136,8 +136,9 @@ impl Widget for CollapsePanel {
         len_req: LenReq,
         cross_length: Option<Length>,
     ) -> Length {
+        let scale_factor = ctx.scale_factor();
         let cache = ctx.property_cache();
-        let border = props.get::<BorderWidth>(cache);
+        let border = props.get::<BorderWidth>(cache).snapped(scale_factor);
         let header_x_padding = theme::WIDGET_CONTROL_COMPONENT_PADDING;
 
         let header_x_padding_length = header_x_padding.saturating_add(header_x_padding);
@@ -247,8 +248,9 @@ impl Widget for CollapsePanel {
     }
 
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, props: &PropertiesRef<'_>, size: Size) {
+        let scale_factor = ctx.scale_factor();
         let cache = ctx.property_cache();
-        let border = props.get::<BorderWidth>(cache);
+        let border = props.get::<BorderWidth>(cache).snapped(scale_factor);
         let header_x_padding = theme::WIDGET_CONTROL_COMPONENT_PADDING;
 
         let border_width = border.width.get();
@@ -307,8 +309,7 @@ impl Widget for CollapsePanel {
             let child_origin = Point::new(0.0, header_height + separator_height);
             ctx.place_child(&mut self.child, child_origin);
 
-            self.separator_line_y =
-                Some(header_height + SEPARATOR_PAD.top.get() + border_width * 0.5);
+            self.separator_line_y = Some(header_height + SEPARATOR_PAD.top.get());
         } else {
             self.separator_line_y = None;
         }
@@ -324,7 +325,7 @@ impl Widget for CollapsePanel {
     ) {
         if let Some(y) = self.separator_line_y {
             let cache = ctx.property_cache();
-            let border_width = *props.get::<BorderWidth>(cache);
+            let border_width = props.get::<BorderWidth>(cache).width.get();
             let border_color = *props.get::<BorderColor>(cache);
 
             let border_box = ctx.border_box();
@@ -333,14 +334,8 @@ impl Widget for CollapsePanel {
             if SEPARATOR_PAD.length(Axis::Horizontal).get() < border_box.width() {
                 let x1 = border_box.x0 + SEPARATOR_PAD.left.get();
                 let x2 = border_box.x1 - SEPARATOR_PAD.right.get();
-                let line = Line::new((x1, y), (x2, y));
-                painter
-                    .stroke(
-                        line,
-                        &Stroke::new(border_width.width.get()),
-                        border_color.color,
-                    )
-                    .draw();
+                let line = ctx.snap_rect(Rect::new(x1, y, x2, y + border_width));
+                painter.fill(line, border_color.color).draw();
             }
         }
     }

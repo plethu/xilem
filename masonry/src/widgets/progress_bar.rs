@@ -215,8 +215,9 @@ impl Widget for ProgressBar {
         painter: &mut Painter<'_>,
     ) {
         let border_box = ctx.border_box();
+        let scale_factor = ctx.scale_factor();
         let cache = ctx.property_cache();
-        let border_width = *props.get::<BorderWidth>(cache);
+        let border_width = props.get::<BorderWidth>(cache).snapped(scale_factor);
         let corner_radius = *props.get::<CornerRadius>(cache);
         let border_color = *props.get::<BorderColor>(cache);
 

@@ -13,7 +13,7 @@ use crate::core::{
     WidgetId, WidgetMut, WidgetPod,
 };
 use crate::imaging::Painter;
-use crate::kurbo::{Axis, Join, Line, Point, Size, Stroke};
+use crate::kurbo::{Axis, Join, Point, Size, Stroke};
 use crate::layout::{AsUnit, LayoutSize, LenReq, Length};
 use crate::peniko::Color;
 use crate::theme;
@@ -298,10 +298,10 @@ impl<ChildA: Widget + ?Sized, ChildB: Widget + ?Sized> Split<ChildA, ChildB> {
 
         let mut rect = ctx.border_box();
         rect.set_coords(self.split_axis, edge1, edge2);
-        let rect = rect.inset(2.0);
+        let (rect, width) = ctx.snap_outline(rect.inset(2.0), 1.0);
 
         let focus_color = theme::FOCUS_COLOR.with_alpha(if ctx.is_active() { 1.0 } else { 0.5 });
-        let focus_stroke = Stroke::new(1.0).with_join(Join::Miter);
+        let focus_stroke = Stroke::new(width).with_join(Join::Miter);
 
         scene.stroke(rect, &focus_stroke, focus_color).draw();
     }
@@ -313,7 +313,8 @@ impl<ChildA: Widget + ?Sized, ChildB: Widget + ?Sized> Split<ChildA, ChildB> {
         let mut rect = ctx.border_box();
         rect.set_coords(self.split_axis, edge1, edge2);
 
-        scene.fill(rect, color).draw();
+        // The bar has to meet the children on both sides.
+        scene.fill(ctx.snap_edges(rect), color).draw();
     }
 
     fn paint_stroked_bar(&mut self, ctx: &mut PaintCtx<'_>, scene: &mut Painter<'_>, color: Color) {
@@ -321,26 +322,22 @@ impl<ChildA: Widget + ?Sized, ChildB: Widget + ?Sized> Split<ChildA, ChildB> {
         // Set the line width to a third of the splitter bar thickness,
         // because we'll paint two equal lines at the edges.
         let line_width = self.bar_thickness.get() / 3.0;
-        let line_midpoint = line_width / 2.0;
         let (edge1, edge2) = self.bar_edges(length);
 
-        let edge1_line_pos = edge1 + line_midpoint;
-        let edge2_line_pos = edge2 - line_midpoint;
+        let mut bar = ctx.border_box();
+        bar.set_coords(self.split_axis, edge1, edge2);
+        let bar = ctx.snap_edges(bar);
+        let mut line = ctx.border_box();
+        line.set_coords(self.split_axis, edge1, edge1 + line_width);
+        let line_width = ctx.snap_rect(line).size().get_coord(self.split_axis);
 
-        let border_box = ctx.border_box();
-        let (cross1, cross2) = border_box.get_coords(self.split_axis.cross());
-
-        let line1_p1 = self.split_axis.pack_point(edge1_line_pos, cross1);
-        let line1_p2 = self.split_axis.pack_point(edge1_line_pos, cross2);
-
-        let line2_p1 = self.split_axis.pack_point(edge2_line_pos, cross1);
-        let line2_p2 = self.split_axis.pack_point(edge2_line_pos, cross2);
-
-        let (line1, line2) = (Line::new(line1_p1, line1_p2), Line::new(line2_p1, line2_p2));
-
-        let style = Stroke::new(line_width);
-        scene.stroke(line1, &style, color).draw();
-        scene.stroke(line2, &style, color).draw();
+        let start = bar.origin().get_coord(self.split_axis);
+        let end = start + bar.size().get_coord(self.split_axis);
+        for start in [start, end - line_width] {
+            let mut line = bar;
+            line.set_coords(self.split_axis, start, start + line_width);
+            scene.fill(line, color).draw();
+        }
     }
 }
 

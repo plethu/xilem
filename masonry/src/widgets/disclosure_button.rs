@@ -194,9 +194,13 @@ impl Widget for DisclosureButton {
 
         if ctx.is_focus_target() {
             // TODO: Perhaps change the color of the arrow instead?
-            let rect = ctx.border_box().to_rounded_rect(2.0);
+            let (rect, width) = ctx.snap_outline(ctx.border_box(), 1.0);
             painter
-                .stroke(rect, &Stroke::new(1.0), BrushRef::Solid(LIGHT_BLUE))
+                .stroke(
+                    rect.to_rounded_rect(2.0),
+                    &Stroke::new(width),
+                    BrushRef::Solid(LIGHT_BLUE),
+                )
                 .draw();
         }
     }

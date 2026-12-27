@@ -320,7 +320,13 @@ Layout doesn't depend on where a widget is on the pixel grid, so a widget that o
 Scrolling moves a widget by whole device pixels, unless it's animated, and scrolled to the end, the content ends where the view does.
 Transforms are applied after the rounding, so a widget that is scaled or rotated, or moved by part of a pixel, isn't aligned to device pixels.
 
+What a widget paints within its box isn't aligned either.
+[`PaintCtx::snap_rect`], [`PaintCtx::snap_edges`] and [`PaintCtx::snap_outline`] put lines and fills on device pixels.
 
+
+[`PaintCtx::snap_rect`]: crate::core::PaintCtx::snap_rect
+[`PaintCtx::snap_edges`]: crate::core::PaintCtx::snap_edges
+[`PaintCtx::snap_outline`]: crate::core::PaintCtx::snap_outline
 [`Cancel`]: ui_events::pointer::PointerEvent::Cancel
 [`PointerEvent::Cancel`]: ui_events::pointer::PointerEvent::Cancel
 [`Ime::Disabled`]: crate::core::Ime::Disabled

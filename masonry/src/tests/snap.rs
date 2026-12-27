@@ -1,9 +1,11 @@
 // Copyright 2026 the Xilem Authors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::core::{NewWidget, Widget, WidgetTag, WindowEvent};
+use std::collections::HashSet;
+
+use crate::core::{NewWidget, Widget, WidgetId, WidgetMut, WidgetTag, WindowEvent};
 use crate::dpi::PhysicalSize;
-use crate::kurbo::{Point, Rect};
+use crate::kurbo::{Axis, Point, Rect, Vec2};
 use crate::layout::AsUnit;
 use crate::palette::css::{BLACK, BLUE, GREEN, RED};
 use crate::peniko::Color;
@@ -11,7 +13,11 @@ use crate::properties::types::CrossAxisAlignment;
 use crate::properties::{Background, BorderColor, BorderWidth, Dimensions, Gap, Padding};
 use crate::testing::{Record, TestHarness, TestHarnessParams, TestWidgetExt};
 use crate::theme::test_property_set;
-use crate::widgets::{Flex, Portal, SizedBox};
+use crate::widgets::{
+    Checkbox, CollapsePanel, Divider, Flex, Portal, ProgressBar, ScrollBar, SizedBox, Slider,
+    Split, StepInput, Switch, TextInput, VirtualScroll, VirtualScrollAction,
+    VirtualScrollFetchAction,
+};
 
 const SCALES: [f64; 6] = [1., 1.07, 1.25, 1.5, 1.75, 2.];
 
@@ -30,7 +36,11 @@ fn at_scale<W: Widget>(root: NewWidget<W>, scale: f64) -> TestHarness<W> {
 
 /// The widget's border-box in the window's device pixels.
 fn device_box<W: Widget>(harness: &TestHarness<impl Widget>, tag: WidgetTag<W>) -> Rect {
-    let widget = harness.get_widget(tag);
+    device_box_of(harness, harness.get_widget(tag).id())
+}
+
+fn device_box_of(harness: &TestHarness<impl Widget>, id: WidgetId) -> Rect {
+    let widget = harness.get_widget_with_id(id);
     let ctx = widget.ctx();
     let corner = |point| (ctx.to_window(point).to_vec2() * ctx.scale_factor()).to_point();
     let border_box = ctx.border_box();
@@ -327,6 +337,185 @@ fn scrolled_to_the_end_the_content_ends_where_the_view_does() {
     }
 }
 
+/// Adds and removes the rows that a [`VirtualScroll`] asks for.
+fn load_rows(harness: &mut TestHarness<VirtualScroll>, height: f64) {
+    fn load(
+        mut scroll: WidgetMut<'_, VirtualScroll>,
+        action: &VirtualScrollFetchAction,
+        height: f64,
+    ) {
+        VirtualScroll::will_handle_action(&mut scroll, action);
+        for idx in action.old_active().clone() {
+            if !action.target().contains(&idx) {
+                VirtualScroll::remove_child(&mut scroll, idx);
+            }
+        }
+        for idx in action.target().clone() {
+            if !action.old_active().contains(&idx) {
+                let row = SizedBox::empty().size(40.px(), height.px()).prepare();
+                VirtualScroll::add_child(&mut scroll, idx, row.erased());
+            }
+        }
+    }
+    while let Some((action, _)) = harness.pop_action::<VirtualScrollAction>() {
+        if let VirtualScrollAction::Fetch(action) = action {
+            harness.edit_root_widget(|scroll| load(scroll, &action, height));
+        }
+    }
+}
+
+#[test]
+fn rows_that_scroll_together_stay_together() {
+    for scale in SCALES {
+        for height in [20., 21., 17.3] {
+            let mut harness = at_scale(VirtualScroll::new(0, 20).prepare(), scale);
+            load_rows(&mut harness, height);
+            harness.mouse_move((10., 10.));
+            // Past the end, where the last row ends with the view.
+            for step in 0..300 {
+                harness.mouse_wheel(Vec2::new(0., -1.3));
+                load_rows(&mut harness, height);
+                let ids = harness.root_widget().children_ids();
+                let rows: Vec<_> = ids.iter().map(|id| device_box_of(&harness, *id)).collect();
+                for pair in rows.windows(2) {
+                    let apart = pair[1].y0 - pair[0].y1;
+                    assert!(apart.abs() < 1e-6, "{height} at {scale}, {step}: {rows:?}");
+                }
+            }
+            let last = *harness.root_widget().children_ids().last().unwrap();
+            let end = device_box_of(&harness, last).y1;
+            let view = device_box_of(&harness, harness.root_id()).y1;
+            assert!(
+                (end - view).abs() < 1e-6,
+                "{height} at {scale}: {end} {view}"
+            );
+        }
+    }
+}
+
+#[test]
+fn scrolled_to_the_end_stays_there_when_the_view_moves() {
+    for scale in SCALES {
+        let [spacer, portal, content] = [0, 1, 2].map(|_| WidgetTag::unique());
+        let content_box = SizedBox::empty().size(10.px(), 91.px()).prepare();
+        let view = Portal::new(content_box.with_tag(content)).prepare();
+        let root = Flex::column()
+            .cross_axis_alignment(CrossAxisAlignment::Start)
+            .with_fixed(SizedBox::empty().prepare().with_tag(spacer))
+            .with_fixed(
+                SizedBox::new(view)
+                    .size(30.px(), 40.3.px())
+                    .prepare()
+                    .with_tag(portal),
+            )
+            .prepare()
+            .with_props(Gap::ZERO);
+        let mut harness = at_scale(root, scale);
+        harness.mouse_move((5., 20.));
+        harness.mouse_wheel(Vec2::new(0., -500.));
+        for step in 0..20 {
+            harness.edit_widget(spacer, |mut spacer| {
+                SizedBox::set_height(&mut spacer, (f64::from(step) * 0.13).px());
+            });
+            let (view, content) = (device_box(&harness, portal), device_box(&harness, content));
+            let apart = view.y1 - content.y1;
+            assert!(apart.abs() < 1e-6, "{scale}, {step}: {view} {content}");
+        }
+    }
+}
+
+#[test]
+fn a_clip_ends_on_device_pixels() {
+    for scale in SCALES {
+        for top in [0.3, 1., 1.4, 2.7] {
+            let tag = WidgetTag::unique();
+            let content = SizedBox::empty().size(10.px(), 90.px()).prepare();
+            let view = Portal::new(content).prepare().with_tag(tag);
+            let root = Flex::column()
+                .with_fixed_spacer(top.px())
+                .with_fixed(SizedBox::new(view).size(30.px(), 40.3.px()).prepare())
+                .prepare()
+                .with_props(Gap::ZERO);
+            let harness = at_scale(root, scale);
+            let clip = harness.get_widget(tag).ctx().clip_path().unwrap();
+            let border_box = harness.get_widget(tag).ctx().border_box();
+            assert_eq!(clip, border_box, "{scale}, {top} from the top");
+        }
+    }
+}
+
+/// Moves a widget by less than a device pixel at a time, with one inside it that stays where it
+/// is in its parent. The edges of both can be rounded differently each time.
+#[test]
+fn a_move_by_less_than_a_pixel_reaches_everything_inside() {
+    for scale in SCALES {
+        let [spacer, inner] = [0, 1].map(|_| WidgetTag::unique());
+        let content = SizedBox::empty().size(20.px(), 10.2.px()).prepare();
+        let moved = padded(content.with_tag(inner), 1.3);
+        let root = |height: f64, moved| {
+            let spacer_box = SizedBox::empty().size(1.px(), height.px()).prepare();
+            Flex::column()
+                .with_fixed(spacer_box.with_tag(spacer))
+                .with_fixed(moved)
+                .prepare()
+                .with_props(Gap::ZERO)
+        };
+        let mut harness = at_scale(root(0., moved), scale);
+        let _ = harness.redraw();
+        for step in 1..40 {
+            let height = f64::from(step) * 0.07;
+            harness.edit_widget(spacer, |mut spacer| {
+                SizedBox::set_height(&mut spacer, height.px());
+            });
+            let _ = harness.redraw();
+            let moved = device_box(&harness, inner);
+
+            let top = ((height + 1.3) * scale + 0.5 + 1e-6).floor();
+            let bottom = ((height + 11.5) * scale + 0.5 + 1e-6).floor();
+            assert!((moved.y0 - top).abs() < 1e-6, "{scale}, {height}: {moved}");
+            assert!(
+                (moved.y1 - bottom).abs() < 1e-6,
+                "{scale}, {height}: {moved}"
+            );
+
+            let node = harness.access_node(inner).unwrap();
+            let told = node.bounding_box().unwrap();
+            assert!((told.y0 - top).abs() < 1e-6, "{scale}, {height}: {told:?}");
+            assert!(
+                (told.y1 - bottom).abs() < 1e-6,
+                "{scale}, {height}: {told:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_solid_split_bar_meets_what_is_beside_it() {
+    if !has_pixels() {
+        return;
+    }
+    for scale in SCALES {
+        for step in 0..40 {
+            let side = || {
+                SizedBox::empty()
+                    .prepare()
+                    .with_props((Background::Color(GREEN), Dimensions::MAX))
+            };
+            let split = Split::new(side(), side())
+                .split_fraction(0.2 + f64::from(step) * 0.013)
+                .bar_thickness(5.px())
+                .solid_bar(true)
+                .prepare();
+            let image = at_scale(split, scale).render();
+            let row: Vec<_> = (0..image.width())
+                .map(|x| image.get_pixel(x, 20).0)
+                .collect();
+            // Two children and the bar.
+            assert_eq!(row.chunk_by(|a, b| a == b).count(), 3, "{scale}, {step}");
+        }
+    }
+}
+
 #[test]
 fn a_border_is_at_least_one_device_pixel() {
     if !has_pixels() {
@@ -343,4 +532,95 @@ fn a_border_is_at_least_one_device_pixel() {
     assert_eq!(harness.render().get_pixel(5, 20).0, [255, 0, 0, 255]);
     let mut harness = at_scale(padded(hairline(0.), 4.), 1.25);
     assert_eq!(harness.render().get_pixel(5, 20).0, [0, 0, 0, 255]);
+}
+
+/// How many colors there are on a line across the widget, at `place` along the other axis,
+/// from 0 to 1.
+fn colors_across(widget: NewWidget<dyn Widget>, across: Axis, place: f64, scale: f64) -> usize {
+    let tag = WidgetTag::unique();
+    let framed = SizedBox::new(widget)
+        .size(80.px(), 40.px())
+        .prepare()
+        .with_tag(tag);
+    let mut harness = at_scale(padded(framed, 7.), scale);
+    let area = device_box(&harness, tag);
+    let image = harness.render();
+    let cross = across.cross();
+    let along = area.origin().get_coord(cross) + area.size().get_coord(cross) * place;
+    let start = area.origin().get_coord(across);
+    let length = area.size().get_coord(across);
+    let colors: HashSet<_> = (0..length as u32)
+        .map(|step| {
+            let point = across.pack_point(start + f64::from(step), along);
+            image.get_pixel(point.x as u32, point.y as u32).0
+        })
+        .collect();
+    colors.len()
+}
+
+#[test]
+fn what_widgets_paint_themselves_has_no_soft_edges() {
+    if !has_pixels() {
+        return;
+    }
+    fn count(name: &str, make: impl Fn() -> NewWidget<dyn Widget>, across: Axis, place: f64) {
+        let sharp = colors_across(make(), across, place, 1.);
+        assert!(sharp > 1, "{name}: nothing is painted there");
+        for scale in SCALES {
+            let colors = colors_across(make(), across, place, scale);
+            assert_eq!(colors, sharp, "{name} at {scale}");
+        }
+    }
+    let empty = || SizedBox::empty().prepare();
+    let (x, y) = (Axis::Horizontal, Axis::Vertical);
+
+    // Each place is one that only straight edges cross.
+    count(
+        "checkbox",
+        || Checkbox::new(false, "").prepare().erased(),
+        y,
+        0.1,
+    );
+    count(
+        "slider",
+        || Slider::new(0., 1., 0.).prepare().erased(),
+        y,
+        0.75,
+    );
+    count("switch", || Switch::new(false).prepare().erased(), y, 0.5);
+    count(
+        "progress bar",
+        || ProgressBar::new(Some(1.)).prepare().erased(),
+        y,
+        0.2,
+    );
+    count(
+        "divider",
+        || Divider::horizontal().prepare().erased(),
+        y,
+        0.5,
+    );
+    count(
+        "step input",
+        || StepInput::new(5, 1, 0, 10).prepare().erased(),
+        x,
+        0.3,
+    );
+    count(
+        "split",
+        || Split::new(empty(), empty()).prepare().erased(),
+        x,
+        0.5,
+    );
+    let panel = || {
+        CollapsePanel::new(false, "", empty())
+            .prepare()
+            .with_props((BorderColor::new(RED), BorderWidth::all(1.px())))
+            .erased()
+    };
+    count("collapse panel", panel, y, 0.5);
+    let bar = || ScrollBar::new(y, 40., 100.).prepare().erased();
+    count("scroll bar", bar, x, 0.2);
+    let input = || TextInput::new("").prepare().erased();
+    count("text input", input, y, 0.5);
 }
