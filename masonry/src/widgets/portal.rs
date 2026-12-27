@@ -1085,6 +1085,107 @@ mod tests {
         }
     }
 
+    fn focus_with_access_action(harness: &mut TestHarness<impl Widget>, target: WidgetId) {
+        harness.process_access_event(accesskit::ActionRequest {
+            action: accesskit::Action::Focus,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: target.to_raw().into(),
+            data: None,
+        });
+    }
+
+    /// Where the widget is drawn in the window, from its top to its bottom.
+    fn drawn_at(ctx: &QueryCtx<'_>) -> Range<f64> {
+        let rect = ctx.window_transform().transform_rect_bbox(ctx.border_box());
+        rect.y0..rect.y1
+    }
+
+    /// A view of 100 by `height` that scrolls over `inner`, which is 130.3 from the top.
+    fn show_in_outer_view(
+        inner: NewWidget<Portal<Flex>>,
+        height: u32,
+        scale: f64,
+    ) -> TestHarness<Portal<Flex>> {
+        let content = Flex::column()
+            .with_fixed(block(130.3))
+            .with_fixed(inner)
+            .with_fixed(block(170.));
+        let outer = Portal::new(content.prepare()).constrain_horizontal(true);
+        let params = TestHarnessParams::default()
+            .with_size((100, height))
+            .with_scale(scale);
+        TestHarness::create_with(test_property_set(), outer.prepare(), params)
+    }
+
+    #[test]
+    fn a_control_in_a_scrolled_view_shows_in_the_view_around_it() {
+        const CONTROLS: usize = 14;
+        const ROOM: f64 = 8.;
+        const PIXEL: f64 = 1.;
+        // The outer view shows less than the inner one, about as much, and more than it.
+        for (outer_height, inner_height) in [(100, 160.), (130, 120.), (200, 90.)] {
+            for scale in [1., 1.25, 1.5] {
+                let controls = (0..CONTROLS)
+                    .map(|_| WidgetTag::unique())
+                    .collect::<Vec<_>>();
+                let list = controls.iter().fold(Flex::column(), |list, tag| {
+                    list.with_fixed(button("go", 0., Some(*tag)))
+                });
+                let inner = Portal::new(list.prepare())
+                    .constrain_horizontal(true)
+                    .prepare()
+                    .with_props(Dimensions::fixed(80.px(), inner_height.px()));
+                let mut harness = show_in_outer_view(inner, outer_height, scale);
+                let outer_height = f64::from(outer_height);
+
+                let down = 0..CONTROLS;
+                let up = (0..CONTROLS).rev();
+                for control in down.chain(up) {
+                    let id = harness.get_widget(controls[control]).id();
+                    focus_with_access_action(&mut harness, id);
+                    let shown = drawn_at(harness.get_widget_with_id(id).ctx());
+                    let before = shown.start - ROOM + PIXEL;
+                    let after = outer_height - shown.end - ROOM + PIXEL;
+                    assert!(
+                        before >= 0. && after >= 0.,
+                        "{shown:?} in a view of {outer_height}, at scale {scale}"
+                    );
+                    if outer_height < inner_height && (3..CONTROLS - 3).contains(&control) {
+                        // It scrolls no further than that.
+                        assert!(
+                            before.min(after) <= 2. * PIXEL,
+                            "{shown:?}, at scale {scale}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_control_longer_than_its_view_shows_in_the_view_around_it() {
+        const INNER_HEIGHT: f64 = 90.;
+        let (control, inner_tag) = (WidgetTag::unique(), WidgetTag::unique());
+        let tall = NewWidget::new(Button::with_text("go"))
+            .with_tag(control)
+            .with_props(Dimensions::fixed(70.px(), 400.px()));
+        let inner = Portal::new(Flex::column().with_fixed(tall).prepare())
+            .constrain_horizontal(true)
+            .prepare()
+            .with_tag(inner_tag)
+            .with_props(Dimensions::fixed(80.px(), INNER_HEIGHT.px()));
+        let mut harness = show_in_outer_view(inner, 100, 1.);
+
+        for start in [0., 1000.] {
+            harness.edit_root_widget(|mut outer| {
+                Portal::set_viewport_pos(&mut outer, Point::new(0., start));
+            });
+            harness.scroll_into_view(control);
+            let inner = drawn_at(harness.get_widget(inner_tag).ctx());
+            assert!(inner.start >= 0. && inner.end <= 100., "{inner:?}");
+        }
+    }
+
     #[test]
     fn pressing_a_control_at_the_fold_takes_focus_without_scrolling() {
         // Button 2 lies over 100..140, half below the fold of a 120 view.
@@ -1108,12 +1209,7 @@ mod tests {
         let (mut harness, portal) = column_of_buttons(100, &[(7, last)]);
         let _ = harness.render();
         let last_id = harness.get_widget(last).id();
-        harness.process_access_event(accesskit::ActionRequest {
-            action: accesskit::Action::Focus,
-            target_tree: accesskit::TreeId::ROOT,
-            target_node: last_id.into(),
-            data: None,
-        });
+        focus_with_access_action(&mut harness, last_id);
         assert_eq!(harness.focused_widget_id(), Some(last_id));
         assert!(harness.get_widget(portal).inner().get_viewport_pos().y > 0.0);
     }
@@ -1293,8 +1389,8 @@ mod tests {
                         });
                         harness.scroll_into_view(child);
                         let shown = |ctx: &QueryCtx<'_>| {
-                            let rect = ctx.window_transform().transform_rect_bbox(ctx.border_box());
-                            (rect.y0 * scale).round()..(rect.y1 * scale).round()
+                            let drawn = drawn_at(ctx);
+                            (drawn.start * scale).round()..(drawn.end * scale).round()
                         };
                         let view = shown(harness.get_widget(portal).ctx());
                         let child = shown(harness.get_widget(child).ctx());

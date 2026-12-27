@@ -108,7 +108,8 @@ pub enum Update {
     /// Called when a descendant widget requests to be scrolled to.
     ///
     /// The included [`Rect`] is in the receiving widget's content-box coordinate space, without
-    /// any scrolling. Its edges are on device pixels, as those of [`UpdateCtx::content_box`] are.
+    /// this widget's scrolling but with that of the scrolling widgets inside it. Its edges are on
+    /// device pixels, as those of [`UpdateCtx::content_box`] are.
     ///
     /// [`UpdateCtx::content_box`]: crate::core::UpdateCtx::content_box
     ///
