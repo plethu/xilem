@@ -155,6 +155,11 @@ That is a simplifying assumption for most Rust code, but this is mismatched with
 The following crate [feature flags](https://doc.rust-lang.org/cargo/reference/features.html#dependency-features) are available:
 
 * `default`: Enables the default features of [Masonry][masonry] and [Masonry Winit][masonry_winit].
+* `softbuffer_fallback`: Presents through softbuffer, rasterising with Vello CPU, on hosts without a
+  hardware GPU.
+* `vello_cpu_multithreading`: Lets the softbuffer fallback rasterise on Vello CPU's worker threads.
+* `testing`: Exports the `testing` module, which mounts views without a window for tests and
+  offscreen rendering.
 
 [accesskit_docs]: masonry::accesskit
 [Parley]: masonry::parley
