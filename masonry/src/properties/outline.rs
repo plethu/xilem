@@ -60,6 +60,27 @@ impl Outline {
         }
     }
 
+    /// Whether there is a line in the [`BorderColor`] now.
+    pub(crate) fn takes_border_color(self, ctx: &PaintCtx<'_>) -> bool {
+        self == Self::Auto && (ctx.is_focus_target() || ctx.is_hovered())
+    }
+
+    /// How much of each side of a rect a line along its inside takes, with a gap after it.
+    ///
+    /// This is zero without a line that can be seen.
+    pub(crate) fn inside_length(self, ctx: &PaintCtx<'_>, border_color: BorderColor) -> f64 {
+        let is_visible = |color: Color| color.components[3] > 0.;
+        match self {
+            Self::Line { width, color, .. } if width.get() > 0. && is_visible(color) => {
+                width.get() + GAP
+            }
+            Self::Auto if self.takes_border_color(ctx) && is_visible(border_color.color) => {
+                AUTO_WIDTH.get() + GAP
+            }
+            Self::Auto | Self::None | Self::Line { .. } => 0.,
+        }
+    }
+
     /// Paints the line around the outside of a rect with this corner radius.
     pub(crate) fn paint(
         self,
@@ -70,9 +91,7 @@ impl Outline {
         border_color: BorderColor,
     ) {
         let (width, radius, color) = match self {
-            Self::Auto if ctx.is_focus_target() || ctx.is_hovered() => {
-                (AUTO_WIDTH, None, border_color.color)
-            }
+            Self::Auto if self.takes_border_color(ctx) => (AUTO_WIDTH, None, border_color.color),
             Self::Line {
                 width,
                 radius,
@@ -103,11 +122,7 @@ impl Outline {
         corner_radius: f64,
         border_color: BorderColor,
     ) {
-        let width = match self {
-            Self::Line { width, .. } => width,
-            Self::Auto | Self::None => AUTO_WIDTH,
-        };
-        let taken = GAP + width.get();
+        let taken = self.inside_length(ctx, border_color);
         let rect = rect.inflate(-taken, -taken);
         self.paint(ctx, painter, rect, corner_radius - taken, border_color);
     }

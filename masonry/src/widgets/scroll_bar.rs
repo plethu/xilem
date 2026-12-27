@@ -451,8 +451,13 @@ impl Widget for ScrollBar {
             } else {
                 cursor_padding + scrollbar_width / 2.
             };
-        let (inset_x0, inset_y0) = self.axis.pack_xy(0.0, inset_start);
-        let (inset_x1, inset_y1) = self.axis.pack_xy(0.0, cursor_padding);
+        // The thumb and its edge, which is centered on its sides, stay clear of the outline.
+        let line = match outline.inside_length(ctx, border_color) {
+            0. => 0.,
+            length => length + edge_width / 2.,
+        };
+        let (inset_x0, inset_y0) = self.axis.pack_xy(line, inset_start.max(line));
+        let (inset_x1, inset_y1) = self.axis.pack_xy(line, cursor_padding.max(line));
         let cursor_rect = self
             .cursor_rect(size, cursor_min_length)
             .inset((-inset_x0, -inset_y0, -inset_x1, -inset_y1));

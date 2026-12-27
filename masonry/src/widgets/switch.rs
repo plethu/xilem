@@ -299,17 +299,21 @@ impl Widget for Switch {
         painter.fill(track_rounded, &brush).draw();
 
         let border_color = props.get::<BorderColor>(cache);
+        let outline = *props.get::<Outline>(cache);
 
         // Paint track border
         if border_width > 0.0 {
+            // An outline in the same color would look like a second border.
+            let brush = if outline.takes_border_color(ctx) {
+                brush
+            } else {
+                border_color.color.into()
+            };
             // Use miter joins so a zero-radius track keeps square corners.
             let stroke = Stroke::new(border_width).with_join(Join::Miter);
-            painter
-                .stroke(track_rounded, &stroke, border_color.color)
-                .draw();
+            painter.stroke(track_rounded, &stroke, &brush).draw();
         }
 
-        let outline = *props.get::<Outline>(ctx.property_cache());
         let (track_edge, radius) = (
             track_rect.inflate(border_width / 2., border_width / 2.),
             track_corner_radius + border_width / 2.,

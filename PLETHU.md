@@ -100,6 +100,8 @@ can have a width, radius and colour of its own (#43). Upstream draws a fixed lin
 hovered or focused, and changes only its colour, along with the box's: `Outline::Auto`, the default,
 is that. A `Switch` has only a border there. A `ScrollBar` has the line along its inside, and stays
 shown while it has the focus; upstream's takes the focus for keyboard users, but nothing shows it.
+The default colour of the focus is white, which can't be seen on a light ground: a light look has to
+set `BorderColor` or `Outline` for `with_focused(true)`.
 
 ## Virtual scroll lists
 
