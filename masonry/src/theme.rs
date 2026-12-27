@@ -240,6 +240,9 @@ pub fn default_property_set() -> DefaultProperties {
     // Flex
     properties.insert::<Flex, _>(Gap::new(DEFAULT_GAP));
 
+    // RowOrColumn
+    properties.insert::<RowOrColumn, _>(Gap::new(DEFAULT_GAP));
+
     // Grid
     properties.insert::<Grid, _>(Gap::ZERO);
 
