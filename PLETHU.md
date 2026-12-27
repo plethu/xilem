@@ -149,8 +149,8 @@ Around it:
 - Borders are a whole number of device pixels wide, in layout too, so a child can't cover its parent's
   border. Padding takes up the difference (`BorderWidth::snapped_with_padding`), so labels line up
   whatever borders are around them.
-- Rows that a `VirtualScroll` moves together are rounded together
-  (`ComposeCtx::snap_scroll_translation`).
+- Rows that a `VirtualScroll` moves together are rounded together, and its first and last row end at
+  the edges of the view (`ComposeCtx::snap_scroll_translation`).
 - `PaintCtx::snap_rect`, `snap_edges` and `snap_outline` put what a widget paints itself on device
   pixels. Masonry's own widgets use them.
 

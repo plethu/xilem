@@ -1254,50 +1254,62 @@ impl LayoutCtx<'_> {
 impl ComposeCtx<'_> {
     /// Rounds the translation of children that scroll together to whole device pixels.
     ///
-    /// `last` is the child that the content ends with. If its end comes to within a device pixel
-    /// of the end of this widget's content-box, then it is shown to end there. Without it,
-    /// the translation is only rounded.
+    /// `first` and `last` are the children that the content starts and ends with. If the start
+    /// of `first` or the end of `last` comes to within a device pixel of the same edge of this
+    /// widget's content-box, then it is shown there. Without them, the translation is only
+    /// rounded.
     ///
     /// Pass the result to [`Self::set_animated_child_scroll_translation`] for each of the
     /// children. Calling [`Self::set_child_scroll_translation`] for each would work out the end
     /// of each, and could move neighbors by different amounts.
-    pub fn snap_scroll_translation(
+    pub fn snap_scroll_translation<W: Widget + ?Sized>(
         &self,
         translation: Vec2,
-        last: Option<&WidgetPod<impl Widget + ?Sized>>,
+        first: Option<&WidgetPod<W>>,
+        last: Option<&WidgetPod<W>>,
     ) -> Vec2 {
         let grid = PixelGrid::new(self.global_state.scale_factor);
+        let state = &*self.widget_state;
+        let position = state.layout_position();
+        let insets = state.border_box_insets;
+        let content_start = position + Vec2::new(insets.x0, insets.y0);
+        let content_end =
+            position + state.layout_border_box_size.to_vec2() - Vec2::new(insets.x1, insets.y1);
+
+        // Each edge of the content, and the edge of the content-box it can be shown at.
+        let first = first.map(|first| {
+            let first = self.get_child_state(first);
+            (first.transform * Point::ORIGIN, first, content_start)
+        });
+        let last = last.map(|last| {
+            let last = self.get_child_state(last);
+            let end = last.layout_border_box_size.to_vec2().to_point();
+            (last.transform * end, last, content_end)
+        });
+        let to_edges = [first, last].map(|edge| {
+            edge.map(|(edge, child, content_edge)| {
+                let edge = edge + child.layout_origin.to_vec2() + position.to_vec2();
+                (content_edge - edge, grid.between(edge, content_edge))
+            })
+        });
+
         let aligned = grid.translation(translation);
-        let Some(last) = last else {
-            return aligned;
-        };
-
-        let position = self.widget_state.layout_position();
-        let content_end = position + self.widget_state.layout_border_box_size.to_vec2()
-            - Vec2::new(
-                self.widget_state.border_box_insets.x1,
-                self.widget_state.border_box_insets.y1,
-            );
-
-        let last = self.get_child_state(last);
-        let last_end = last.transform * last.layout_border_box_size.to_vec2().to_point()
-            + last.layout_origin.to_vec2()
-            + position.to_vec2();
-        let to_end = content_end - last_end;
-        let exact_to_end = grid.between(last_end, content_end);
         // The widget may have worked out how far it can scroll from an aligned size,
-        // so less than a pixel from the end is the end.
-        let align = |scrolled: f64, aligned: f64, to_end: f64, exact_to_end: f64| {
-            if scrolled != 0. && grid.is_within_a_pixel(scrolled - to_end) {
-                exact_to_end
-            } else {
-                aligned
-            }
+        // so less than a pixel from an edge is that edge.
+        let align = |axis: Axis| {
+            let scrolled = translation.get_coord(axis);
+            let nearest = to_edges
+                .iter()
+                .flatten()
+                .map(|(to_edge, exact)| {
+                    let distance = (scrolled - to_edge.get_coord(axis)).abs();
+                    (distance, exact.get_coord(axis))
+                })
+                .filter(|(distance, _)| scrolled != 0. && grid.is_within_a_pixel(*distance))
+                .min_by(|(a, _), (b, _)| a.total_cmp(b));
+            nearest.map_or(aligned.get_coord(axis), |(_, exact)| exact)
         };
-        Vec2::new(
-            align(translation.x, aligned.x, to_end.x, exact_to_end.x),
-            align(translation.y, aligned.y, to_end.y, exact_to_end.y),
-        )
+        Vec2::new(align(Axis::Horizontal), align(Axis::Vertical))
     }
 
     /// Sets the scroll translation for the child widget.
@@ -1325,7 +1337,7 @@ impl ComposeCtx<'_> {
             );
         }
 
-        let translation = self.snap_scroll_translation(translation, Some(child));
+        let translation = self.snap_scroll_translation(translation, None, Some(child));
         let child = self.get_child_state_mut(child);
         if translation != child.scroll_translation {
             child.scroll_translation = translation;

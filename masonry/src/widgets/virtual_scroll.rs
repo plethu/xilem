@@ -891,16 +891,16 @@ impl Widget for VirtualScroll {
         let offset = self.translation_along_axis(content_length);
         let mut translation = self.direction.axis().pack_vec2(offset, 0.);
         if !self.scrolling {
-            let last_idx = if self.direction.is_reverse() {
-                Some(0)
-            } else {
-                self.virtual_list.len().checked_sub(1)
-            };
-            let last = last_idx
-                .filter(|idx| self.active_range.contains(idx))
-                .and_then(|idx| self.items.get(&idx));
+            let mut ends = [Some(0), self.virtual_list.len().checked_sub(1)];
+            if self.direction.is_reverse() {
+                ends.reverse();
+            }
+            let [first, last] = ends.map(|idx| {
+                idx.filter(|idx| self.active_range.contains(idx))
+                    .and_then(|idx| self.items.get(&idx))
+            });
             // Rounded once for all of them, so that neighbors stay together.
-            translation = ctx.snap_scroll_translation(translation, last);
+            translation = ctx.snap_scroll_translation(translation, first, last);
         }
         for idx in self.active_range.clone() {
             if let Some(child) = self.items.get_mut(&idx) {
@@ -1315,7 +1315,7 @@ mod tests {
         [20., 27.3, 34.][idx % 3]
     }
 
-    /// Loads what `make_row` returns for each row that `list` asks for.
+    /// Loads what `make_row` returns for each row that `list` asks for, and removes the others.
     fn drive_list(
         harness: &mut TestHarness<impl Widget>,
         list: WidgetTag<VirtualScroll>,
@@ -1327,6 +1327,11 @@ mod tests {
             };
             harness.edit_widget(list, |mut scroll| {
                 VirtualScroll::will_handle_action(&mut scroll, &action);
+                for idx in action.old_active.clone() {
+                    if !action.target.contains(&idx) {
+                        VirtualScroll::remove_child(&mut scroll, idx);
+                    }
+                }
                 for idx in action.target {
                     if !action.old_active.contains(&idx) {
                         VirtualScroll::add_child(&mut scroll, idx, make_row(idx));
@@ -1478,6 +1483,71 @@ mod tests {
                         assert!(
                             drawn.start > view.start - 1e-6 && drawn.end < view.end + 1e-6,
                             "{drawn:?} in {view:?} at {scale}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_list_scrolled_to_an_end_shows_its_edge_at_the_edge_of_the_view() {
+        for direction in [
+            ScrollDirection::TopToBottom,
+            ScrollDirection::BottomToTop,
+            ScrollDirection::LeftToRight,
+            ScrollDirection::RightToLeft,
+        ] {
+            let axis = direction.axis();
+            let size: Size = axis.pack_size(131., 90.);
+            for scale in [1., 1.25, 1.5] {
+                let list = WidgetTag::unique();
+                let loaded = RefCell::new(BTreeMap::new());
+                let make_row = |idx: usize| {
+                    let (width, height) = axis.pack_xy([36., 41.5, 47., 61.][idx % 4], 60.);
+                    let row = SizedBox::empty().size(width.px(), height.px()).prepare();
+                    loaded.borrow_mut().insert(idx, row.id());
+                    row.erased()
+                };
+                // Little more than what shows is loaded.
+                let widget = VirtualScroll::new(ROWS, 2 * ROWS)
+                    .with_direction(direction)
+                    .with_overscan(0.2, 0.2);
+                let params = TestHarnessParams::default()
+                    .with_size((size.width as u32, size.height as u32))
+                    .with_scale(scale);
+                let widget = widget.prepare().with_tag(list);
+                let mut harness = TestHarness::create_with(test_property_set(), widget, params);
+                drive_list(&mut harness, list, make_row);
+
+                let (mut first, mut last) = (0, 2 * ROWS - 1);
+                if direction.is_reverse() {
+                    std::mem::swap(&mut first, &mut last);
+                }
+                let edges = |harness: &TestHarness<_>, id: WidgetId| {
+                    let widget = harness.get_widget_with_id(id);
+                    let ctx = widget.ctx();
+                    let rect = ctx.window_transform().transform_rect_bbox(ctx.border_box());
+                    rect.get_coords(axis)
+                };
+                for step in 0..10 {
+                    // To one end and then to the other, past rows of which only the mean length
+                    // is known.
+                    for toward in [1., -1.] {
+                        for delta in [37.3 * f64::from(step)].into_iter().chain([200.; 2 * ROWS]) {
+                            harness.mouse_move((10., 10.));
+                            harness.mouse_wheel(axis.pack_vec2(toward * delta, 0.));
+                            drive_list(&mut harness, list, make_row);
+                        }
+                        let view = edges(&harness, harness.get_widget(list).id());
+                        let gap = if toward > 0. {
+                            edges(&harness, loaded.borrow()[&first]).0 - view.0
+                        } else {
+                            edges(&harness, loaded.borrow()[&last]).1 - view.1
+                        };
+                        assert!(
+                            gap.abs() < 1e-6,
+                            "{gap} at {scale}, {direction:?}, step {step}"
                         );
                     }
                 }
