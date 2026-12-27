@@ -7,7 +7,7 @@ use tracing::{info_span, trace};
 use tree_arena::{ArenaMut, ArenaMutList};
 use ui_events::pointer::PointerType;
 
-use crate::app::{RenderRoot, RenderRootSignal, RenderRootState};
+use crate::app::{RenderRoot, RenderRootSignal, RenderRootState, first_stop};
 use crate::core::{
     ClassSetDiff, CursorIcon, DefaultProperties, Ime, PointerEvent, PointerInfo, PropertiesMut,
     PropertiesRef, PropertyArena, PropertyCache, QueryCtx, RegisterCtx, TextEvent, Update,
@@ -517,6 +517,14 @@ fn update_focusable_for_widget(
     state.just_appeared = false;
     state.descendant_is_focusable = false;
 
+    let is_open_scope = state.is_focus_scope && !state.is_stashed && !state.is_disabled;
+    let scopes = &mut global_state.focus_scopes;
+    match scopes.iter_mut().find(|scope| scope.widget == id) {
+        Some(scope) => scope.is_open = is_open_scope,
+        None if is_open_scope => scopes.push(FocusScope::new(id)),
+        None => {}
+    }
+
     if state.accepts_focus && !state.is_disabled && !state.is_stashed {
         state.descendant_is_focusable = true;
     }
@@ -561,39 +569,64 @@ pub(crate) fn find_next_focusable(root: &mut RenderRoot, forward: bool) -> Optio
         focus_anchor_id = None;
     }
 
+    // A focus scope is searched as if it were the entire tree, along with what opened over it.
+    let parts = match root.focus_scope() {
+        Some(scope) => [vec![scope], root.subwindows_over(scope)].concat(),
+        None => vec![root.root_id()],
+    };
+    let anchor = focus_anchor_id.and_then(|id| {
+        let part = parts.iter().position(|&part| root.is_within(id, part))?;
+        Some((id, part))
+    });
+    let Some((id, part)) = anchor else {
+        return find_first_focusable_in(root, parts, forward);
+    };
+
     // The idea of this algorithm is that we iterate through the entire tree in preorder
     // (or reversed post-order), skipping everything before the ancestors of the anchor.
     // We return the first focusable widget we find that way *except* the anchor widget,
     // which we've temporarily "yanked" out of the search.
-    if let Some(id) = focus_anchor_id {
-        let anchor_state = root.widget_arena.get_state_mut(id);
-        let anchor_was_focusable = anchor_state.accepts_focus;
-        let anchor_had_focusable = anchor_state.descendant_is_focusable;
-        if forward {
-            anchor_state.accepts_focus = false;
-        } else {
-            anchor_state.descendant_is_focusable = false;
-        }
-
-        // The list of items to skip, from the anchor to the root (which we immediately pop).
-        let mut anchor_path = get_id_path(root, focus_anchor_id);
-        let _ = anchor_path.pop();
-
-        let found = find_first_focusable(root, &anchor_path, root.root_id(), forward);
-
-        // Restore the anchor.
-        let anchor_state = root.widget_arena.get_state_mut(id);
-        anchor_state.accepts_focus = anchor_was_focusable;
-        anchor_state.descendant_is_focusable = anchor_had_focusable;
-
-        if found.is_some() {
-            return found;
-        }
+    let anchor_state = root.widget_arena.get_state_mut(id);
+    let anchor_was_focusable = anchor_state.accepts_focus;
+    let anchor_had_focusable = anchor_state.descendant_is_focusable;
+    if forward {
+        anchor_state.accepts_focus = false;
+    } else {
+        anchor_state.descendant_is_focusable = false;
     }
 
-    // If nothing is focused, or if we haven't found anything after the anchor,
-    // we iterate through the entire tree again, this time without the anchor path.
-    find_first_focusable(root, &[], root.root_id(), forward)
+    // The list of items to skip, from the anchor to the root (which is left out).
+    let mut anchor_path = get_id_path(root, Some(id));
+    let root_index = anchor_path.iter().position(|id| *id == parts[part]);
+    anchor_path.truncate(root_index.unwrap_or(0));
+
+    let found = find_first_focusable(root, &anchor_path, parts[part], forward);
+
+    // Restore the anchor.
+    let anchor_state = root.widget_arena.get_state_mut(id);
+    anchor_state.accepts_focus = anchor_was_focusable;
+    anchor_state.descendant_is_focusable = anchor_had_focusable;
+
+    // If we haven't found anything after the anchor, we go through the other parts,
+    // and then through its own again, this time without the anchor path.
+    found.or_else(|| {
+        let mut others = parts;
+        others.rotate_left(if forward { part + 1 } else { part });
+        find_first_focusable_in(root, others, forward)
+    })
+}
+
+/// Searches each of `parts`, starting with the last one if `forward` is false.
+fn find_first_focusable_in(
+    root: &mut RenderRoot,
+    mut parts: Vec<WidgetId>,
+    forward: bool,
+) -> Option<WidgetId> {
+    if !forward {
+        parts.reverse();
+    }
+    let mut parts = parts.into_iter();
+    parts.find_map(|part| find_first_focusable(root, &[], part, forward))
 }
 
 pub(crate) fn find_first_focusable(
@@ -658,6 +691,148 @@ pub(crate) fn find_first_focusable(
 
 // ----------------
 
+// --- MARK: FOCUS SCOPES
+/// An entry in the stack of [focus scopes](crate::doc::masonry_concepts#focus-scopes).
+///
+/// One that has closed stays in it while a later one is open, as what a dialog covers is often
+/// disabled until the dialog closes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FocusScope {
+    pub(crate) widget: WidgetId,
+    /// Whether the widget is neither stashed nor disabled.
+    is_open: bool,
+    /// Whether the focus has yet to be moved into the scope.
+    is_new: bool,
+    /// Where the focus goes as the scope closes.
+    return_to: Option<ReturnTo>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ReturnTo {
+    /// This widget, which had the focus as the scope opened.
+    Focused(WidgetId),
+    /// The first one that accepts focus in this widget, which held the one that had it.
+    Within(WidgetId),
+}
+
+impl ReturnTo {
+    fn id(self) -> WidgetId {
+        match self {
+            Self::Focused(id) | Self::Within(id) => id,
+        }
+    }
+}
+
+impl FocusScope {
+    fn new(widget: WidgetId) -> Self {
+        Self {
+            widget,
+            is_open: true,
+            is_new: true,
+            return_to: None,
+        }
+    }
+
+    pub(crate) fn replace_return_to(&mut self, removed: WidgetId, heir: Option<WidgetId>) {
+        if self.return_to.is_some_and(|to| to.id() == removed) {
+            self.return_to = heir.map(ReturnTo::Within);
+        }
+    }
+}
+
+/// Moves the focus into the scopes that have opened, and back out of those that have closed.
+fn update_focus_scopes(root: &mut RenderRoot) {
+    if root.global_state.focus_scopes.is_empty() {
+        return;
+    }
+    let mut scopes = std::mem::take(&mut root.global_state.focus_scopes);
+
+    // What a scope that is gone would have given the focus back to, for the one opened after it.
+    let mut handed_on = None;
+    for scope in &mut scopes {
+        scope.return_to = scope.return_to.or(handed_on.take());
+        if !root.has_widget(scope.widget) {
+            scope.is_open = false;
+            handed_on = scope.return_to;
+        }
+    }
+
+    let first_new = scopes.iter().position(|scope| scope.is_new);
+    let mut opened = scopes.split_off(first_new.unwrap_or(scopes.len()));
+
+    let next_focused = root.global_state.next_focused_widget;
+    let is_free = next_focused.is_none_or(|id| !root.is_still_interactive(id));
+    let owed_to = scopes.iter().rev().find_map(|scope| scope.return_to);
+    let mut is_owing = false;
+    // One that opens again while the focus is owed is still in the stack, so it isn't new.
+    let was_owing = root.global_state.focus_is_owed;
+    if is_free && scopes.last().is_some_and(|last| !last.is_open || was_owing) {
+        let returned = returned_focus(root, &scopes);
+        root.global_state.next_focused_widget = returned;
+        if returned.is_none() && owed_to.is_some() {
+            is_owing = true;
+            root.global_state.focus_anchor = owed_to.map(ReturnTo::id);
+        }
+    }
+
+    let mut focused = root.global_state.focused_widget;
+    for scope in &mut opened {
+        scope.is_new = false;
+        // If what had the focus was disabled before the scope opened, it is still the anchor.
+        let anchor = root.global_state.focus_anchor;
+        let anchor = anchor.filter(|&id| root.accepts_focus(id));
+        let had_focus = focused.filter(|&id| root.has_widget(id)).or(anchor);
+        let had_focus = had_focus.filter(|&id| !root.is_within(id, scope.widget));
+        scope.return_to = had_focus.map(ReturnTo::Focused).or(scope.return_to);
+
+        let next_focused = root.global_state.next_focused_widget;
+        if next_focused.is_none_or(|id| !root.is_within(id, scope.widget)) {
+            root.global_state.next_focused_widget = first_stop(root, scope.widget);
+        }
+        focused = root.global_state.next_focused_widget;
+    }
+
+    scopes.append(&mut opened);
+    let last_open = scopes.iter().rposition(|scope| scope.is_open);
+    is_owing &= last_open.is_none();
+    if !is_owing {
+        scopes.truncate(last_open.map_or(0, |last_open| last_open + 1));
+        // Otherwise dialogs that take each other's place would add up.
+        scopes.retain(|scope| root.has_widget(scope.widget));
+    }
+    root.global_state.focus_is_owed = is_owing;
+    root.global_state.focus_scopes = scopes;
+}
+
+/// What gets the focus when the last of these scopes closes.
+///
+/// That is what had it before, or else what had it before the scope below opened, and so on down
+/// to one that is still open, which starts afresh.
+fn returned_focus(root: &mut RenderRoot, scopes: &[FocusScope]) -> Option<WidgetId> {
+    for scope in scopes.iter().rev() {
+        if scope.is_open {
+            return first_stop(root, scope.widget);
+        }
+        let returned = scope.return_to.and_then(|to| returned_to(root, to));
+        if returned.is_some() {
+            return returned;
+        }
+    }
+    None
+}
+
+/// What can take the focus there now.
+fn returned_to(root: &mut RenderRoot, to: ReturnTo) -> Option<WidgetId> {
+    match to {
+        // Whether it accepts focus only counts for the Tab key.
+        ReturnTo::Focused(id) => root.is_still_interactive(id).then_some(id),
+        ReturnTo::Within(id) if root.is_still_interactive(id) && root.accepts_focus(id) => Some(id),
+        ReturnTo::Within(id) => first_stop(root, id),
+    }
+}
+
+// ----------------
+
 // --- MARK: FOCUS
 /// See the [passes documentation](crate::doc::pass_system#update-passes).
 /// See the [focus status documentation](../doc/06_masonry_concepts.md#text-focus).
@@ -678,6 +853,8 @@ pub(crate) fn run_update_focus_pass(root: &mut RenderRoot) {
             break;
         }
     }
+
+    update_focus_scopes(root);
 
     // If the next-focused widget is disabled, stashed or removed, we set
     // the focused id to None

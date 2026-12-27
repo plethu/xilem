@@ -259,6 +259,69 @@ fn a_button_over_the_corner_of_a_card_is_reached_from_it() {
     assert_eq!(went, ["star", "left", "star", "right", "star", "right"]);
 }
 
+#[test]
+fn every_place_on_a_map_is_reached_from_the_others() {
+    let places = [
+        ("top left", UnitPoint::TOP_LEFT),
+        ("top right", UnitPoint::TOP_RIGHT),
+        ("bottom left", UnitPoint::BOTTOM_LEFT),
+        ("bottom", UnitPoint::BOTTOM),
+        ("bottom right", UnitPoint::BOTTOM_RIGHT),
+        ("inland", UnitPoint::new(0.3, 0.4)),
+        ("harbour", UnitPoint::new(0.8, 0.35)),
+    ];
+    let map = ZStack::new().with(stop("map", 360, 360), UnitPoint::CENTER);
+    let map = places.iter().fold(map, |map, &(name, point)| {
+        map.with(stop(name, 60, 20), point)
+    });
+    let mut harness = show(Flex::column().with_fixed(map.prepare()));
+
+    assert_eq!(reached_from(&mut harness, "map", None).len(), 8);
+    for (name, _) in places {
+        let reached = reached_from(&mut harness, name, Some("map"));
+        assert_eq!(reached.len(), 7, "{name} only leads to {reached:?}");
+        let reached = reached_from(&mut harness, name, None);
+        assert!(reached.contains(&"map"), "{name} doesn't lead to the map");
+    }
+
+    focus(&mut harness, "top left");
+    let held = FocusStep::new(Up).with_repeat(true);
+    assert_eq!(harness.focus_toward(held), FocusOutcome::Unmoved);
+    assert_eq!(walk(&mut harness, &[Up]), ["map"]);
+}
+
+#[test]
+fn a_place_leads_to_the_smallest_map_it_lies_on() {
+    let maps = ZStack::new()
+        .with(stop("world", 360, 360), UnitPoint::CENTER)
+        .with(stop("country", 200, 200), UnitPoint::CENTER)
+        .with(stop("town", 60, 20), UnitPoint::CENTER);
+    let mut harness = show(Flex::column().with_fixed(maps.prepare()));
+    focus(&mut harness, "town");
+    assert_eq!(walk(&mut harness, &[Up]), ["country"]);
+}
+
+/// Everything that any number of steps from `start` lead to, without coming by `avoided`.
+fn reached_from(
+    harness: &mut TestHarness<Flex>,
+    start: &'static str,
+    avoided: Option<&str>,
+) -> Vec<&'static str> {
+    let mut reached = vec![start];
+    let mut next = 0;
+    while let Some(&from) = reached.get(next) {
+        for direction in [Up, Down, Left, Right] {
+            focus(harness, from);
+            let to = walk(harness, &[direction])[0];
+            if Some(to) != avoided && !reached.contains(&to) {
+                reached.push(to);
+            }
+        }
+        next += 1;
+    }
+    reached
+}
+
 /// A focusable box that counts how often it is asked for its children, which any walk of the
 /// widgets does when it comes by.
 fn milestone(passed: Rc<Cell<usize>>) -> NewWidget<Stop> {

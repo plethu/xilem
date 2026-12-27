@@ -11,6 +11,7 @@ mod tracing_backend;
 mod visual_layers;
 
 pub use damage::{CullingSink, Damage};
+pub(crate) use focus_toward::first_stop;
 pub use focus_toward::{FocusOutcome, FocusStep};
 pub use render_root::{RenderRoot, RenderRootOptions, RenderRootSignal, WindowSizePolicy};
 pub use tracing_backend::{

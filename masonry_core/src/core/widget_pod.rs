@@ -95,6 +95,10 @@ pub struct WidgetOptions {
     /// Non-focusable widgets pass this flag down to their children.
     /// The first focusable widget will then be automatically focused.
     pub auto_focus: bool,
+    /// Whether the widget will be created as a [focus scope].
+    ///
+    /// [focus scope]: crate::doc::masonry_concepts#focus-scopes
+    pub focus_scope: bool,
 }
 
 // TODO - This is a simple state machine that lets users create WidgetPods
@@ -224,6 +228,14 @@ impl<W: Widget + ?Sized> NewWidget<W> {
     /// [text focus]: crate::doc::masonry_concepts#text-focus
     pub fn with_auto_focus(mut self, auto_focus: bool) -> Self {
         self.options.auto_focus = auto_focus;
+        self
+    }
+
+    /// Set whether the widget will be created as a [focus scope].
+    ///
+    /// [focus scope]: crate::doc::masonry_concepts#focus-scopes
+    pub fn with_focus_scope(mut self, focus_scope: bool) -> Self {
+        self.options.focus_scope = focus_scope;
         self
     }
 

@@ -107,6 +107,25 @@ Masonry doesn't do so by itself: the app or driver decides which input stands fo
 
 A widget that has a use for a direction itself, such as a slider for left and right, says so in [`Widget::direction_use`].
 
+### Focus scopes
+
+A widget can be made a focus scope with [`NewWidget::with_focus_scope`] or [`MutateCtx::set_focus_scope`], for a dialog or anything else that takes over from the rest of the window while it shows.
+
+The scope is open while its widget is neither stashed nor disabled.
+As it opens, the first widget in it that accepts focus is focused, unless another one in it asked for focus.
+While it is open, the Tab key and [`RenderRoot::focus_toward`] don't leave it.
+Subwindows on top of the one it is in, such as a menu opened from a dialog, belong to it.
+As it closes or is removed, focus returns to what had it before.
+If that is still disabled, it gets the focus once it isn't, unless there is a key press, text, a pointer press, a click by assistive technology or a move of the focus before that.
+A host that keeps some input from Masonry, such as the keys of a game, can call [`RenderRoot::focus_on`] with `None` after it closes a dialog, so that nothing takes the focus later.
+If several scopes are open, the last one opened counts.
+
+A scope only decides where the keyboard goes.
+Disable what a dialog covers, so that it can't be clicked either, and mark the dialog as [`AccessibleModal`].
+
+A menu that takes the focus should be a scope too.
+Otherwise what opened it is forgotten if an item of the menu opens a dialog.
+
 ### Focus fallback
 
 Masonry drivers have the option to give set a widget as the "focus fallback".
@@ -341,9 +360,13 @@ What a widget paints within its box isn't aligned either.
 [`Widget::accepts_focus`]: crate::core::Widget::accepts_focus
 [`Widget::direction_use`]: crate::core::Widget::direction_use
 [`EventCtx::request_focus`]: crate::core::EventCtx::request_focus
+[`NewWidget::with_focus_scope`]: crate::core::NewWidget::with_focus_scope
+[`MutateCtx::set_focus_scope`]: crate::core::MutateCtx::set_focus_scope
+[`AccessibleModal`]: crate::properties::AccessibleModal
 [`Widget::on_pointer_event`]: crate::core::Widget::on_pointer_event
 [`UsesProperty`]: crate::core::UsesProperty
 [`Selector`]: crate::core::Selector
 [`RenderRoot`]: crate::app::RenderRoot
+[`RenderRoot::focus_on`]: crate::app::RenderRoot::focus_on
 [`RenderRoot::focus_toward`]: crate::app::RenderRoot::focus_toward
 [`WidgetTag`]: crate::core::WidgetTag
