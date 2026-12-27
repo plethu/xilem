@@ -150,7 +150,8 @@ pub fn default_property_set() -> DefaultProperties {
     properties.insert::<Divider, _>(ContentColor::new(ZYNC_500));
 
     // Switch
-    properties.insert::<Switch, _>(CornerRadius { radius: 10.px() }); // Full pill shape
+    // A pill at any thickness, as the radius is at most half of that.
+    properties.insert::<Switch, _>(CornerRadius { radius: 1000.px() });
     properties.insert::<Switch, _>(BorderWidth {
         width: BORDER_WIDTH,
     });
@@ -179,7 +180,14 @@ pub fn default_property_set() -> DefaultProperties {
         );
         stack.push_layer(
             Selector::new().with_disabled(true),
-            Background::Color(Color::BLACK),
+            (
+                Background::Color(Color::BLACK),
+                ThumbColor(Color::WHITE.with_alpha(0.5)),
+            ),
+        );
+        stack.push_layer(
+            Selector::classes(&["#toggled"]).with_disabled(true),
+            Background::Color(ZYNC_600),
         );
         properties.insert_stack::<Switch>(stack);
     }
@@ -380,7 +388,7 @@ pub fn default_property_set() -> DefaultProperties {
     properties.insert::<Slider, _>(TrackThickness(4.px()));
     properties.insert::<Slider, _>(TrackColor {
         active: ACCENT_COLOR,
-        inactive: ZYNC_800,
+        inactive: ZYNC_600,
     });
     properties.insert::<Slider, _>(ThumbColor(TEXT_COLOR));
     properties.insert::<Slider, _>(ThumbRadius(7.px()));
@@ -393,6 +401,16 @@ pub fn default_property_set() -> DefaultProperties {
         stack.push_layer(
             Selector::new().with_focused(true),
             BorderColor { color: FOCUS_COLOR },
+        );
+        stack.push_layer(
+            Selector::new().with_disabled(true),
+            (
+                TrackColor {
+                    active: ZYNC_500,
+                    inactive: ZYNC_700,
+                },
+                ThumbColor(ZYNC_500),
+            ),
         );
         properties.insert_stack::<Slider>(stack);
     }

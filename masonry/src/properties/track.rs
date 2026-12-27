@@ -27,6 +27,29 @@ impl TrackThickness {
     }
 }
 
+/// The length of a track that isn't stretched to the space it is given, such as a
+/// [`Switch`](crate::widgets::Switch)'s.
+///
+/// With `None`, the widget works it out from the track's thickness.
+#[derive(Default, Clone, Copy, Debug, PartialEq)]
+pub struct TrackLength(pub Option<Length>);
+
+impl Property for TrackLength {
+    fn static_default() -> &'static Self {
+        static DEFAULT: TrackLength = TrackLength(None);
+        &DEFAULT
+    }
+}
+
+impl TrackLength {
+    /// Helper function to be called in [`Widget::property_changed`](crate::core::Widget::property_changed).
+    pub fn prop_changed(ctx: &mut UpdateCtx<'_>, property_type: TypeId) {
+        if property_type == TypeId::of::<Self>() {
+            ctx.request_layout();
+        }
+    }
+}
+
 /// Colors of a track.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TrackColor {
