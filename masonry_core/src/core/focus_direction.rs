@@ -65,3 +65,27 @@ pub enum DirectionUse {
     /// the accessibility action that scrolls in that direction.
     Scroll,
 }
+
+/// How far an arrow key or a step scrolls a view of this length, in logical pixels.
+///
+/// This is less than the view, so that a line of text that was cut off at its end shows whole at
+/// its start.
+pub fn scroll_step(view_length: f64) -> f64 {
+    const STEP: f64 = 120.;
+    const LINE: f64 = 20.;
+    STEP.min((view_length - LINE).max(view_length / 2.))
+}
+
+// --- MARK: TESTS
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scroll_step_keeps_a_line_in_view() {
+        assert_eq!(scroll_step(400.), 120.);
+        assert_eq!(scroll_step(110.), 90.);
+        // At least half of a view that is hardly longer than a line.
+        assert_eq!(scroll_step(30.), 15.);
+    }
+}

@@ -431,8 +431,10 @@ fn text_between_widgets_is_scrolled_through() {
         FocusOutcome::Scrolled(..)
     ));
     assert_eq!(at(&harness), "a");
-    assert_eq!(start - top_of(&harness, text), 120.);
-    assert_eq!(walk(&mut harness, &[Down, Down, Down]), ["a", "a", "b"]);
+    // Less than the view's 100, so that no line is only shown in part.
+    assert_eq!(start - top_of(&harness, text), 80.);
+    let went = walk(&mut harness, &[Down; 5]);
+    assert_eq!(went, ["a", "a", "a", "a", "b"]);
 }
 
 #[test]
@@ -448,8 +450,8 @@ fn an_area_is_left_from_where_it_was_scrolled_to() {
     );
     focus(&mut harness, "above");
     // "in it" is far above the area once that has been scrolled through.
-    let went = walk(&mut harness, &[Down; 5]);
-    assert_eq!(went, ["in it", "in it", "in it", "below", "below"]);
+    let went = walk(&mut harness, &[Down; 6]);
+    assert_eq!(went, ["in it", "in it", "in it", "in it", "below", "below"]);
 }
 
 #[test]
@@ -486,8 +488,9 @@ fn an_area_with_nothing_to_stop_on_is_a_stop_if_it_scrolls() {
         if scrolls {
             let id = harness.get_widget(area).id();
             assert_eq!(harness.focus_toward(Down), FocusOutcome::Moved(id));
-            assert_eq!(harness.focus_toward(Down), FocusOutcome::Scrolled(id));
-            assert_eq!(harness.focus_toward(Down), FocusOutcome::Scrolled(id));
+            for _ in 0..3 {
+                assert_eq!(harness.focus_toward(Down), FocusOutcome::Scrolled(id));
+            }
         }
         assert_eq!(walk(&mut harness, &[Down]), ["b"]);
     }
@@ -506,8 +509,9 @@ fn text_that_cant_be_focused_scrolls_if_nothing_else_lies_that_way() {
     let area = harness.get_widget(area).id();
     focus(&mut harness, "stay");
     assert_eq!(walk(&mut harness, &[Down]), ["leave"]);
-    assert_eq!(harness.focus_toward(Down), FocusOutcome::Scrolled(area));
-    assert_eq!(harness.focus_toward(Down), FocusOutcome::Scrolled(area));
+    for _ in 0..3 {
+        assert_eq!(harness.focus_toward(Down), FocusOutcome::Scrolled(area));
+    }
     assert_eq!(harness.focus_toward(Down), FocusOutcome::Unmoved);
     assert_eq!(walk(&mut harness, &[Up]), ["stay"]);
     assert_eq!(harness.focus_toward(Up), FocusOutcome::Scrolled(area));

@@ -12,7 +12,7 @@ use crate::core::{
     AccessCtx, AccessEvent, AllowRawMut, ChildrenIds, DirectionUse, EventCtx, FocusDirection,
     LayoutCtx, MeasureCtx, NoAction, PaintCtx, PointerButtonEvent, PointerEvent, PointerUpdate,
     PropertiesMut, PropertiesRef, Property, QueryCtx, RegisterCtx, TextEvent, Update, UpdateCtx,
-    UsesProperty, Widget, WidgetId, WidgetMut,
+    UsesProperty, Widget, WidgetId, WidgetMut, scroll_step,
 };
 use crate::imaging::{Composite, GroupRef, Painter};
 use crate::kurbo::{Axis, Point, Rect, Size, Stroke};
@@ -259,7 +259,7 @@ impl Widget for ScrollBar {
         if event.state != KeyState::Down {
             return;
         }
-        let line = 120.0;
+        let line = scroll_step(self.portal_size);
         let page = self.portal_size;
 
         let mut changed = false;
@@ -334,7 +334,7 @@ impl Widget for ScrollBar {
         } else {
             accesskit::ScrollUnit::Item
         };
-        let line = 120.0;
+        let line = scroll_step(self.portal_size);
         let page = self.portal_size;
         let amount = match unit {
             accesskit::ScrollUnit::Item => line,
@@ -849,6 +849,29 @@ mod tests {
 
         let node = harness.access_node(scrollbar_tag).unwrap();
         assert!(node.data().scroll_y().unwrap_or(0.0) > 0.0);
+    }
+
+    #[test]
+    fn an_arrow_and_a_request_scroll_a_low_view_by_less_than_itself() {
+        let bar = ScrollBar::new(Axis::Vertical, 100.0, 600.0).prepare();
+        let mut harness = TestHarness::create_with_size(test_property_set(), bar, (50, 100));
+        let tag = harness.root_tag();
+        harness.focus_on(tag);
+        let scrolled = |harness: &TestHarness<ScrollBar>| {
+            harness.root_widget().inner().cursor_progress * (600.0 - 100.0)
+        };
+
+        harness.process_text_event(TextEvent::key_down(Key::Named(NamedKey::ArrowDown)));
+        assert_eq!(scrolled(&harness), 80.);
+
+        let target = harness.root_widget().id();
+        harness.process_access_event(accesskit::ActionRequest {
+            action: accesskit::Action::ScrollDown,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: target.to_raw().into(),
+            data: None,
+        });
+        assert_eq!(scrolled(&harness), 160.);
     }
 
     // TODO - Add "portal larger than content" test

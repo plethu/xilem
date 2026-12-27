@@ -10,7 +10,7 @@ use crate::core::{
     AccessCtx, AccessEvent, ChildrenIds, ComposeCtx, DirectionUse, EventCtx, FocusDirection,
     FromDynWidget, LayoutCtx, MeasureCtx, NewWidget, NoAction, PaintCtx, PointerEvent,
     PointerScrollEvent, PropertiesMut, PropertiesRef, Property, QueryCtx, RegisterCtx, TextEvent,
-    Update, UpdateCtx, UsesProperty, Widget, WidgetId, WidgetMut, WidgetPod,
+    Update, UpdateCtx, UsesProperty, Widget, WidgetId, WidgetMut, WidgetPod, scroll_step,
 };
 use crate::dpi::{LogicalPosition, PhysicalPosition};
 use crate::imaging::Painter;
@@ -496,7 +496,8 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
             // the arrow/page/home/end keys.
             && !scrollbar_target
         {
-            let line = 120.0;
+            let line_x = scroll_step(portal_size.width);
+            let line_y = scroll_step(portal_size.height);
             let page_y = portal_size.height;
 
             use crate::core::keyboard::{Key, NamedKey};
@@ -509,16 +510,16 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
                     did_scroll |= self.pan_viewport_by_event_ctx(ctx, Vec2::new(0.0, -page_y));
                 }
                 Key::Named(NamedKey::ArrowDown) => {
-                    did_scroll |= self.pan_viewport_by_event_ctx(ctx, Vec2::new(0.0, line));
+                    did_scroll |= self.pan_viewport_by_event_ctx(ctx, Vec2::new(0.0, line_y));
                 }
                 Key::Named(NamedKey::ArrowUp) => {
-                    did_scroll |= self.pan_viewport_by_event_ctx(ctx, Vec2::new(0.0, -line));
+                    did_scroll |= self.pan_viewport_by_event_ctx(ctx, Vec2::new(0.0, -line_y));
                 }
                 Key::Named(NamedKey::ArrowRight) => {
-                    did_scroll |= self.pan_viewport_by_event_ctx(ctx, Vec2::new(line, 0.0));
+                    did_scroll |= self.pan_viewport_by_event_ctx(ctx, Vec2::new(line_x, 0.0));
                 }
                 Key::Named(NamedKey::ArrowLeft) => {
-                    did_scroll |= self.pan_viewport_by_event_ctx(ctx, Vec2::new(-line, 0.0));
+                    did_scroll |= self.pan_viewport_by_event_ctx(ctx, Vec2::new(-line_x, 0.0));
                 }
                 Key::Named(NamedKey::Home) => {
                     did_scroll |= self.set_viewport_pos_event_ctx(ctx, Point::new(0.0, 0.0));
@@ -569,15 +570,13 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
             } else {
                 accesskit::ScrollUnit::Item
             };
-            let line = 120.0;
+            let view_length = match event.action {
+                accesskit::Action::ScrollLeft | accesskit::Action::ScrollRight => portal_size.width,
+                _ => portal_size.height,
+            };
             let amount = match unit {
-                accesskit::ScrollUnit::Item => line,
-                accesskit::ScrollUnit::Page => match event.action {
-                    accesskit::Action::ScrollLeft | accesskit::Action::ScrollRight => {
-                        portal_size.width
-                    }
-                    _ => portal_size.height,
-                },
+                accesskit::ScrollUnit::Item => scroll_step(view_length),
+                accesskit::ScrollUnit::Page => view_length,
             };
 
             let delta = match event.action {
@@ -1612,6 +1611,35 @@ mod tests {
 
         let node = harness.access_node(portal_tag).unwrap();
         assert!(node.data().scroll_y().unwrap_or(0.0) > 0.0);
+    }
+
+    #[test]
+    fn an_arrow_and_a_request_scroll_a_low_view_by_less_than_itself() {
+        let tag = WidgetTag::unique();
+        let content = SizedBox::empty().size(600.px(), 600.px()).prepare();
+        let portal = Portal::new(content).prepare().with_tag(tag);
+        let mut harness = TestHarness::create_with_size(test_property_set(), portal, (90, 100));
+        harness.focus_on(tag);
+        let position = |harness: &TestHarness<_>| harness.get_widget(tag).inner().viewport_pos;
+
+        for key in [NamedKey::ArrowDown, NamedKey::ArrowRight] {
+            harness.process_text_event(TextEvent::key_down(Key::Named(key)));
+        }
+        assert_eq!(position(&harness), Point::new(70., 80.));
+
+        let target = harness.get_widget(tag).id();
+        for action in [
+            accesskit::Action::ScrollDown,
+            accesskit::Action::ScrollRight,
+        ] {
+            harness.process_access_event(accesskit::ActionRequest {
+                action,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node: target.to_raw().into(),
+                data: None,
+            });
+        }
+        assert_eq!(position(&harness), Point::new(140., 160.));
     }
 
     #[test]

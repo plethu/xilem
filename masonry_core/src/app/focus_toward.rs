@@ -9,13 +9,12 @@ use accesskit::{Action, Role};
 
 use crate::app::RenderRoot;
 use crate::core::keyboard::NamedKey;
-use crate::core::{DirectionUse, FocusDirection, Handled, Widget, WidgetId, WidgetRef};
+use crate::core::{
+    DirectionUse, FocusDirection, Handled, Widget, WidgetId, WidgetRef, scroll_step,
+};
 use crate::kurbo::{Axis, Point, Rect, Vec2};
 use crate::passes::update::{find_first_focusable, get_id_path};
 
-/// How far past what a scrolling area shows to look for a widget before scrolling, in logical
-/// pixels. This is as far as one step scrolls it.
-const SCROLL_STEP: f64 = 120.0;
 /// Further than any area scrolls, in logical pixels.
 const FAR: f64 = 1e9;
 /// How much more a gap ahead counts for than the same gap to the side.
@@ -139,7 +138,8 @@ pub(crate) fn find_next(
         let view = view(area);
         let scrolls = can_scroll(area, direction);
         let reach = if scrolls {
-            direction.extend(view, SCROLL_STEP)
+            let length = view.size().get_coord(direction.axis());
+            direction.extend(view, scroll_step(length))
         } else {
             view
         };
