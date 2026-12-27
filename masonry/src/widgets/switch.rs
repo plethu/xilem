@@ -9,15 +9,16 @@ use tracing::{Span, trace, trace_span};
 
 use crate::core::keyboard::Key;
 use crate::core::{
-    AccessCtx, AccessEvent, ChildrenIds, EventCtx, LayoutCtx, MeasureCtx, PaintCtx, PointerEvent,
-    PropertiesMut, PropertiesRef, RegisterCtx, TextEvent, Update, UpdateCtx, UsesProperty, Widget,
-    WidgetId, WidgetMut,
+    AccessCtx, AccessEvent, ChildrenIds, EventCtx, LayoutCtx, MeasureCtx, PaintCtx, PointerButton,
+    PointerButtonEvent, PointerEvent, PropertiesMut, PropertiesRef, RegisterCtx, TextEvent, Update,
+    UpdateCtx, UsesProperty, Widget, WidgetId, WidgetMut,
 };
 use crate::imaging::Painter;
 use crate::kurbo::{Axis, Circle, Join, Point, Rect, Size, Stroke};
 use crate::layout::{LenReq, Length};
 use crate::properties::{
-    Background, BorderColor, BorderWidth, CornerRadius, ThumbColor, ThumbRadius, TrackThickness,
+    Background, BorderColor, BorderWidth, CornerRadius, ThumbColor, ThumbRadius, TrackLength,
+    TrackThickness,
 };
 
 /// A switch switch that can be turned on or off.
@@ -47,13 +48,19 @@ use crate::properties::{
 /// [class]: masonry_core::doc::masonry_concepts#classes
 pub struct Switch {
     on: bool,
+    /// Whether this switch saw the press of the key now being released. A key pressed elsewhere,
+    /// such as in a field that then moves the focus here, must not toggle it.
+    key_armed: bool,
 }
 
 // --- MARK: BUILDERS
 impl Switch {
     /// Creates a new `Switch` with the given initial state.
     pub fn new(on: bool) -> Self {
-        Self { on }
+        Self {
+            on,
+            key_armed: false,
+        }
     }
 
     /// Returns whether the switch is currently on.
@@ -80,11 +87,18 @@ impl Switch {
     /// Calculates the track dimensions based on properties.
     ///
     /// Returns `(track_width, track_height)`.
-    fn track_dimensions(track_thickness: Length, thumb_radius: Length) -> (Length, Length) {
-        // The track height is the larger of track_thickness or thumb diameter
-        let track_height = track_thickness.max(thumb_radius.saturating_add(thumb_radius));
-        // The track width is approximately 2x the height (pill shape)
-        let track_width = track_height.saturating_add(track_height);
+    fn track_dimensions(
+        track_length: TrackLength,
+        track_thickness: TrackThickness,
+        thumb_radius: ThumbRadius,
+    ) -> (Length, Length) {
+        let thumb_diameter = thumb_radius.0.saturating_add(thumb_radius.0);
+        let track_height = track_thickness.0.max(thumb_diameter);
+        let track_width = match track_length.0 {
+            Some(length) => length.max(track_height),
+            // A pill shape
+            None => track_height.saturating_add(track_height),
+        };
 
         (track_width, track_height)
     }
@@ -92,6 +106,7 @@ impl Switch {
 
 impl UsesProperty<ThumbRadius> for Switch {}
 impl UsesProperty<ThumbColor> for Switch {}
+impl UsesProperty<TrackLength> for Switch {}
 impl UsesProperty<TrackThickness> for Switch {}
 
 /// The action type emitted by [`Switch`] when it is activated.
@@ -111,12 +126,18 @@ impl Widget for Switch {
         event: &PointerEvent,
     ) {
         match event {
-            PointerEvent::Down { .. } => {
+            PointerEvent::Down(PointerButtonEvent {
+                button: None | Some(PointerButton::Primary),
+                ..
+            }) => {
                 ctx.request_focus();
                 ctx.capture_pointer();
                 trace!("Switch {:?} pressed", ctx.widget_id());
             }
-            PointerEvent::Up { .. } if ctx.is_active() && ctx.is_hovered() => {
+            PointerEvent::Up(PointerButtonEvent {
+                button: None | Some(PointerButton::Primary),
+                ..
+            }) if ctx.is_active() && ctx.is_hovered() => {
                 ctx.submit_action::<Self::Action>(SwitchToggled(!self.on));
                 trace!("Switch {:?} released", ctx.widget_id());
             }
@@ -131,9 +152,12 @@ impl Widget for Switch {
         event: &TextEvent,
     ) {
         match event {
-            TextEvent::Keyboard(event) if event.state.is_up() => {
-                // Space toggles the switch (per ARIA guidelines, Enter should submit forms)
-                if matches!(&event.key, Key::Character(c) if c == " ") {
+            // Space toggles the switch (per ARIA guidelines, Enter should submit forms)
+            TextEvent::Keyboard(event) if matches!(&event.key, Key::Character(c) if c == " ") => {
+                if event.state.is_down() {
+                    self.key_armed = true;
+                    ctx.set_handled();
+                } else if std::mem::take(&mut self.key_armed) {
                     ctx.submit_action::<Self::Action>(SwitchToggled(!self.on));
                     ctx.set_handled();
                 }
@@ -165,10 +189,13 @@ impl Widget for Switch {
             Update::WidgetAdded if self.on => {
                 ctx.add_class("#toggled");
             }
-            Update::HoveredChanged(_)
-            | Update::ActiveChanged(_)
-            | Update::FocusChanged(_)
-            | Update::DisabledChanged(_) => {
+            Update::FocusChanged(focused) => {
+                if !focused {
+                    self.key_armed = false;
+                }
+                ctx.request_paint_only();
+            }
+            Update::HoveredChanged(_) | Update::ActiveChanged(_) | Update::DisabledChanged(_) => {
                 ctx.request_paint_only();
             }
 
@@ -181,6 +208,7 @@ impl Widget for Switch {
     fn property_changed(&mut self, ctx: &mut UpdateCtx<'_>, property_type: TypeId) {
         ThumbRadius::prop_changed(ctx, property_type);
         ThumbColor::prop_changed(ctx, property_type);
+        TrackLength::prop_changed(ctx, property_type);
         TrackThickness::prop_changed(ctx, property_type);
     }
 
@@ -193,9 +221,11 @@ impl Widget for Switch {
         _cross_length: Option<Length>,
     ) -> Length {
         let cache = ctx.property_cache();
-        let track_thickness = props.get::<TrackThickness>(cache).0;
-        let thumb_radius = props.get::<ThumbRadius>(cache).0;
-        let (track_width, track_height) = Self::track_dimensions(track_thickness, thumb_radius);
+        let (track_width, track_height) = Self::track_dimensions(
+            *props.get::<TrackLength>(cache),
+            *props.get::<TrackThickness>(cache),
+            *props.get::<ThumbRadius>(cache),
+        );
 
         match axis {
             Axis::Horizontal => track_width,
@@ -220,20 +250,19 @@ impl Widget for Switch {
         props: &PropertiesRef<'_>,
         painter: &mut Painter<'_>,
     ) {
-        let is_disabled = ctx.is_disabled();
-
         let size = ctx.border_box().size();
 
         let border_box_translation = ctx.border_box_translation();
         let scale_factor = ctx.scale_factor();
         let cache = ctx.property_cache();
-        let track_thickness_val = props.get::<TrackThickness>(cache).0;
-        let thumb_radius_val = props.get::<ThumbRadius>(cache).0;
-        let (track_width, track_height) =
-            Self::track_dimensions(track_thickness_val, thumb_radius_val);
+        let thumb_radius = *props.get::<ThumbRadius>(cache);
+        let (track_width, track_height) = Self::track_dimensions(
+            *props.get::<TrackLength>(cache),
+            *props.get::<TrackThickness>(cache),
+            thumb_radius,
+        );
         let track_width = track_width.get();
         let track_height = track_height.get();
-        let thumb_radius = thumb_radius_val.get();
         let border_width = props
             .get::<BorderWidth>(cache)
             .snapped(scale_factor)
@@ -275,22 +304,18 @@ impl Widget for Switch {
 
         // Calculate thumb position (centered vertically, left/right based on state)
         let thumb_y = track_rect.center().y;
+        // As far from the end of the track as from its sides, whatever their sizes.
         let thumb_x = if self.on {
             // Thumb on the right
-            track_rect.x1 - thumb_radius - border_width / 2.0
+            track_rect.x1 - track_rect.height() / 2.0
         } else {
             // Thumb on the left
-            track_rect.x0 + thumb_radius + border_width / 2.0
+            track_rect.x0 + track_rect.height() / 2.0
         };
 
         // Paint thumb
-        let thumb_circle = Circle::new(Point::new(thumb_x, thumb_y), thumb_radius);
-        let thumb_brush = if is_disabled {
-            thumb_color.with_alpha(0.5)
-        } else {
-            thumb_color
-        };
-        painter.fill(thumb_circle, thumb_brush).draw();
+        let thumb_circle = Circle::new(Point::new(thumb_x, thumb_y), thumb_radius.0.get());
+        painter.fill(thumb_circle, thumb_color).draw();
     }
 
     fn accessibility_role(&self) -> Role {
@@ -332,7 +357,9 @@ impl Widget for Switch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::TextEvent;
+    use crate::core::WidgetTag;
+    use crate::layout::AsUnit;
+    use crate::palette::css::GOLD;
     use crate::properties::types::{CrossAxisAlignment, MainAxisAlignment};
     use crate::testing::{TestHarness, assert_render_snapshot};
     use crate::theme::test_property_set;
@@ -383,8 +410,9 @@ mod tests {
         assert_eq!(harness.focused_widget().map(|w| w.id()), Some(switch_id));
 
         // Space key should switch (off -> wants on)
-        harness.process_text_event(TextEvent::key_down(Key::Character(" ".into())));
-        harness.process_text_event(TextEvent::key_up(Key::Character(" ".into())));
+        let pressed = harness.process_text_event(TextEvent::key_down(Key::Character(" ".into())));
+        let released = harness.process_text_event(TextEvent::key_up(Key::Character(" ".into())));
+        assert!(pressed.is_handled() && released.is_handled());
         assert_eq!(
             harness.pop_action::<SwitchToggled>(),
             Some((SwitchToggled(true), switch_id))
@@ -400,6 +428,65 @@ mod tests {
             harness.pop_action::<SwitchToggled>(),
             Some((SwitchToggled(false), switch_id))
         );
+    }
+
+    #[test]
+    fn a_press_that_began_elsewhere_is_ignored() {
+        let switch = Switch::new(false).prepare();
+        let mut harness = TestHarness::create_with_size(test_property_set(), switch, (60, 40));
+        let switch_tag = harness.root_tag();
+        let space = || Key::Character(" ".into());
+
+        harness.focus_on(switch_tag);
+        let released = harness.process_text_event(TextEvent::key_up(space()));
+        assert!(!released.is_handled());
+        assert!(harness.pop_action_erased().is_none());
+
+        // The press doesn't last while the focus is elsewhere.
+        harness.process_text_event(TextEvent::key_down(space()));
+        harness.clear_focus();
+        harness.focus_on(switch_tag);
+        harness.process_text_event(TextEvent::key_up(space()));
+        assert!(harness.pop_action_erased().is_none());
+    }
+
+    #[test]
+    fn only_the_primary_button_toggles() {
+        let switch = Switch::new(false).prepare();
+        let mut harness = TestHarness::create_with_size(test_property_set(), switch, (60, 40));
+        let switch_tag = harness.root_tag();
+
+        harness.mouse_click_on(switch_tag, Some(PointerButton::Secondary));
+        assert!(harness.pop_action_erased().is_none());
+        assert!(harness.focused_widget().is_none());
+
+        // Nor does another one that is let go of meanwhile.
+        harness.mouse_button_press(Some(PointerButton::Primary));
+        harness.mouse_button_press(Some(PointerButton::Secondary));
+        harness.mouse_button_release(Some(PointerButton::Secondary));
+        assert!(harness.pop_action_erased().is_none());
+        harness.mouse_button_release(Some(PointerButton::Primary));
+
+        harness.mouse_click_on(switch_tag, Some(PointerButton::Primary));
+        assert!(harness.pop_action::<SwitchToggled>().is_some());
+    }
+
+    #[test]
+    fn the_track_is_as_long_as_it_is_set_to_and_never_shorter_than_thick() {
+        let switch_tag = WidgetTag::unique();
+        let switch = Switch::new(false).prepare().with_tag(switch_tag);
+        let root = Flex::column().with_fixed(switch).prepare();
+        let mut harness = TestHarness::create_with_size(test_property_set(), root, (100, 60));
+        let track_length = |harness: &TestHarness<Flex>| {
+            harness.get_widget(switch_tag).ctx().content_box().width()
+        };
+        assert_eq!(track_length(&harness), 40.);
+        for (length, expected) in [(46., 46.), (12., 20.)] {
+            harness.edit_widget(switch_tag, |mut switch| {
+                switch.insert_prop(TrackLength(Some(length.px())));
+            });
+            assert_eq!(track_length(&harness), expected);
+        }
     }
 
     #[test]
@@ -491,5 +578,44 @@ mod tests {
         let mut harness = TestHarness::create_with_size(test_property_set(), widget, (60, 40));
 
         assert_render_snapshot!(harness, "switch_on_initial");
+    }
+
+    #[test]
+    fn disabled() {
+        let switch = |on| {
+            let mut switch = Switch::new(on).prepare();
+            switch.options.disabled = true;
+            switch
+        };
+        let column = Flex::column()
+            .with_fixed(switch(false))
+            .with_fixed(switch(true));
+        let mut harness =
+            TestHarness::create_with_size(test_property_set(), column.prepare(), (60, 70));
+
+        assert_render_snapshot!(harness, "switch_disabled");
+    }
+
+    #[test]
+    fn styled_track_and_thumb() {
+        let switch = |on| {
+            let mut switch = Switch::new(on).prepare().with_props((
+                TrackThickness(26.px()),
+                TrackLength(Some(46.px())),
+                ThumbRadius(8.px()),
+                ThumbColor(GOLD),
+                BorderWidth::all(2.px()),
+            ));
+            // A color that is set stays as it is, whatever state the switch is in.
+            switch.options.disabled = on;
+            switch
+        };
+        let column = Flex::column()
+            .with_fixed(switch(false))
+            .with_fixed(switch(true));
+        let mut harness =
+            TestHarness::create_with_size(test_property_set(), column.prepare(), (70, 80));
+
+        assert_render_snapshot!(harness, "switch_styled");
     }
 }
