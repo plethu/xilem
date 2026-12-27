@@ -225,7 +225,8 @@ sub-rectangle image targets in `imaging`.
 
 `VisualLayerPlan`'s `damage` lists the window rectangles that changed since the previous frame, from
 each widget's draw bounds, and `CullingSink` drops draws outside a region before they reach a
-renderer.
+renderer. A clip or group that changes damages what is drawn within it, though those draws are the
+same.
 
 ### Presenting through softbuffer
 
