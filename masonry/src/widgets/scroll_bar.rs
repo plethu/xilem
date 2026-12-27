@@ -18,7 +18,7 @@ use crate::imaging::{Composite, GroupRef, Painter};
 use crate::kurbo::{Axis, Point, Rect, Size, Stroke};
 use crate::layout::{AsUnit, LenReq, Length};
 use crate::properties::types::AnimatedF32;
-use crate::properties::{Collapsible, ScrollThumbColor};
+use crate::properties::{BorderColor, Collapsible, Outline, ScrollThumbColor};
 use crate::theme;
 
 // TODO
@@ -186,6 +186,7 @@ impl ScrollBar {
 }
 
 impl UsesProperty<Collapsible> for ScrollBar {}
+impl UsesProperty<Outline> for ScrollBar {}
 impl UsesProperty<ScrollThumbColor> for ScrollBar {}
 
 // --- MARK: IMPL WIDGET
@@ -376,7 +377,11 @@ impl Widget for ScrollBar {
     fn register_children(&mut self, _ctx: &mut RegisterCtx<'_>) {}
 
     fn property_changed(&mut self, ctx: &mut UpdateCtx<'_>, property_type: TypeId) {
-        if Collapsible::matches(property_type) || ScrollThumbColor::matches(property_type) {
+        if Collapsible::matches(property_type)
+            || ScrollThumbColor::matches(property_type)
+            || Outline::matches(property_type)
+            || BorderColor::matches(property_type)
+        {
             ctx.request_paint_only();
         }
     }
@@ -414,13 +419,23 @@ impl Widget for ScrollBar {
         let cache = ctx.property_cache();
         let collapsible = props.get::<Collapsible>(cache).0;
         let colors = *props.get::<ScrollThumbColor>(cache);
+        let outline = *props.get::<Outline>(cache);
+        let border_color = *props.get::<BorderColor>(cache);
 
-        if self.opacity.value() != 1. {
+        // The keyboard moves a focused bar, so it neither collapses nor hides.
+        let is_focused = ctx.is_focus_target();
+        let opacity = if is_focused { 1. } else { self.opacity.value() };
+
+        let border_box = ctx.border_box();
+        let radius = border_box.size().min_side() / 2.;
+        outline.paint_inside(ctx, painter, border_box, radius, border_color);
+
+        if opacity != 1. {
             painter.push_fill_clip(ctx.border_box());
-            painter.push_group(GroupRef::new().with_composite(Composite::new(
-                crate::peniko::BlendMode::default(),
-                self.opacity.value(),
-            )));
+            painter.push_group(
+                GroupRef::new()
+                    .with_composite(Composite::new(crate::peniko::BlendMode::default(), opacity)),
+            );
         }
 
         let radius = theme::SCROLLBAR_RADIUS;
@@ -430,11 +445,12 @@ impl Widget for ScrollBar {
         let scrollbar_width = theme::SCROLLBAR_WIDTH;
 
         let size = ctx.content_box().size();
-        let inset_start = if !collapsible || ctx.is_hovered() || self.grab_anchor.is_some() {
-            cursor_padding
-        } else {
-            cursor_padding + scrollbar_width / 2.
-        };
+        let inset_start =
+            if !collapsible || ctx.is_hovered() || is_focused || self.grab_anchor.is_some() {
+                cursor_padding
+            } else {
+                cursor_padding + scrollbar_width / 2.
+            };
         let (inset_x0, inset_y0) = self.axis.pack_xy(0.0, inset_start);
         let (inset_x1, inset_y1) = self.axis.pack_xy(0.0, cursor_padding);
         let cursor_rect = self
@@ -448,7 +464,7 @@ impl Widget for ScrollBar {
             .stroke(cursor_rect, &Stroke::new(edge_width), colors.edge)
             .draw();
 
-        if self.opacity.value() != 1. {
+        if opacity != 1. {
             painter.pop_group();
             painter.pop_clip();
         }
@@ -589,6 +605,23 @@ mod tests {
 
         harness.mouse_move(Point::new(30.0, 300.0));
         assert_render_snapshot!(harness, "scrollbar_bottom");
+    }
+
+    #[test]
+    fn a_focused_scrollbar_has_an_outline() {
+        for (axis, size, name) in [
+            (Axis::Vertical, (12, 200), "scrollbar_focused"),
+            (Axis::Horizontal, (200, 12), "scrollbar_horizontal_focused"),
+        ] {
+            let widget = NewWidget::new(ScrollBar::new(axis, 200., 600.))
+                .with_props(Dimensions::FIT)
+                .with_props(Collapsible(true));
+            let mut harness = TestHarness::create_with_size(test_property_set(), widget, size);
+            let _ = harness.redraw();
+
+            harness.press_tab_key(false);
+            assert_render_snapshot!(harness, name);
+        }
     }
 
     #[test]

@@ -91,4 +91,24 @@ impl Outline {
             .stroke(path.to_rounded_rect(radius), &stroke, color)
             .draw();
     }
+
+    /// Paints the line along the inside of a rect with this corner radius.
+    ///
+    /// This is for a widget at the edge of a parent that clips it.
+    pub(crate) fn paint_inside(
+        self,
+        ctx: &PaintCtx<'_>,
+        painter: &mut Painter<'_>,
+        rect: Rect,
+        corner_radius: f64,
+        border_color: BorderColor,
+    ) {
+        let width = match self {
+            Self::Line { width, .. } => width,
+            Self::Auto | Self::None => AUTO_WIDTH,
+        };
+        let taken = GAP + width.get();
+        let rect = rect.inflate(-taken, -taken);
+        self.paint(ctx, painter, rect, corner_radius - taken, border_color);
+    }
 }

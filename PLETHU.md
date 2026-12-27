@@ -98,7 +98,8 @@ hold in every state.
 `Outline` is the line drawn around a `Checkbox`, `RadioButton`, `Slider` or `Switch`, so each state
 can have a width, radius and colour of its own (#43). Upstream draws a fixed line while one is
 hovered or focused, and changes only its colour, along with the box's: `Outline::Auto`, the default,
-is that. A `Switch` has only a border there.
+is that. A `Switch` has only a border there. A `ScrollBar` has the line along its inside, and stays
+shown while it has the focus; upstream's takes the focus for keyboard users, but nothing shows it.
 
 ## Virtual scroll lists
 
