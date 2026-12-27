@@ -1307,6 +1307,27 @@ mod tests {
     }
 
     #[test]
+    fn a_control_that_takes_the_focus_shows_with_room_around_it() {
+        // The buttons lie over 0..40, 50..90, 100..140 and so on.
+        // In the lower view there is less space than that.
+        for (height, room) in [(60, 8.), (44, 2.)] {
+            let control = WidgetTag::unique();
+            let (mut harness, portal) = column_of_buttons(height, &[(4, control)]);
+            let view_top =
+                |harness: &TestHarness<_>| harness.get_widget(portal).inner().get_viewport_pos().y;
+            let control = harness.get_widget(control).id();
+            while harness.focused_widget_id() != Some(control) {
+                harness.press_tab_key(false);
+            }
+            assert_eq!(view_top(&harness) + f64::from(height), 240. + room);
+
+            harness.press_tab_key(false);
+            harness.press_tab_key(true);
+            assert_eq!(view_top(&harness), 200. - room);
+        }
+    }
+
+    #[test]
     fn pressing_a_control_at_the_fold_takes_focus_without_scrolling() {
         // Button 2 lies over 100..140, half below the fold of a 120 view.
         let pressed = WidgetTag::named("pressed");
