@@ -1121,7 +1121,10 @@ pub(crate) fn run_update_scroll_pass(root: &mut RenderRoot) {
             let to_border_box = ctx.widget_state.border_box_translation();
             let view = ctx.content_box().size();
             let shown = request.with_room(rect, view);
-            let event = Update::RequestPanToChild(shown - to_border_box);
+            let event = Update::RequestPanToChild {
+                child,
+                rect: shown - to_border_box,
+            };
             widget.update(ctx, props, &event);
 
             // The ancestors of this widget are asked to show the target where it is now.
