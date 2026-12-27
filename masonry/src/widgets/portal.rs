@@ -7,17 +7,20 @@ use accesskit::{Node, Role};
 use tracing::{Span, trace_span};
 
 use crate::core::{
-    AccessCtx, AccessEvent, ChildrenIds, ComposeCtx, DirectionUse, EventCtx, FocusDirection,
-    FromDynWidget, LayoutCtx, MeasureCtx, NewWidget, NoAction, PaintCtx, PointerEvent,
-    PointerScrollEvent, PropertiesMut, PropertiesRef, Property, QueryCtx, RegisterCtx, TextEvent,
-    Update, UpdateCtx, UsesProperty, Widget, WidgetId, WidgetMut, WidgetPod,
+    AccessCtx, AccessEvent, AsDynWidget, ChildrenIds, ComposeCtx, DirectionUse, EventCtx,
+    FocusDirection, FromDynWidget, LayoutCtx, MeasureCtx, NewWidget, NoAction, PaintCtx,
+    PointerEvent, PointerScrollEvent, PropertiesMut, PropertiesRef, Property, QueryCtx,
+    RegisterCtx, TextEvent, Update, UpdateCtx, UsesProperty, Widget, WidgetId, WidgetMut,
+    WidgetPod, WidgetRef, find_widget_under_pointer,
 };
 use crate::dpi::{LogicalPosition, PhysicalPosition};
 use crate::imaging::Painter;
-use crate::kurbo::{Axis, Point, Rect, Size, Vec2};
+use crate::kurbo::{Axis, BezPath, Cap, Point, Rect, Size, Stroke, Vec2};
 use crate::layout::{AsUnit, LayoutSize, LenDef, LenReq, Length, SizeDef};
-use crate::properties::AutoHideScrollBar;
+use crate::peniko::Color;
+use crate::properties::{AutoHideScrollBar, Background, ContentColor, ScrollHint};
 use crate::widgets::ScrollBar;
+use crate::widgets::scroll_snap::ScrollSnap;
 
 // TODO: make this configurable or move to theme
 const SCROLLBAR_ANIM_OVER_MILLIS: f32 = 300.;
@@ -44,6 +47,16 @@ pub(crate) const MIN_HIDDEN: f64 = 0.5;
 /// - [`focusable`](Self::focusable) removes the portal itself from the focus chain, leaving
 ///   keyboard scrolling to focused descendants.
 ///
+/// ## Snap areas and hints
+///
+/// If the content has [snap areas], such as the rows of a list, then vertical scrolling comes to
+/// rest where one starts. With a [`ScrollHint`], an arrow shows at each end that has more to scroll
+/// to, and rows that don't show whole are hidden.
+///
+/// [snap areas]: masonry_core::doc::masonry_concepts#scroll-snapping
+///
+/// ## Nesting
+///
 /// When nested inside another scrolling container, child scroll widgets should call
 /// [`EventCtx::set_handled`](crate::core::EventCtx::set_handled) after scrolling to prevent
 /// accidental double-scrolling due to event bubbling.
@@ -52,6 +65,9 @@ pub struct Portal<W: Widget + ?Sized> {
     /// The size given to `layout`, as `content_box` may be rounded to whole pixels.
     portal_size: Size,
     content_size: Size,
+    /// Where the vertical axis comes to rest.
+    snap: ScrollSnap,
+    /// Where the content was asked to be, which isn't where it rests if it has snap areas.
     // TODO - differentiate between the "explicit" viewport pos determined
     // by user input, and the computed viewport pos that may change based
     // on re-layouts
@@ -66,6 +82,8 @@ pub struct Portal<W: Widget + ?Sized> {
     scrollbar_horizontal_visible: bool,
     scrollbar_vertical: WidgetPod<ScrollBar>,
     scrollbar_vertical_visible: bool,
+    /// How much of the view the vertical scrollbar is over.
+    scrollbar_vertical_width: f64,
     nanos_since_last_pointer_move: Option<u64>,
     focusable: bool,
 }
@@ -78,6 +96,7 @@ impl<W: Widget + ?Sized> Portal<W> {
             child: child.to_pod(),
             portal_size: Size::ZERO,
             content_size: Size::ZERO,
+            snap: ScrollSnap::default(),
             viewport_pos: Point::ORIGIN,
             constrain_horizontal: false,
             constrain_vertical: false,
@@ -88,6 +107,7 @@ impl<W: Widget + ?Sized> Portal<W> {
             scrollbar_horizontal_visible: false,
             scrollbar_vertical: WidgetPod::new(ScrollBar::new(Axis::Vertical, 0.0, 0.0)),
             scrollbar_vertical_visible: false,
+            scrollbar_vertical_width: 0.,
             nanos_since_last_pointer_move: None,
             focusable: true,
         }
@@ -187,6 +207,22 @@ pub(crate) fn compute_pan_range(mut viewport: Range<f64>, target: Range<f64>) ->
     viewport
 }
 
+/// Paints an arrow that points at `edge`, in a hint of `length` from there into the view.
+///
+/// `length` is negative at the end of the view.
+fn paint_scroll_hint(painter: &mut Painter<'_>, center: f64, edge: f64, length: f64, color: Color) {
+    // Leaves the same space at the tip and at the open end.
+    let tip = edge + length * 0.25;
+    let open_end = edge + length * 0.7;
+    let half_width = length.abs() / 2.;
+    let mut arrow = BezPath::new();
+    arrow.move_to((center - half_width, open_end));
+    arrow.line_to((center, tip));
+    arrow.line_to((center + half_width, open_end));
+    let stroke = Stroke::new(length.abs() / 6.).with_caps(Cap::Round);
+    painter.stroke(arrow, &stroke, color).draw();
+}
+
 // --- MARK: METHODS
 impl<W: Widget + ?Sized> Portal<W> {
     /// The scroll bars, each with how far the viewport is along its axis.
@@ -195,6 +231,16 @@ impl<W: Widget + ?Sized> Portal<W> {
             (&mut self.scrollbar_horizontal, self.viewport_pos.x),
             (&mut self.scrollbar_vertical, self.viewport_pos.y),
         ]
+    }
+
+    fn is_scrollbar(&self, id: WidgetId) -> bool {
+        id == self.scrollbar_horizontal.id() || id == self.scrollbar_vertical.id()
+    }
+
+    /// Returns the last position of the viewport.
+    fn scroll_range(&self, portal_size: Size, content_size: Size) -> Size {
+        let hidden = (content_size - portal_size).max(Size::ZERO);
+        Size::new(hidden.width, self.snap.end().max(0.))
     }
 
     fn update_scrollbars_from_viewport(&mut self, ctx: &mut EventCtx<'_>) {
@@ -217,6 +263,8 @@ impl<W: Widget + ?Sized> Portal<W> {
             ctx.request_compose();
             // The viewport position is part of this widget's accessibility node.
             ctx.request_accessibility_update();
+            // For the hints.
+            ctx.request_post_paint();
             self.update_scrollbars_from_viewport(ctx);
         }
         changed
@@ -248,7 +296,7 @@ impl<W: Widget + ?Sized> Portal<W> {
         content_size: Size,
     ) -> bool {
         let mut changed = false;
-        let scroll_range = (content_size - portal_size).max(Size::ZERO);
+        let scroll_range = self.scroll_range(portal_size, content_size);
 
         {
             let (scrollbar, _) = ctx.get_raw_mut(&mut self.scrollbar_horizontal);
@@ -278,6 +326,8 @@ impl<W: Widget + ?Sized> Portal<W> {
         if changed {
             ctx.request_compose();
             ctx.request_accessibility_update();
+            // For the hints.
+            ctx.request_post_paint();
             self.update_scrollbars_from_viewport(ctx);
         }
 
@@ -285,13 +335,23 @@ impl<W: Widget + ?Sized> Portal<W> {
     }
 
     /// Returns the scrolling "position" of the container.
+    ///
+    /// If the content has [snap areas], then this is where it was asked to scroll to, and
+    /// [`resting_viewport_pos`](Self::resting_viewport_pos) is where it is.
+    ///
+    /// [snap areas]: masonry_core::doc::masonry_concepts#scroll-snapping
     pub fn get_viewport_pos(&self) -> Point {
         self.viewport_pos
     }
 
+    /// Returns the scrolling "position" that the content is shown at.
+    pub fn resting_viewport_pos(&self) -> Point {
+        Point::new(self.viewport_pos.x, self.snap.rest(self.viewport_pos.y))
+    }
+
     // TODO - rename
     fn set_viewport_pos_raw(&mut self, portal_size: Size, content_size: Size, pos: Point) -> bool {
-        let viewport_max_pos = (content_size - portal_size).max(Size::ZERO);
+        let viewport_max_pos = self.scroll_range(portal_size, content_size);
         let pos = Point::new(
             pos.x.clamp(0.0, viewport_max_pos.width),
             pos.y.clamp(0.0, viewport_max_pos.height),
@@ -305,24 +365,42 @@ impl<W: Widget + ?Sized> Portal<W> {
         }
     }
 
-    // Note - Rect is in child coordinates
-    // TODO - Merge with pan_viewport_to
-    // Right now these functions are just different enough to be a pain to merge.
-    fn pan_viewport_to_raw(&mut self, portal_size: Size, content_size: Size, target: Rect) -> bool {
+    /// Returns the position that shows `target`, which is in the child's border-box space.
+    fn viewport_pos_to_show(&self, portal_size: Size, target: Rect) -> Point {
         let viewport = Rect::from_origin_size(self.viewport_pos, portal_size);
 
-        let new_pos_x = compute_pan_range(
+        let x = compute_pan_range(
             viewport.min_x()..viewport.max_x(),
             target.min_x()..target.max_x(),
         )
         .start;
-        let new_pos_y = compute_pan_range(
-            viewport.min_y()..viewport.max_y(),
-            target.min_y()..target.max_y(),
-        )
-        .start;
+        let y = if self.snap.is_free() {
+            compute_pan_range(
+                viewport.min_y()..viewport.max_y(),
+                target.min_y()..target.max_y(),
+            )
+            .start
+        } else {
+            self.snap.to_show(
+                self.resting_viewport_pos().y,
+                target.min_y()..target.max_y(),
+            )
+        };
+        Point::new(x, y)
+    }
 
-        self.set_viewport_pos_raw(portal_size, content_size, Point::new(new_pos_x, new_pos_y))
+    fn set_viewport_y_event_ctx(
+        &mut self,
+        ctx: &mut EventCtx<'_>,
+        portal_size: Size,
+        content_size: Size,
+        y: f64,
+    ) -> bool {
+        if self.constrain_vertical {
+            return false;
+        }
+        let pos = Point::new(self.viewport_pos.x, y);
+        self.set_viewport_pos_event_ctx(ctx, portal_size, content_size, pos)
     }
 }
 
@@ -419,6 +497,8 @@ impl<W: Widget + FromDynWidget + ?Sized> Portal<W> {
             }
             this.ctx.request_compose();
             this.ctx.request_accessibility_update();
+            // For the hints.
+            this.ctx.request_post_paint();
         }
         pos_changed
     }
@@ -434,23 +514,13 @@ impl<W: Widget + FromDynWidget + ?Sized> Portal<W> {
     /// of `(0, 0, 10, 10)` will scroll an item at the top-left of the child into view.
     pub fn pan_viewport_to(this: &mut WidgetMut<'_, Self>, target: Rect) -> bool {
         let portal_size = this.widget.portal_size;
-        let viewport = Rect::from_origin_size(this.widget.viewport_pos, portal_size);
-
-        let new_pos_x = compute_pan_range(
-            viewport.min_x()..viewport.max_x(),
-            target.min_x()..target.max_x(),
-        )
-        .start;
-        let new_pos_y = compute_pan_range(
-            viewport.min_y()..viewport.max_y(),
-            target.min_y()..target.max_y(),
-        )
-        .start;
-
-        Self::set_viewport_pos(this, Point::new(new_pos_x, new_pos_y))
+        let position = this.widget.viewport_pos_to_show(portal_size, target);
+        Self::set_viewport_pos(this, position)
     }
 }
 
+impl<W: Widget> UsesProperty<ContentColor> for Portal<W> {}
+impl<W: Widget> UsesProperty<ScrollHint> for Portal<W> {}
 impl<W: Widget> UsesProperty<AutoHideScrollBar> for Portal<W> {}
 
 // --- MARK: IMPL WIDGET
@@ -528,8 +598,7 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
         let portal_size = self.portal_size;
         let content_size = self.content_size;
         let target = ctx.target();
-        let scrollbar_target =
-            target == self.scrollbar_vertical.id() || target == self.scrollbar_horizontal.id();
+        let scrollbar_target = self.is_scrollbar(target);
 
         if let TextEvent::Keyboard(event) = event
             && event.state.is_down()
@@ -539,26 +608,17 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
             && !scrollbar_target
         {
             let line = 120.0;
-            let page_y = portal_size.height;
 
             use crate::core::keyboard::{Key, NamedKey};
             let mut did_scroll = false;
             match &event.key {
                 Key::Named(NamedKey::PageDown) => {
-                    did_scroll |= self.pan_viewport_by_event_ctx(
-                        ctx,
-                        portal_size,
-                        content_size,
-                        Vec2::new(0.0, page_y),
-                    );
+                    let y = self.snap.page_after(self.resting_viewport_pos().y);
+                    did_scroll |= self.set_viewport_y_event_ctx(ctx, portal_size, content_size, y);
                 }
                 Key::Named(NamedKey::PageUp) => {
-                    did_scroll |= self.pan_viewport_by_event_ctx(
-                        ctx,
-                        portal_size,
-                        content_size,
-                        Vec2::new(0.0, -page_y),
-                    );
+                    let y = self.snap.page_before(self.resting_viewport_pos().y);
+                    did_scroll |= self.set_viewport_y_event_ctx(ctx, portal_size, content_size, y);
                 }
                 Key::Named(NamedKey::ArrowDown) => {
                     did_scroll |= self.pan_viewport_by_event_ctx(
@@ -601,7 +661,7 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
                     );
                 }
                 Key::Named(NamedKey::End) => {
-                    let scroll_range = (content_size - portal_size).max(Size::ZERO);
+                    let scroll_range = self.scroll_range(portal_size, content_size);
                     did_scroll |= self.set_viewport_pos_event_ctx(
                         ctx,
                         portal_size,
@@ -632,8 +692,7 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
         let portal_size = self.portal_size;
         let content_size = self.content_size;
         let target = ctx.target();
-        let scrollbar_target =
-            target == self.scrollbar_vertical.id() || target == self.scrollbar_horizontal.id();
+        let scrollbar_target = self.is_scrollbar(target);
 
         if !scrollbar_target
             && matches!(
@@ -650,21 +709,21 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
                 accesskit::ScrollUnit::Item
             };
             let line = 120.0;
-            let amount = match unit {
-                accesskit::ScrollUnit::Item => line,
-                accesskit::ScrollUnit::Page => match event.action {
-                    accesskit::Action::ScrollLeft | accesskit::Action::ScrollRight => {
-                        portal_size.width
-                    }
-                    _ => portal_size.height,
-                },
-            };
+            let is_page = unit == accesskit::ScrollUnit::Page;
+            let amount_x = if is_page { portal_size.width } else { line };
+            let resting_y = self.resting_viewport_pos().y;
 
             let delta = match event.action {
-                accesskit::Action::ScrollUp => Vec2::new(0.0, -amount),
-                accesskit::Action::ScrollDown => Vec2::new(0.0, amount),
-                accesskit::Action::ScrollLeft => Vec2::new(-amount, 0.0),
-                accesskit::Action::ScrollRight => Vec2::new(amount, 0.0),
+                accesskit::Action::ScrollUp if is_page => {
+                    Vec2::new(0.0, self.snap.page_before(resting_y) - self.viewport_pos.y)
+                }
+                accesskit::Action::ScrollDown if is_page => {
+                    Vec2::new(0.0, self.snap.page_after(resting_y) - self.viewport_pos.y)
+                }
+                accesskit::Action::ScrollUp => Vec2::new(0.0, -line),
+                accesskit::Action::ScrollDown => Vec2::new(0.0, line),
+                accesskit::Action::ScrollLeft => Vec2::new(-amount_x, 0.0),
+                accesskit::Action::ScrollRight => Vec2::new(amount_x, 0.0),
                 _ => Vec2::ZERO,
             };
 
@@ -731,9 +790,12 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
                 let portal_size = self.portal_size;
                 let content_size = self.content_size;
 
-                self.pan_viewport_to_raw(portal_size, content_size, *target);
+                let position = self.viewport_pos_to_show(portal_size, *target);
+                self.set_viewport_pos_raw(portal_size, content_size, position);
                 ctx.request_compose();
                 ctx.request_accessibility_update();
+                // For the hints.
+                ctx.request_post_paint();
 
                 for (scrollbar, offset) in self.scrollbars_mut() {
                     let (scrollbar, mut scrollbar_ctx) = ctx.get_raw_mut(scrollbar);
@@ -748,6 +810,12 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
     fn property_changed(&mut self, ctx: &mut UpdateCtx<'_>, property_type: TypeId) {
         if AutoHideScrollBar::matches(property_type) {
             ctx.request_anim_frame();
+        }
+        ScrollHint::prop_changed(ctx, property_type);
+        if self.snap.hint_length() > 0.
+            && (ContentColor::matches(property_type) || Background::matches(property_type))
+        {
+            ctx.request_post_paint();
         }
     }
 
@@ -783,7 +851,7 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
         }
     }
 
-    fn layout(&mut self, ctx: &mut LayoutCtx<'_>, _props: &PropertiesRef<'_>, size: Size) {
+    fn layout(&mut self, ctx: &mut LayoutCtx<'_>, props: &PropertiesRef<'_>, size: Size) {
         // Fitted, a constrained axis is exactly the view's, as a window's root is, and an
         // unconstrained one at least the view's, up to the content's minimum.
         let fitted = |constrained: bool, length: f64| match (constrained, self.fit_content) {
@@ -806,6 +874,13 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
         ctx.run_layout(&mut self.child, content_size);
         self.portal_size = size;
         self.content_size = content_size;
+        self.snap = if self.constrain_vertical {
+            ScrollSnap::default()
+        } else {
+            let hint = props.get::<ScrollHint>(ctx.property_cache()).length.get();
+            let areas = ctx.child_snap_areas(&self.child);
+            ScrollSnap::new(areas, content_size.height, size.height, hint)
+        };
 
         // TODO - document better
         // Recompute the portal offset for the new layout
@@ -847,7 +922,7 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
         {
             let (scrollbar, mut sb_ctx) = ctx.get_raw_mut(&mut self.scrollbar_vertical);
             scrollbar.portal_size = size.height;
-            scrollbar.content_size = content_size.height;
+            scrollbar.content_size = size.height + self.snap.end();
             scrollbar.show_offset(self.viewport_pos.y);
             sb_ctx.request_render();
         }
@@ -855,6 +930,7 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
             &mut self.scrollbar_vertical,
             !self.scrollbar_vertical_visible,
         );
+        self.scrollbar_vertical_width = 0.;
         if self.scrollbar_vertical_visible {
             let scrollbar_size = ctx.compute_size(
                 &mut self.scrollbar_vertical,
@@ -866,14 +942,13 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
                 &mut self.scrollbar_vertical,
                 Point::new(size.width - scrollbar_size.width, 0.0),
             );
+            self.scrollbar_vertical_width = scrollbar_size.width;
         }
     }
 
     fn compose(&mut self, ctx: &mut ComposeCtx<'_>) {
-        ctx.set_child_scroll_translation(
-            &mut self.child,
-            Vec2::new(-self.viewport_pos.x, -self.viewport_pos.y),
-        );
+        let position = self.resting_viewport_pos();
+        ctx.set_child_scroll_translation(&mut self.child, -position.to_vec2());
     }
 
     fn paint(
@@ -882,6 +957,54 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
         _props: &PropertiesRef<'_>,
         _painter: &mut Painter<'_>,
     ) {
+    }
+
+    fn post_paint(
+        &mut self,
+        ctx: &mut PaintCtx<'_>,
+        props: &PropertiesRef<'_>,
+        painter: &mut Painter<'_>,
+    ) {
+        let hint_length = self.snap.hint_length();
+        if hint_length <= 0. {
+            return;
+        }
+        let view = ctx.content_box();
+        let cache = ctx.property_cache();
+        let background = props.get::<Background>(cache);
+        let color = props.get::<ContentColor>(cache).color;
+        let position = self.resting_viewport_pos().y;
+        let shown = self.snap.shown(position);
+        let [before, after] = self.snap.has_more(position);
+        let ends = [
+            (before, view.y0, 1., view.y0..view.y0 + shown.start),
+            (after, view.y1, -1., view.y0 + shown.end..view.y1),
+        ];
+        for (_, edge, inward, hidden) in ends.into_iter().filter(|(has_more, ..)| *has_more) {
+            let side = view.x1 - self.scrollbar_vertical_width;
+            let hidden = Rect::new(view.x0, hidden.start, side, hidden.end);
+            painter
+                .fill(hidden, &background.get_peniko_brush_for_rect(view))
+                .draw();
+            paint_scroll_hint(painter, view.center().x, edge, inward * hint_length, color);
+        }
+    }
+
+    /// Rows that are hidden by a hint can't be pressed.
+    fn find_widget_under_pointer<'c>(
+        &'c self,
+        ctx: QueryCtx<'c>,
+        pos: Point,
+    ) -> Option<WidgetRef<'c, dyn Widget>> {
+        let widget = find_widget_under_pointer(self.as_dyn(), ctx, pos)?;
+        if self.snap.hint_length() > 0. && !self.is_scrollbar(widget.id()) {
+            let y = ctx.to_local(pos).y;
+            let shown = self.snap.shown(self.resting_viewport_pos().y);
+            if y < shown.start || y >= shown.end {
+                return Some(WidgetRef::new(self.as_dyn(), ctx));
+            }
+        }
+        Some(widget)
     }
 
     fn accessibility_role(&self) -> Role {
@@ -898,7 +1021,7 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
 
         let portal_size = self.portal_size;
         let content_size = self.content_size;
-        let scroll_range = (content_size - portal_size).max(Size::ZERO);
+        let scroll_range = self.scroll_range(portal_size, content_size);
 
         let can_scroll_x = !self.constrain_horizontal && scroll_range.width > 1e-12;
         let can_scroll_y = !self.constrain_vertical && scroll_range.height > 1e-12;
@@ -958,7 +1081,7 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
             Axis::Horizontal => self.constrain_horizontal,
             Axis::Vertical => self.constrain_vertical,
         };
-        let scroll_range = self.content_size - ctx.content_box().size();
+        let scroll_range = self.scroll_range(self.portal_size, self.content_size);
         let before = self.viewport_pos.get_coord(axis);
         let hidden = if direction.is_forward() {
             scroll_range.get_coord(axis) - before
@@ -980,6 +1103,7 @@ mod tests {
     use crate::core::WidgetTag;
     use crate::core::keyboard::{Key, NamedKey};
     use crate::layout::AsUnit;
+    use crate::palette;
     use crate::properties::{Dimensions, Gap};
     use crate::testing::{ModularWidget, TestHarness, assert_render_snapshot};
     use crate::theme::test_property_set;
@@ -1073,6 +1197,109 @@ mod tests {
 
         harness.scroll_into_view(button_tag);
         assert_render_snapshot!(harness, "portal_scrolled_button_into_view");
+    }
+
+    /// A list of buttons, each a snap area, in a portal that hints at more.
+    fn rows_with_hints() -> (
+        TestHarness<Portal<Flex>>,
+        WidgetTag<Portal<Flex>>,
+        Vec<WidgetTag<Button>>,
+    ) {
+        let portal = WidgetTag::unique();
+        let tags: Vec<_> = (0..12).map(|_| WidgetTag::unique()).collect();
+        let mut rows = Flex::column();
+        for (index, tag) in tags.iter().enumerate() {
+            let row = Button::with_text(format!("Row {index}"))
+                .prepare()
+                .with_tag(*tag)
+                .with_props(Dimensions::fixed(140.px(), 32.px()))
+                .with_snap_area(true);
+            rows = rows.with_fixed(row);
+        }
+        let widget = Portal::new(rows.prepare())
+            .prepare()
+            .with_tag(portal)
+            .with_props((
+                ScrollHint { length: 18.px() },
+                ContentColor::new(palette::css::WHITE),
+                Background::Color(palette::css::MIDNIGHT_BLUE),
+            ));
+        let harness = TestHarness::create_with_size(test_property_set(), widget, (200, 180));
+        (harness, portal, tags)
+    }
+
+    #[test]
+    fn rows_that_do_not_show_whole_are_hidden_behind_a_hint() {
+        let (mut harness, portal, _) = rows_with_hints();
+        assert_render_snapshot!(harness, "portal_hint_at_start");
+
+        harness.edit_widget(portal, |mut portal| {
+            Portal::set_viewport_pos(&mut portal, Point::new(0., 107.))
+        });
+        assert_render_snapshot!(harness, "portal_hint_in_middle");
+
+        harness.edit_widget(portal, |mut portal| {
+            Portal::set_viewport_pos(&mut portal, Point::new(0., 1e6))
+        });
+        assert_render_snapshot!(harness, "portal_hint_at_end");
+    }
+
+    #[test]
+    fn a_hidden_row_cannot_be_pressed() {
+        let (mut harness, portal, tags) = rows_with_hints();
+        let row_under_pointer = |harness: &TestHarness<_>| {
+            tags.iter()
+                .position(|tag| harness.get_widget(*tag).ctx().is_hovered())
+        };
+        let mut hidden = 0;
+        for y in 0..180 {
+            harness.mouse_move((60., f64::from(y)));
+            let Some(index) = row_under_pointer(&harness) else {
+                continue;
+            };
+            let row = harness.get_widget(tags[index]);
+            let row = row.ctx().bounding_box();
+            assert!(row.y0 >= 0. && row.y1 <= 180. - 18., "{index} at {y}");
+        }
+        for tag in &tags {
+            let row = harness.get_widget(*tag);
+            let row = row.ctx().bounding_box();
+            if row.y0 < 180. && row.y1 > 180. - 18. {
+                harness.mouse_move((60., row.y0 + 1.));
+                assert!(harness.get_widget(portal).ctx().is_hovered());
+                hidden += 1;
+            }
+        }
+        assert_eq!(hidden, 1, "a row is partly in the view");
+    }
+
+    #[test]
+    fn tabbing_through_rows_shows_each_whole() {
+        let (mut harness, _, tags) = rows_with_hints();
+        harness.focus_on(tags[0]);
+        for tag in &tags[1..] {
+            harness.press_tab_key(false);
+            let row = harness.get_widget(*tag);
+            assert!(row.ctx().is_focus_target());
+            let row = row.ctx().bounding_box();
+            assert!(row.y0 >= 0. && row.y1 <= 180., "{row:?}");
+        }
+    }
+
+    #[test]
+    fn a_wheel_that_moves_a_little_at_a_time_gets_to_the_next_row() {
+        let (mut harness, portal, _) = rows_with_hints();
+        harness.mouse_move((60., 60.));
+        let mut rests = Vec::new();
+        for _ in 0..8 {
+            harness.mouse_wheel(Vec2::new(0., -7.));
+            let portal = harness.get_widget(portal);
+            rests.push(portal.resting_viewport_pos().y);
+        }
+        assert_eq!(rests.first(), Some(&0.));
+        assert!(*rests.last().unwrap() > 0.);
+        rests.dedup();
+        assert!(rests.len() <= 3, "{rests:?}");
     }
 
     #[test]
