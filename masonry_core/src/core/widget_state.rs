@@ -172,6 +172,8 @@ pub(crate) struct WidgetState {
     pub(crate) holds_snap_area: bool,
     /// How much a scrolling widget can cover of its view, at each end of an axis.
     pub(crate) scroll_padding: Size,
+    /// How much of its view the scroll bars of a scrolling widget take, along each axis.
+    pub(crate) scroll_bar_space: Size,
     /// The effective compose transform has changed because `transform`, `scroll_translation`, or
     /// `origin` has changed.
     pub(crate) transform_changed: bool,
@@ -366,6 +368,7 @@ impl WidgetState {
             is_snap_area: options.snap_area,
             holds_snap_area: options.snap_area,
             scroll_padding: Size::ZERO,
+            scroll_bar_space: Size::ZERO,
             accepts_focus_changed: false,
             accepts_text_input: false,
             ime_purpose: ImePurpose::Normal,

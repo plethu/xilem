@@ -1127,7 +1127,7 @@ pub(crate) fn run_update_scroll_pass(root: &mut RenderRoot) {
             rect = rect + grid.between(position, child_position);
 
             let to_border_box = ctx.widget_state.border_box_translation();
-            let view = ctx.content_box().size();
+            let view = ctx.content_box().size() - ctx.widget_state.scroll_bar_space;
             let shown = request.with_room(rect, view, ctx.widget_state.scroll_padding);
             let event = Update::RequestPanToChild {
                 child,

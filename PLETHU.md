@@ -76,6 +76,10 @@ current for assistive technology, and with `content_fits` sizes its content to t
 the overlap with Writer's `FitContent`). `ScrollThumbColor` replaces the scroll bar colour constants
 so dark themes don't get a white thumb.
 
+A `Portal` that scrolls along both axes shows what it scrolls to beside its two scroll bars, and its
+content can be scrolled out from under them. Upstream's bars lie over the focused widget's outline and
+over the last row, and cross in the corner. With one bar nothing changes.
+
 ## Buttons and choice controls
 
 `Button` reports expanded, selected and toggled state (`ButtonAccessState`) and can leave the Tab

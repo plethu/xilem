@@ -27,6 +27,8 @@ pub(crate) struct ScrollCover {
     pub(crate) has_more: [bool; 2],
     /// The part of the view that isn't covered, from its top.
     pub(crate) shown: Range<f64>,
+    /// Where the view ends, above a scroll bar if there is one below.
+    pub(crate) view_end: f64,
     pub(crate) background: Background,
     pub(crate) arrow_color: Color,
 }
@@ -37,6 +39,7 @@ impl Default for ScrollCover {
             hint_length: 0.,
             has_more: [false; 2],
             shown: 0. ..0.,
+            view_end: 0.,
             background: Background::Color(Color::TRANSPARENT),
             arrow_color: Color::TRANSPARENT,
         }
@@ -94,7 +97,12 @@ impl Widget for ScrollCover {
         let [before, after] = self.has_more;
         let ends = [
             (before, view.y0, 1., view.y0..view.y0 + self.shown.start),
-            (after, view.y1, -1., view.y0 + self.shown.end..view.y1),
+            (
+                after,
+                view.y0 + self.view_end,
+                -1.,
+                view.y0 + self.shown.end..view.y1,
+            ),
         ];
         for (_, edge, inward, hidden) in ends.into_iter().filter(|(has_more, ..)| *has_more) {
             let hidden = Rect::new(view.x0, hidden.start, view.x1, hidden.end);

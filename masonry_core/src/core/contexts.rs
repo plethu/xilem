@@ -1237,6 +1237,13 @@ impl LayoutCtx<'_> {
         self.widget_state.scroll_padding = padding;
     }
 
+    /// Sets how much of its view this widget's own scroll bars take, along each axis.
+    ///
+    /// What is scrolled into view with some room around it gets that room beside them.
+    pub fn set_scroll_bar_space(&mut self, space: Size) {
+        self.widget_state.scroll_bar_space = space;
+    }
+
     /// Sets the widget's clip path in the widget's content-box coordinate space.
     ///
     /// A widget's clip path will have two effects:
