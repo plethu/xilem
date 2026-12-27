@@ -83,6 +83,16 @@ requires both the key press and its release, so a release that arrives after a d
 confirm it. `DisclosureButton` reports `expanded`. `CheckmarkSize` replaces the indicator size
 constants.
 
+A `Switch`'s track takes a `TrackLength`, or is twice as long as it is thick as upstream's is. Its
+thumb keeps as far from the track's ends as from its sides (#45), only the primary button presses
+it, and like a `Button` it ignores the release of a key pressed elsewhere. A disabled `Switch` or
+`Slider` is painted in the colours it is given, with the default theme giving them fainter ones
+(#44); upstream fades both whatever their colours. The default theme also makes a `Switch` a pill at
+any thickness, and the empty part of a `Slider` light enough to see. A look that replaces the states
+of a `Slider` with `insert_stack` has to give `TrackColor` and `ThumbColor` for
+`with_disabled(true)`, and one that replaces those of a `Switch` `Background` and `ThumbColor`.
+Colours set on a widget itself hold in every state.
+
 ## Virtual scroll lists
 
 `VirtualScroll` takes the `Portal` focusable flag, keeps its accessibility node current while
