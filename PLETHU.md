@@ -156,7 +156,22 @@ out its percentage (`label_shown`), and then be thinner than a line of text.
 ## Focus into view
 
 Tab, Shift-Tab and AccessKit `Focus` bring the focused widget into view (WCAG 2.4.11). Pointer
-presses and the app's own `focus_on` don't scroll.
+presses and the app's own `focus_on` don't scroll. The widget comes with some room round it, so that
+its outline shows.
+
+## Rows and hints in a Portal
+
+A widget can be a snap area (`NewWidget::with_snap_area`, `MutateCtx::set_snap_area`, Xilem's
+`snap_area` view), as each row of a menu is. A `Portal` then rests where one starts, by any way of
+scrolling, and shows a row it brings into view with the start of its group and the rows beside it.
+With a `ScrollHint` it also paints an arrow at each end that has more, and hides the rows that don't
+show whole. Upstream rests anywhere and cuts rows off. Without areas or a hint nothing changes. The
+names are CSS's, whose `scroll-snap-align: start` and `scroll-padding` are the nearest relations.
+
+What is scrolled into view is no longer cut off by a pixel: `Update::RequestPanToChild` has the edges
+that it is drawn with, as `content_box` does.
+
+`WidgetRef::new` lets a widget return itself from `find_widget_under_pointer`.
 
 ## Focus by direction
 
