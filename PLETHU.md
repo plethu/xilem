@@ -70,10 +70,11 @@ Parley's `PlainEditor` over a parallel editor.
 
 ## Portals and scrolling
 
-`Portal` normalises its scroll bars after content resizes, can leave the Tab order (`focusable`),
-keeps `scroll_y` current for assistive technology, and with `content_fits` sizes its content to the
-view (#17 tracks the overlap with Writer's `FitContent`). `ScrollThumbColor` replaces the scroll bar
-colour constants so dark themes don't get a white thumb.
+`Portal` keeps its scroll bars where a new layout would put them, however it was scrolled, and finite
+along an axis with nothing to scroll. It can leave the Tab order (`focusable`), keeps `scroll_y`
+current for assistive technology, and with `content_fits` sizes its content to the view (#17 tracks
+the overlap with Writer's `FitContent`). `ScrollThumbColor` replaces the scroll bar colour constants
+so dark themes don't get a white thumb.
 
 ## Buttons and choice controls
 

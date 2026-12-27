@@ -141,6 +141,18 @@ impl ScrollBar {
         }
     }
 
+    /// Shows that the content has been scrolled by this many pixels.
+    ///
+    /// This isn't user input, so `moved` stays as it is.
+    pub(crate) fn show_offset(&mut self, offset: f64) {
+        let scroll_range = self.scroll_range();
+        self.cursor_progress = if scroll_range > 1e-12 {
+            (offset / scroll_range).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+    }
+
     fn adjust_by_pixels(&mut self, delta_pixels: f64) -> bool {
         let scroll_range = self.scroll_range();
         if scroll_range <= 1e-12 {
