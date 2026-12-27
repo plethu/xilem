@@ -30,6 +30,7 @@ use crate::layout::{LayoutSize, LenDef, Length, PixelGrid, SizeDef};
 use crate::passes::layout::{
     place_widget, resolve_baselines, resolve_length, resolve_size, run_layout_on,
 };
+use crate::passes::update::ScrollRequest;
 use crate::peniko::Color;
 use crate::util::{Duration, Instant, ParentLinkedList, get_debug_color};
 
@@ -556,9 +557,11 @@ impl_context_method!(ActionCtx<'_>, EventCtx<'_>, {
     /// Sends a signal to parent widgets to scroll this widget's border-box into view.
     pub fn request_scroll_to_this(&mut self) {
         let rect = self.widget_state.border_box();
-        self.global_state
-            .scroll_request_targets
-            .push((self.widget_state.id, rect));
+        self.global_state.scroll_requests.push(ScrollRequest {
+            target: self.widget_state.id,
+            rect,
+            room: 0.,
+        });
     }
 
     /// Sends a signal to parent widgets to scroll the provided `rect` into view.
@@ -567,9 +570,11 @@ impl_context_method!(ActionCtx<'_>, EventCtx<'_>, {
     pub fn request_scroll_to(&mut self, rect: Rect) {
         // Convert from this widget's content-box space to border-box space.
         let rect = rect + self.widget_state.border_box_translation();
-        self.global_state
-            .scroll_request_targets
-            .push((self.widget_state.id, rect));
+        self.global_state.scroll_requests.push(ScrollRequest {
+            target: self.widget_state.id,
+            rect,
+            room: 0.,
+        });
     }
 
     /// Sets the event as "handled", which stops its propagation to parent
