@@ -191,6 +191,19 @@ the target has there. Upstream asks for the place it would have without the inne
 for its content: upstream's jumps to the start when Tab stops on its scroll bar. Whoever handles
 the update matches on `RequestPanToChild { rect, .. }` instead of `RequestPanToChild(rect)`.
 
+## Rows and hints in a Portal
+
+A widget can be a snap area (`NewWidget::with_snap_area`, `MutateCtx::set_snap_area`, Xilem's
+`snap_area` view), as each row of a menu is. A `Portal` then rests where it cuts off none of them.
+It shows a row it brings into view with the start of its group and the rows beside it. A touchpad
+or the thumb moves the content freely, and it settles when they stop. What isn't an area can be
+rested on anywhere, and is always shown when it is scrolled into view.
+
+With a `ScrollHint` it also paints an arrow at each end that has more, and hides the rows that don't
+show whole. The arrows give way in a view that is too low for them. Upstream rests anywhere and cuts
+rows off. Without areas or a hint nothing changes. The names are CSS's, whose `scroll-snap-type` and
+`scroll-padding` are the nearest relations.
+
 ## Focus by direction
 
 `RenderRoot::focus_toward` moves the focus up, down, left or right, for a game controller, a TV
