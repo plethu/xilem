@@ -869,14 +869,22 @@ impl Widget for VirtualScroll {
         } else {
             -self.direction.appropriate(offset)
         };
-        let translation = self.direction.axis().pack_vec2(offset, 0.);
+        let mut translation = self.direction.axis().pack_vec2(offset, 0.);
+        if !self.scrolling {
+            let last_idx = if self.direction.is_reverse() {
+                Some(0)
+            } else {
+                self.virtual_list.len().checked_sub(1)
+            };
+            let last = last_idx
+                .filter(|idx| self.active_range.contains(idx))
+                .and_then(|idx| self.items.get(&idx));
+            // Rounded once for all of them, so that neighbors stay together.
+            translation = ctx.snap_scroll_translation(translation, last);
+        }
         for idx in self.active_range.clone() {
             if let Some(child) = self.items.get_mut(&idx) {
-                if self.scrolling {
-                    ctx.set_animated_child_scroll_translation(child, translation);
-                } else {
-                    ctx.set_child_scroll_translation(child, translation);
-                }
+                ctx.set_animated_child_scroll_translation(child, translation);
             }
         }
 

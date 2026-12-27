@@ -17,6 +17,7 @@ mod layout;
 mod mutate;
 mod paint;
 mod properties;
+mod snap;
 mod transforms;
 mod update;
 mod widget_tag;

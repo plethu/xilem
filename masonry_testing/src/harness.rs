@@ -455,10 +455,14 @@ impl<W: Widget> TestHarness<W> {
 
     /// Sends a [`WindowEvent`] to the simulated window.
     ///
-    /// This will run [rewrite passes](masonry_core::doc::pass_system#rewrite-passes) after the event is processed.
+    /// This will run [rewrite passes](masonry_core::doc::pass_system#rewrite-passes) after the event is processed,
+    /// except for [`WindowEvent::Rescale`], after which they wait for the next event or redraw.
     pub fn process_window_event(&mut self, event: WindowEvent) -> Handled {
+        let is_rescale = matches!(event, WindowEvent::Rescale(_));
         let handled = self.render_root.handle_window_event(event);
-        self.process_signals();
+        if !is_rescale {
+            self.process_signals();
+        }
         handled
     }
 

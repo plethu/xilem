@@ -26,7 +26,7 @@ use crate::core::{
     WidgetState,
 };
 use crate::kurbo::{Affine, Axis, Insets, Point, Rect, Size, Vec2};
-use crate::layout::{LayoutSize, LenDef, Length, SizeDef};
+use crate::layout::{LayoutSize, LenDef, Length, PixelGrid, SizeDef};
 use crate::passes::layout::{
     place_widget, resolve_baselines, resolve_length, resolve_size, run_layout_on,
 };
@@ -133,8 +133,6 @@ pub struct MeasureCtx<'a> {
     pub(crate) auto_length: LenDef,
     pub(crate) context_size: LayoutSize,
     pub(crate) cache_result: bool,
-    /// The insets from this widget's border-box to its content-box, for placing children.
-    pub(crate) border_box_insets: Insets,
 }
 
 /// A context provided to [`Widget::layout`] methods.
@@ -870,9 +868,7 @@ impl MeasureCtx<'_> {
     ///
     /// `origin` is in this widget's content-box coordinate space, as for
     /// [`LayoutCtx::place_child`], and the returned distances are from the top of this widget's
-    /// content-box, as [`measure_baselines`] returns them. The child's origin is rounded as
-    /// placing it would, so a wrapper that places its child at a fractional offset reports the
-    /// baselines its `layout` will.
+    /// content-box, as [`measure_baselines`] returns them.
     ///
     /// This is meant for [`measure_baselines`] of container widgets whose `layout` uses
     /// [`LayoutCtx::derive_baselines`].
@@ -884,18 +880,8 @@ impl MeasureCtx<'_> {
         size: Size,
         origin: Point,
     ) -> (f64, f64) {
-        let insets = self.border_box_insets;
-        let id = child.id();
-        let node = self.children.item_mut(id).unwrap();
-        let (size, baselines) =
-            resolve_baselines(self.global_state, self.property_arena, node, size);
-        // As `place_widget` rounds the child's box in this widget's border-box space.
-        let top = (origin.y + insets.y0).round();
-        let (first, last) = baselines.unwrap_or_else(|| {
-            let bottom = (origin.y + insets.y0 + size.height).round() - top;
-            (bottom, bottom)
-        });
-        (top + first - insets.y0, top + last - insets.y0)
+        let (first, last) = self.compute_baselines(child, size);
+        (origin.y + first, origin.y + last)
     }
 
     /// Redirects the measurement request to a `child`.
@@ -1025,9 +1011,10 @@ impl LayoutCtx<'_> {
         // Convert child's origin from this widget's content-box space to border-box space.
         let translation = self.widget_state.border_box_translation();
         let child_origin = origin + translation;
+        let grid = PixelGrid::new(self.global_state.scale_factor);
         let child_state = self.get_child_state_mut(child);
 
-        place_widget(child_state, child_origin);
+        place_widget(child_state, child_origin, grid);
     }
 
     /// Sets explicit paint [`Insets`] for this widget.
@@ -1093,8 +1080,8 @@ impl LayoutCtx<'_> {
         self.assert_placed(child, "derive_baselines");
 
         let child_state = self.get_child_state(child);
-        let first_baseline = child_state.origin.y + child_state.aligned_first_baseline();
-        let last_baseline = child_state.origin.y + child_state.aligned_last_baseline();
+        let first_baseline = child_state.layout_origin.y + child_state.layout_first_baseline();
+        let last_baseline = child_state.layout_origin.y + child_state.layout_last_baseline();
         self.widget_state.first_baseline = first_baseline;
         self.widget_state.last_baseline = last_baseline;
     }
@@ -1174,12 +1161,12 @@ impl LayoutCtx<'_> {
 
         let child_state = self.get_child_state(child);
         (
-            child_state.aligned_first_baseline(),
-            child_state.aligned_last_baseline(),
+            child_state.layout_first_baseline(),
+            child_state.layout_last_baseline(),
         )
     }
 
-    /// Returns the given child's aligned border-box origin
+    /// Returns the given child's layout border-box origin
     /// in this widget's content-box coordinate space.
     ///
     /// # Panics
@@ -1190,7 +1177,7 @@ impl LayoutCtx<'_> {
     pub fn child_origin(&self, child: &WidgetPod<impl Widget + ?Sized>) -> Point {
         self.assert_layout_done(child, "child_origin");
         self.assert_placed(child, "child_origin");
-        self.get_child_state(child).origin - self.widget_state.border_box_translation()
+        self.get_child_state(child).layout_origin - self.widget_state.border_box_translation()
     }
 
     /// Returns the given child's layout border-box size.
@@ -1214,6 +1201,8 @@ impl LayoutCtx<'_> {
     ///   The remaining painting done in [`pre_paint`] and [`post_paint`] will not be clipped.
     /// - Pointer events must be inside this path to reach the widget's children.
     ///
+    /// The path's edges are aligned to device pixels, like those of the widget's boxes.
+    ///
     /// [`paint`]: Widget::paint
     /// [`pre_paint`]: Widget::pre_paint
     /// [`post_paint`]: Widget::post_paint
@@ -1224,6 +1213,8 @@ impl LayoutCtx<'_> {
         // 1) Relatively rare in the tree
         // 2) An easy potential source of items not being visible when expected
         trace!("set_clip_path {path:?}");
+        self.widget_state.layout_clip_path = Some(path);
+        // Compose aligns it.
         self.widget_state.clip_path = Some(path);
         // TODO - Updating the clip path may have
         // other knock-on effects we'd need to document.
@@ -1237,6 +1228,7 @@ impl LayoutCtx<'_> {
     /// See [`LayoutCtx::set_clip_path`] for details.
     pub fn clear_clip_path(&mut self) {
         trace!("clear_clip_path");
+        self.widget_state.layout_clip_path = None;
         self.widget_state.clip_path = None;
         // TODO - Updating the clip path may have
         // other knock-on effects we'd need to document.
@@ -1247,12 +1239,60 @@ impl LayoutCtx<'_> {
 }
 
 impl ComposeCtx<'_> {
+    /// Rounds the translation of children that scroll together to whole device pixels.
+    ///
+    /// `last` is the child that the content ends with. If its end comes to within a device pixel
+    /// of the end of this widget's content-box, then it is shown to end there. Without it,
+    /// the translation is only rounded.
+    ///
+    /// Pass the result to [`Self::set_animated_child_scroll_translation`] for each of the
+    /// children. Calling [`Self::set_child_scroll_translation`] for each would work out the end
+    /// of each, and could move neighbors by different amounts.
+    pub fn snap_scroll_translation(
+        &self,
+        translation: Vec2,
+        last: Option<&WidgetPod<impl Widget + ?Sized>>,
+    ) -> Vec2 {
+        let grid = PixelGrid::new(self.global_state.scale_factor);
+        let aligned = grid.translation(translation);
+        let Some(last) = last else {
+            return aligned;
+        };
+
+        let position = self.widget_state.layout_position();
+        let content_end = position + self.widget_state.layout_border_box_size.to_vec2()
+            - Vec2::new(
+                self.widget_state.border_box_insets.x1,
+                self.widget_state.border_box_insets.y1,
+            );
+
+        let last = self.get_child_state(last);
+        let last_end = last.transform * last.layout_border_box_size.to_vec2().to_point()
+            + last.layout_origin.to_vec2()
+            + position.to_vec2();
+        let to_end = content_end - last_end;
+        let exact_to_end = grid.between(last_end, content_end);
+        // The widget may have worked out how far it can scroll from an aligned size,
+        // so less than a pixel from the end is the end.
+        let align = |scrolled: f64, aligned: f64, to_end: f64, exact_to_end: f64| {
+            if scrolled != 0. && grid.is_within_a_pixel(scrolled - to_end) {
+                exact_to_end
+            } else {
+                aligned
+            }
+        };
+        Vec2::new(
+            align(translation.x, aligned.x, to_end.x, exact_to_end.x),
+            align(translation.y, aligned.y, to_end.y, exact_to_end.y),
+        )
+    }
+
     /// Sets the scroll translation for the child widget.
     ///
     /// The translation is applied on top of the position from [`LayoutCtx::place_child`].
     ///
-    /// The given translation may be quantized so the child's final position
-    /// stays pixel-perfect.
+    /// The child is moved by whole device pixels, see [`Self::snap_scroll_translation`].
+    /// Use that method if there are several children that scroll together.
     pub fn set_child_scroll_translation(
         &mut self,
         child: &mut WidgetPod<impl Widget + ?Sized>,
@@ -1272,8 +1312,7 @@ impl ComposeCtx<'_> {
             );
         }
 
-        let translation = translation.round();
-
+        let translation = self.snap_scroll_translation(translation, Some(child));
         let child = self.get_child_state_mut(child);
         if translation != child.scroll_translation {
             child.scroll_translation = translation;
@@ -1287,7 +1326,8 @@ impl ComposeCtx<'_> {
     /// The translation is applied on top of the position from [`LayoutCtx::place_child`].
     ///
     /// Unlike [`Self::set_child_scroll_translation`], doesn't perform pixel-snapping.
-    /// This method should be used for intermediary scroll values during scroll animations.
+    /// This method should be used for intermediary scroll values during scroll animations,
+    /// and for a translation from [`Self::snap_scroll_translation`].
     pub fn set_animated_child_scroll_translation(
         &mut self,
         child: &mut WidgetPod<impl Widget + ?Sized>,

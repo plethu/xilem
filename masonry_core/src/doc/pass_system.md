@@ -210,6 +210,7 @@ Not doing so is a logical bug, and may trigger debug assertions.
 
 The **compose** pass runs top-down and assigns transforms to children.
 Transform-only presentation changes (e.g. scrolling) should request compose instead of requesting layout.
+It also aligns the boxes that layout chose to device pixels.
 
 [`Widget::compose`] is called when the widget explicitly requests compose or after that widget's [`Widget::layout`] method runs.
 It may also be called in other scenarios, but widgets should not rely on [`Widget::compose`] as a notification for every change to their window transform.

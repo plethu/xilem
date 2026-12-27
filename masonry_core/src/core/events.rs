@@ -17,6 +17,11 @@ use crate::util::Duration;
 #[derive(Debug, Clone, PartialEq)]
 pub enum WindowEvent {
     /// The window's DPI factor changed.
+    ///
+    /// Layout waits for the next event, or for the next redraw. If the window's size in device
+    /// pixels changes as well, send [`WindowEvent::Resize`] right after this, and otherwise redraw.
+    /// Any other event in between lays everything out at the new scale and the old size, and a
+    /// widget that scrolls may lose its position.
     Rescale(f64),
     /// The window was resized.
     Resize(PhysicalSize<u32>),

@@ -17,7 +17,9 @@ use crate::core::{
     WidgetState,
 };
 use crate::kurbo::{Axis, Insets, Point, Size};
-use crate::layout::{AsUnit, LayoutSize, LenDef, LenReq, Length, MeasurementInputs, SizeDef};
+use crate::layout::{
+    AsUnit, LayoutSize, LenDef, LenReq, Length, MeasurementInputs, PixelGrid, SizeDef,
+};
 use crate::passes::{enter_span_if, recurse_on_children};
 use crate::properties::{BorderWidth, BoxShadow, Dimensions, Padding};
 use crate::util::Sanitize;
@@ -38,7 +40,6 @@ fn measure_border_box(
     let padding = props.get::<Padding>(cache);
 
     let border_and_padding_length = border.length(axis).saturating_add(padding.length(axis));
-    ctx.border_box_insets = padding.insets_up(border.insets_up(Insets::ZERO));
 
     // Reduce the border-box length by the border and padding length to get the content-box length.
     let len_req = len_req.reduce(border_and_padding_length);
@@ -170,7 +171,6 @@ pub(crate) fn resolve_length(
         auto_length,
         context_size,
         cache_result: true,
-        border_box_insets: Insets::ZERO,
     };
 
     // Resolve the cross dimension in case it's fixed
@@ -255,7 +255,6 @@ pub(crate) fn resolve_size(
         auto_length: inline_auto,
         context_size,
         cache_result: true,
-        border_box_insets: Insets::ZERO,
     };
 
     let inline_length = inline_length.unwrap_or_else(|| {
@@ -339,7 +338,6 @@ pub(crate) fn resolve_baselines(
         auto_length: LenDef::Fixed(content_box_size.height.px()),
         context_size: content_box_size.into(),
         cache_result: true,
-        border_box_insets,
     };
     let baselines = widget
         .measure_baselines(&mut ctx, &props, content_box_size)
@@ -447,6 +445,7 @@ pub(crate) fn run_layout_on(
             widget.short_type_name(),
             id,
         );
+        state.layout_origin = Point::ZERO;
         state.origin = Point::ZERO;
         state.end_point = Point::ZERO;
         state.layout_border_box_size = Size::ZERO;
@@ -638,20 +637,17 @@ fn clear_layout_flags(node: ArenaMut<'_, WidgetArenaNode>) {
 
 // --- MARK: PLACE WIDGET
 /// Places the child at `origin` in its parent's border-box coordinate space.
-pub(crate) fn place_widget(child_state: &mut WidgetState, origin: Point) {
-    let end_point = origin + child_state.layout_border_box_size.to_vec2();
-    // TODO - Account for display scale in pixel snapping
-    // See https://github.com/linebender/xilem/issues/1264
-    let origin = origin.round();
-    let end_point = end_point.round();
-
-    // TODO - We may want to invalidate in other cases as well
-    if origin != child_state.origin {
+///
+/// Compose aligns the child to device pixels, once it is known where the parent is.
+/// Until then it is aligned for where the parent was.
+pub(crate) fn place_widget(child_state: &mut WidgetState, origin: Point, grid: PixelGrid) {
+    if origin != child_state.layout_origin {
+        child_state.layout_origin = origin;
+        // Even if the child stays on the same pixel, its descendants may not.
         child_state.transform_changed = true;
         child_state.needs_compose = true;
     }
-    child_state.origin = origin;
-    child_state.end_point = end_point;
+    child_state.align(grid);
 
     child_state.is_expecting_place_child_call = false;
 }
@@ -691,7 +687,11 @@ pub(crate) fn run_layout_pass(root: &mut RenderRoot) {
         root_node.reborrow_mut(),
         root_node_size,
     );
-    place_widget(&mut root_node.item.state, Point::ORIGIN);
+    place_widget(
+        &mut root_node.item.state,
+        Point::ORIGIN,
+        PixelGrid::new(root.global_state.scale_factor),
+    );
 
     if let WindowSizePolicy::Content = root.global_state.size_policy {
         // We use the aligned border-box size, which means that transforms won't affect window size.
