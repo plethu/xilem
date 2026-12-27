@@ -183,6 +183,10 @@ its outline shows.
 What is scrolled into view is no longer cut off by a pixel: `Update::RequestPanToChild` has the edges
 that it is drawn with, as `content_box` does.
 
+A scrolling widget inside another scrolls first, and the outer one is then asked for the place that
+the target has there. Upstream asks for the place it would have without the inner one's scrolling
+(a TODO in `run_update_scroll_pass`), and loses it.
+
 ## Focus by direction
 
 `RenderRoot::focus_toward` moves the focus up, down, left or right, for a game controller, a TV

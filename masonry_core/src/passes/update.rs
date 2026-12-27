@@ -9,11 +9,11 @@ use ui_events::pointer::PointerType;
 
 use crate::app::{RenderRoot, RenderRootSignal, RenderRootState, first_stop};
 use crate::core::{
-    ClassSetDiff, CursorIcon, DefaultProperties, Ime, PointerEvent, PointerInfo, PropertiesMut,
-    PropertiesRef, PropertyArena, PropertyCache, QueryCtx, RegisterCtx, TextEvent, Update,
-    UpdateCtx, Widget, WidgetArenaNode, WidgetId, WidgetState,
+    ClassSetDiff, ComposeCtx, CursorIcon, DefaultProperties, Ime, PointerEvent, PointerInfo,
+    PropertiesMut, PropertiesRef, PropertyArena, PropertyCache, QueryCtx, RegisterCtx, TextEvent,
+    Update, UpdateCtx, Widget, WidgetArenaNode, WidgetId, WidgetState,
 };
-use crate::kurbo::{Point, Rect, Size};
+use crate::kurbo::{Rect, Size, Vec2};
 use crate::layout::PixelGrid;
 use crate::passes::event::{run_on_pointer_event_pass, run_on_text_event_pass};
 use crate::passes::{enter_span, enter_span_if, merge_state_up, recurse_on_children};
@@ -1063,11 +1063,27 @@ pub(crate) struct ScrollRequest {
     pub(crate) room: f64,
 }
 
-/// Adds as much of `room` to each side of `rect` as a view of this size can show.
-fn with_room(rect: Rect, room: f64, view: Size) -> Rect {
-    let across = ((view.width - rect.width()) / 2.).clamp(0., room);
-    let down = ((view.height - rect.height()) / 2.).clamp(0., room);
-    rect.inflate(across, down)
+impl ScrollRequest {
+    /// Adds the room to each side of `rect`, or as much of it as a view of this size can show.
+    fn with_room(&self, rect: Rect, view: Size) -> Rect {
+        let across = ((view.width - rect.width()) / 2.).clamp(0., self.room);
+        let down = ((view.height - rect.height()) / 2.).clamp(0., self.room);
+        rect.inflate(across, down)
+    }
+}
+
+fn child_state<'c>(ctx: &'c UpdateCtx<'_>, child: WidgetId) -> &'c WidgetState {
+    let child = ctx.children.item(child);
+    &child.expect("child_state: child not found").item.state
+}
+
+/// Where `rect` ends up along one axis once a view from `start` to `end` has scrolled to it.
+///
+/// All of a longer one doesn't show.
+fn scrolled_between(rect: (f64, f64), start: f64, end: f64) -> (f64, f64) {
+    let length = (rect.1 - rect.0).min(end - start);
+    let from = rect.0.min(end - length).max(start);
+    (from, from + length)
 }
 
 // This pass will update scroll positions in cases where a widget has requested to be
@@ -1080,43 +1096,50 @@ pub(crate) fn run_update_scroll_pass(root: &mut RenderRoot) {
     let _span = info_span!("update_scroll").entered();
 
     let scroll_requests = std::mem::take(&mut root.global_state.scroll_requests);
-    for ScrollRequest { target, rect, room } in scroll_requests {
-        // Both are where layout puts them in the window, without any scrolling.
-        let path = get_id_path(root, Some(target));
-        let mut position = path
-            .iter()
-            .filter_map(|&id| root.widget_arena.nodes.find(id))
-            .map(|node| node.item.state.layout_origin.to_vec2())
-            .fold(Point::ZERO, |position, origin| position + origin);
-        let target_rect = rect + position.to_vec2();
+    for request in scroll_requests {
         let grid = PixelGrid::new(root.global_state.scale_factor);
+        // Where layout puts the target in the window.
+        let mut position = get_id_path(root, Some(request.target))
+            .into_iter()
+            .map(|id| root.widget_arena.get_state(id).layout_origin.to_vec2())
+            .sum::<Vec2>()
+            .to_point();
 
-        // We run the update pass on the target's ancestors. The target
-        // itself only converts the rect: a scroll view brought into view
-        // would otherwise read its own box as a rect in its child's space
-        // and scroll its content back to the top.
-        run_targeted_update_pass(root, Some(target), |widget, ctx, props| {
-            if ctx.widget_id() != target {
-                // The edges are rounded where they are drawn. Rounded or left as they are in
-                // this widget, the target could end up cut off by a pixel.
-                let target_rect = with_room(target_rect, room, ctx.content_box().size());
-                let corner = |corner: Point| grid.between(position, corner).to_point();
-                let local_rect = Rect::from_points(
-                    corner(target_rect.origin()),
-                    corner(Point::new(target_rect.x1, target_rect.y1)),
-                );
-                // Convert the rect from border-box space to content-box space.
-                let local_rect = local_rect - ctx.widget_state.border_box_translation();
-                let event = Update::RequestPanToChild(local_rect);
-                widget.update(ctx, props, &event);
+        // In the border-box space of `child`.
+        let mut rect = request.rect;
+        let mut child = request.target;
+
+        // The target itself is left out: a scroll view brought into view would otherwise
+        // read its own box as a rect in its child's space and scroll its content back to the top.
+        let parent = root.widget_arena.parent_of(request.target);
+        run_targeted_update_pass(root, parent, |widget, ctx, props| {
+            // From the border-box space of `child` to that of this widget.
+            let child_position = position;
+            position -= child_state(ctx, child).layout_origin.to_vec2();
+            rect = rect + grid.between(position, child_position);
+
+            let to_border_box = ctx.widget_state.border_box_translation();
+            let view = ctx.content_box().size();
+            let shown = request.with_room(rect, view);
+            let event = Update::RequestPanToChild(shown - to_border_box);
+            widget.update(ctx, props, &event);
+
+            // The ancestors of this widget are asked to show the target where it is now.
+            if ctx.widget_state.request_compose {
+                widget.compose(&mut ComposeCtx {
+                    global_state: ctx.global_state,
+                    widget_state: ctx.widget_state,
+                    children: ctx.children.reborrow_mut(),
+                    property_arena: ctx.property_arena,
+                });
             }
-
-            // TODO - We should run the compose method after this, so
-            // translations are updated and the rect passed to parents
-            // is more accurate. Until then we don't add scroll_translation
-            // at all and only support a single scrolling parent.
-
-            position -= ctx.widget_state.layout_origin.to_vec2();
+            rect = rect + child_state(ctx, child).scroll_translation;
+            if let Some(view) = ctx.widget_state.clip_path {
+                let (x0, x1) = scrolled_between((rect.x0, rect.x1), view.x0, view.x1);
+                let (y0, y1) = scrolled_between((rect.y0, rect.y1), view.y0, view.y1);
+                rect = Rect::new(x0, y0, x1, y1);
+            }
+            child = ctx.widget_id();
         });
     }
 }
