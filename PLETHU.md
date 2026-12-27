@@ -18,6 +18,9 @@ the clipboard is built from the display the app owns (needs plethu/copypasta#3 u
 `MasonryState::flush_signals` lets an embedding host finish redraw and accessibility updates after
 changing focus or scrolling on the `RenderRoot` directly.
 
+A test no longer writes a log of everything into the temporary folder, unless `MASONRY_TEST_LOG` is
+set, and an app in a debug build keeps its last five (linebender/xilem#1556).
+
 ## Accessibility updates
 
 Compose rebuilds a widget's accessibility node only when its own transform changes. Upstream marks
