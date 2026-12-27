@@ -735,7 +735,7 @@ impl Widget for VirtualScroll {
     }
 
     fn update(&mut self, ctx: &mut UpdateCtx<'_>, _props: &mut PropertiesMut<'_>, event: &Update) {
-        if let Update::RequestPanToChild(target) = event {
+        if let Update::RequestPanToChild { rect: target, .. } = event {
             let content_box_length = ctx.content_box().size().get_coord(self.direction.axis());
             let target = target.get_coords(self.direction.axis());
             let new_pos =

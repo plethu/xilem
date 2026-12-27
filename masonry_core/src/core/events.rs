@@ -7,7 +7,7 @@ use dpi::LogicalPosition;
 use kurbo::Rect;
 use ui_events::keyboard::{Code, Key, KeyState, KeyboardEvent};
 
-use crate::core::TimerKey;
+use crate::core::{TimerKey, WidgetId};
 use crate::dpi::PhysicalSize;
 use crate::util::Duration;
 
@@ -107,8 +107,12 @@ pub enum Update {
 
     /// Called when a descendant widget requests to be scrolled to.
     ///
-    /// The included [`Rect`] is in the receiving widget's content-box coordinate space, without
-    /// any scrolling. Its edges are on device pixels, as those of [`UpdateCtx::content_box`] are.
+    /// The included `rect` is in the receiving widget's content-box coordinate space, without
+    /// this widget's scrolling but with that of the scrolling widgets inside it. Its edges are on
+    /// device pixels, as those of [`UpdateCtx::content_box`] are.
+    ///
+    /// The descendant is in `child`, or is it. A child that doesn't move with the content, such as
+    /// a scroll bar, is no reason to scroll.
     ///
     /// [`UpdateCtx::content_box`]: crate::core::UpdateCtx::content_box
     ///
@@ -116,7 +120,12 @@ pub enum Update {
     ///
     /// [`EventCtx::request_scroll_to_this`]: crate::core::EventCtx::request_scroll_to_this
     /// [`EventCtx::request_scroll_to`]: crate::core::EventCtx::request_scroll_to
-    RequestPanToChild(Rect),
+    RequestPanToChild {
+        /// The child of this widget that the request comes through.
+        child: WidgetId,
+        /// What to show.
+        rect: Rect,
+    },
 
     /// Called when the [hovered] status of the current widget changes.
     ///
@@ -305,7 +314,7 @@ impl Update {
             Self::ChildActiveChanged(true) => "ChildActiveChanged(true)",
             Self::FocusChanged(true) => "FocusChanged(true)",
             Self::ChildFocusChanged(true) => "ChildFocusChanged(true)",
-            Self::RequestPanToChild(_) => "RequestPanToChild(_)",
+            Self::RequestPanToChild { .. } => "RequestPanToChild(_)",
             Self::TimerFired(_) => "TimerFired(_)",
             Self::FontsChanged => "FontsChanged",
         }
