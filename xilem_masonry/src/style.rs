@@ -10,7 +10,7 @@ pub use masonry::properties::types::{Gradient, GradientShape};
 pub use masonry::properties::{
     Background, BorderColor, BorderWidth, BoxShadow, CornerRadius, Padding,
 };
-use masonry::properties::{ContentColor, Dimensions, Gap, LineBreaking};
+use masonry::properties::{ContentColor, Dimensions, Gap, LineBreaking, Outline};
 
 use crate::WidgetView;
 use crate::view::{FocusOnAppear, Focused, Prop};
@@ -113,6 +113,14 @@ pub trait Style<State: 'static, Action: 'static>: WidgetView<State, Action> + Si
         Self::Widget: UsesProperty<BorderWidth>,
     {
         self.prop(BorderWidth { width })
+    }
+
+    /// Sets the line drawn around the element.
+    fn outline(self, outline: Outline) -> Prop<Outline, Self, State, Action>
+    where
+        Self::Widget: UsesProperty<Outline>,
+    {
+        self.prop(outline)
     }
 
     /// Sets the element's box shadow.

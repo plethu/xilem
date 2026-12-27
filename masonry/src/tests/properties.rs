@@ -1,13 +1,15 @@
 // Copyright 2026 the Xilem Authors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::core::Widget as _;
+use crate::core::{FromDynWidget, PropertyStack, Selector, UsesProperty, Widget, WidgetTag};
 use crate::kurbo::Rect;
-use crate::layout::AsUnit;
-use crate::palette::css::BLUE;
-use crate::properties::{ContentColor, Dimensions, Gap, ObjectFit};
-use crate::tests::assert_rect_approx_eq;
-use crate::widgets::Button;
+use crate::layout::{AsUnit, Length};
+use crate::palette::css::{BLUE, GOLD, GRAY, LIGHT_BLUE};
+use crate::properties::{ContentColor, Dimensions, Gap, ObjectFit, Outline, Padding};
+use crate::testing::{TestHarness, TestHarnessParams, assert_render_snapshot};
+use crate::tests::{assert_rect_approx_eq, has_pixels};
+use crate::theme::test_property_set;
+use crate::widgets::{Button, Checkbox, Flex, RadioButton, RadioGroup, Slider};
 
 #[test]
 fn widget_new_properties() {
@@ -59,4 +61,111 @@ fn object_fit_affine_contain_handles_negative_origins() {
         transform.transform_rect_bbox(content),
         Rect::new(-5., -20., 45., 30.),
     );
+}
+
+#[test]
+fn an_outline_can_be_set_and_is_painted_on_whole_pixels() {
+    fn check<W: Widget + FromDynWidget + UsesProperty<Outline>>(control: W) {
+        let tag = WidgetTag::unique();
+        let control = control.prepare().with_tag(tag);
+        let root = RadioGroup::new(Flex::column().with_fixed(control).prepare()).prepare();
+        let root = root.with_props(Padding::all(10.px()));
+        let params = TestHarnessParams::default()
+            .with_size((140, 60))
+            .with_scale(1.25);
+        let mut harness = TestHarness::create_with(test_property_set(), root, params);
+        let without = harness.render();
+
+        let mut render_with = |width: Length| {
+            harness.edit_widget(tag, |mut control| {
+                control.insert_prop(Outline::Line {
+                    width,
+                    radius: 0.px(),
+                    color: GOLD,
+                });
+            });
+            harness.render()
+        };
+        let with = render_with(2.px());
+        let mut painted = with
+            .pixels()
+            .zip(without.pixels())
+            .filter(|(new, old)| new != old)
+            .map(|(new, _)| new.0)
+            .peekable();
+        assert!(painted.peek().is_some() || !has_pixels());
+        assert!(painted.all(|pixel| pixel == GOLD.to_rgba8().to_u8_array()));
+
+        assert!(render_with(0.px()) == without);
+    }
+
+    check(Checkbox::new(true, "Checkbox"));
+    check(RadioButton::new(true, "Radio"));
+    check(Slider::new(0., 1., 0.5));
+}
+
+#[test]
+fn choice_controls_have_an_outline_of_their_own_for_each_state() {
+    fn states() -> PropertyStack {
+        let hovered = Outline::Line {
+            width: 1.px(),
+            radius: 4.px(),
+            color: LIGHT_BLUE,
+        };
+        let focused = Outline::Line {
+            width: 4.px(),
+            radius: 8.px(),
+            color: GOLD,
+        };
+        let disabled = Outline::Line {
+            width: 1.px(),
+            radius: 0.px(),
+            color: GRAY,
+        };
+        let mut stack = PropertyStack::new();
+        stack.push_layer(Selector::new().with_hovered(true), hovered);
+        stack.push_layer(Selector::new().with_focused(true), focused);
+        stack.push_layer(Selector::new().with_disabled(true), disabled);
+        stack
+    }
+    let mut default_properties = test_property_set();
+    default_properties.insert_stack::<Checkbox>(states());
+    default_properties.insert_stack::<RadioButton>(states());
+    default_properties.insert_stack::<Slider>(states());
+
+    let (checkbox, radio, slider) = (
+        WidgetTag::unique(),
+        WidgetTag::unique(),
+        WidgetTag::unique(),
+    );
+    let column = Flex::column()
+        .with_fixed(Checkbox::new(true, "Checkbox").prepare().with_tag(checkbox))
+        .with_fixed(RadioButton::new(true, "Radio").prepare().with_tag(radio))
+        .with_fixed(Slider::new(0., 1., 0.5).prepare().with_tag(slider))
+        .prepare()
+        .with_props(Padding::all(10.px()));
+    let root = RadioGroup::new(column).prepare();
+    let mut harness = TestHarness::create_with_size(default_properties, root, (140, 120));
+
+    harness.mouse_move_to(checkbox);
+    harness.focus_on(radio);
+    assert_render_snapshot!(harness, "outline_checkbox_hovered_radio_focused");
+
+    harness.mouse_move_to(radio);
+    harness.focus_on(slider);
+    assert_render_snapshot!(harness, "outline_radio_hovered_slider_focused");
+
+    harness.mouse_move_to(slider);
+    harness.focus_on(checkbox);
+    assert_render_snapshot!(harness, "outline_slider_hovered_checkbox_focused");
+
+    harness.edit_widget(checkbox, |mut checkbox| checkbox.ctx.set_disabled(true));
+    harness.edit_widget(radio, |mut radio| radio.ctx.set_disabled(true));
+    harness.edit_widget(slider, |mut slider| slider.ctx.set_disabled(true));
+    assert_render_snapshot!(harness, "outline_all_disabled");
+
+    harness.edit_widget(checkbox, |mut checkbox| {
+        checkbox.insert_prop(Outline::None);
+    });
+    assert_render_snapshot!(harness, "outline_none_and_two_disabled");
 }

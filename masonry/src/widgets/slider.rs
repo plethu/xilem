@@ -19,7 +19,7 @@ use crate::imaging::Painter;
 use crate::kurbo::{Axis, Circle, Rect, Size, Stroke};
 use crate::layout::{LenReq, Length};
 use crate::peniko;
-use crate::properties::{ThumbColor, ThumbRadius, TrackColor, TrackThickness};
+use crate::properties::{Outline, ThumbColor, ThumbRadius, TrackColor, TrackThickness};
 use crate::theme;
 
 /// A widget that allows a user to select a value from a continuous range.
@@ -149,6 +149,7 @@ impl Slider {
     }
 }
 
+impl UsesProperty<Outline> for Slider {}
 impl UsesProperty<TrackThickness> for Slider {}
 impl UsesProperty<TrackColor> for Slider {}
 impl UsesProperty<ThumbColor> for Slider {}
@@ -322,6 +323,7 @@ impl Widget for Slider {
     fn register_children(&mut self, _ctx: &mut RegisterCtx<'_>) {}
 
     fn property_changed(&mut self, ctx: &mut UpdateCtx<'_>, property_type: TypeId) {
+        Outline::prop_changed(ctx, property_type);
         TrackThickness::prop_changed(ctx, property_type);
         ThumbColor::prop_changed(ctx, property_type);
         ThumbRadius::prop_changed(ctx, property_type);
@@ -380,21 +382,8 @@ impl Widget for Slider {
             p.corner_radius,
         );
 
-        if ctx.is_focus_target() || ctx.is_hovered() {
-            // TODO: Replace this custom implementation with the general paint_border()
-
-            let (focus_rect, focus_width) = ctx.snap_outline(bbox.inset(2.), 2.);
-
-            let focus_color = p.border_color.color;
-            let focus_radius = 4.;
-
-            let focus_path = focus_rect.to_rounded_rect(focus_radius);
-            let focus_stroke = Stroke::new(focus_width).with_miter_limit(10.);
-
-            painter
-                .stroke(focus_path, &focus_stroke, focus_color)
-                .draw();
-        }
+        let outline = *props.get::<Outline>(ctx.property_cache());
+        outline.paint(ctx, painter, bbox, *p.border_color);
     }
 
     fn paint(

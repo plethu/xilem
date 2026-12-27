@@ -12,6 +12,7 @@ use crate::peniko::Color;
 use crate::properties::types::CrossAxisAlignment;
 use crate::properties::{Background, BorderColor, BorderWidth, Dimensions, Gap, Padding};
 use crate::testing::{Record, TestHarness, TestHarnessParams, TestWidgetExt};
+use crate::tests::has_pixels;
 use crate::theme::test_property_set;
 use crate::widgets::{
     Checkbox, CollapsePanel, Divider, Flex, Portal, ProgressBar, ScrollBar, SizedBox, Slider,
@@ -20,11 +21,6 @@ use crate::widgets::{
 };
 
 const SCALES: [f64; 6] = [1., 1.07, 1.25, 1.5, 1.75, 2.];
-
-/// Whether there are pixels to look at. Without, every picture is a single white one.
-fn has_pixels() -> bool {
-    !std::env::var("SKIP_RENDER_TESTS").is_ok_and(|it| !it.is_empty())
-}
 
 fn at_scale<W: Widget>(root: NewWidget<W>, scale: f64) -> TestHarness<W> {
     let params = TestHarnessParams::default()
