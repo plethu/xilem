@@ -9,7 +9,7 @@ use crate::properties::{ContentColor, Dimensions, Gap, ObjectFit, Outline, Paddi
 use crate::testing::{TestHarness, TestHarnessParams, assert_render_snapshot};
 use crate::tests::{assert_rect_approx_eq, has_pixels};
 use crate::theme::test_property_set;
-use crate::widgets::{Button, Checkbox, Flex, RadioButton, RadioGroup, Slider};
+use crate::widgets::{Button, Checkbox, Flex, RadioButton, RadioGroup, Slider, Switch};
 
 #[test]
 fn widget_new_properties() {
@@ -102,6 +102,7 @@ fn an_outline_can_be_set_and_is_painted_on_whole_pixels() {
     check(Checkbox::new(true, "Checkbox"));
     check(RadioButton::new(true, "Radio"));
     check(Slider::new(0., 1., 0.5));
+    check(Switch::new(true));
 }
 
 #[test]

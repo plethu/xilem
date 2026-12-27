@@ -17,8 +17,8 @@ use crate::imaging::Painter;
 use crate::kurbo::{Axis, Circle, Join, Point, Rect, Size, Stroke};
 use crate::layout::{LenReq, Length};
 use crate::properties::{
-    Background, BorderColor, BorderWidth, CornerRadius, ThumbColor, ThumbRadius, TrackLength,
-    TrackThickness,
+    Background, BorderColor, BorderWidth, CornerRadius, Outline, ThumbColor, ThumbRadius,
+    TrackLength, TrackThickness,
 };
 
 /// A switch switch that can be turned on or off.
@@ -104,6 +104,7 @@ impl Switch {
     }
 }
 
+impl UsesProperty<Outline> for Switch {}
 impl UsesProperty<ThumbRadius> for Switch {}
 impl UsesProperty<ThumbColor> for Switch {}
 impl UsesProperty<TrackLength> for Switch {}
@@ -210,6 +211,9 @@ impl Widget for Switch {
         ThumbColor::prop_changed(ctx, property_type);
         TrackLength::prop_changed(ctx, property_type);
         TrackThickness::prop_changed(ctx, property_type);
+        if property_type == TypeId::of::<Outline>() {
+            ctx.request_paint_only();
+        }
     }
 
     fn measure(
@@ -301,6 +305,13 @@ impl Widget for Switch {
                 .stroke(track_rounded, &stroke, border_color.color)
                 .draw();
         }
+
+        let outline = *props.get::<Outline>(ctx.property_cache());
+        let (track_edge, radius) = (
+            track_rect.inflate(border_width / 2., border_width / 2.),
+            track_corner_radius + border_width / 2.,
+        );
+        outline.paint(ctx, painter, track_edge, radius, *border_color);
 
         // Calculate thumb position (centered vertically, left/right based on state)
         let thumb_y = track_rect.center().y;
