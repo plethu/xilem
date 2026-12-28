@@ -555,7 +555,8 @@ pub trait Widget: AsDynWidget + Any {
     ///
     /// [`RenderRoot::focus_toward`] asks this of the focused widget, and of the scrolling areas
     /// around it. A widget should answer for what it can do now: a scrolling area that has reached
-    /// its end answers `MoveFocus`, so that the focus can leave it.
+    /// its end answers `MoveFocus`, so that the focus can leave it, or `AwaitMore` if it has asked
+    /// for more.
     ///
     /// The same goes for a widget such as a slider that has reached the end of its range. As long
     /// as it answers `Keep` for the opposite direction, the focus only leaves it for something

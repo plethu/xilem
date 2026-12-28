@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::cell::Cell;
+use std::ops::RangeTo;
 use std::rc::Rc;
 
 use crate::app::{FocusOutcome, FocusStep};
@@ -11,16 +12,15 @@ use crate::core::{
     ChildrenIds, DirectionUse, NewWidget, PropertySet, TextEvent, Widget, WidgetId, WidgetMut,
     WidgetTag,
 };
-use crate::kurbo::{Axis, Point};
-use crate::layout::Length;
-use crate::layout::UnitPoint;
+use crate::kurbo::{Axis, Point, Size};
+use crate::layout::{AsUnit, Length, UnitPoint};
 use crate::properties::types::CrossAxisAlignment;
-use crate::properties::{Dimensions, Gap};
+use crate::properties::{Background, BorderColor, BorderWidth, Dimensions, Gap};
 use crate::testing::{ModularWidget, TestHarness};
 use crate::theme::test_property_set;
 use crate::widgets::{
-    Flex, IndexedStack, Portal, SizedBox, Slider, SliderMoved, Split, VirtualScroll,
-    VirtualScrollAction, ZStack,
+    Divider, Flex, IndexedStack, Label, Portal, SizedBox, Slider, SliderMoved, Split,
+    VirtualScroll, VirtualScrollAction, ZStack,
 };
 
 /// A focusable box, with a name to tell it by.
@@ -35,6 +35,13 @@ fn stop(name: &'static str, width: u32, height: u32) -> NewWidget<Stop> {
 
 fn blank(width: u32, height: u32) -> NewWidget<SizedBox> {
     SizedBox::empty().prepare().with_props(sized(width, height))
+}
+
+/// Something to read.
+fn words(width: u32, height: u32) -> NewWidget<Label> {
+    Label::new("text")
+        .prepare()
+        .with_props(sized(width, height))
 }
 
 fn sized(width: u32, height: u32) -> PropertySet {
@@ -421,7 +428,7 @@ fn text_between_widgets_is_scrolled_through() {
     let text = WidgetTag::unique();
     let page = Flex::column()
         .with_fixed(stop("a", 60, 20))
-        .with_fixed(blank(60, 500).with_tag(text))
+        .with_fixed(words(60, 500).with_tag(text))
         .with_fixed(stop("b", 60, 20));
     let mut harness = show(Flex::column().with_fixed(scrolling(page, 100)));
     focus(&mut harness, "a");
@@ -431,15 +438,17 @@ fn text_between_widgets_is_scrolled_through() {
         FocusOutcome::Scrolled(..)
     ));
     assert_eq!(at(&harness), "a");
-    assert_eq!(start - top_of(&harness, text), 120.);
-    assert_eq!(walk(&mut harness, &[Down, Down, Down]), ["a", "a", "b"]);
+    // Less than the view's 100, so that no line is only shown in part.
+    assert_eq!(start - top_of(&harness, text), 80.);
+    let went = walk(&mut harness, &[Down; 5]);
+    assert_eq!(went, ["a", "a", "a", "a", "b"]);
 }
 
 #[test]
 fn an_area_is_left_from_where_it_was_scrolled_to() {
     let page = Flex::column()
         .with_fixed(stop("in it", 60, 20))
-        .with_fixed(blank(60, 300));
+        .with_fixed(words(60, 300));
     let mut harness = show(
         Flex::column()
             .with_fixed(stop("above", 60, 20))
@@ -448,8 +457,320 @@ fn an_area_is_left_from_where_it_was_scrolled_to() {
     );
     focus(&mut harness, "above");
     // "in it" is far above the area once that has been scrolled through.
-    let went = walk(&mut harness, &[Down; 5]);
-    assert_eq!(went, ["in it", "in it", "in it", "below", "below"]);
+    let went = walk(&mut harness, &[Down; 6]);
+    assert_eq!(went, ["in it", "in it", "in it", "in it", "below", "below"]);
+}
+
+#[test]
+fn padding_past_the_last_control_of_an_area_costs_no_step() {
+    let padding = || blank(60, 30);
+    let rows = Flex::column()
+        .with_fixed(padding())
+        .with_fixed(stop("a", 60, 40))
+        .with_fixed(stop("b", 60, 40))
+        .with_fixed(stop("c", 60, 40))
+        .with_fixed(padding());
+    let mut harness = show(
+        Flex::column()
+            .with_fixed(stop("above", 60, 20))
+            .with_fixed(scrolling(rows, 100))
+            .with_fixed(stop("below", 60, 20)),
+    );
+    for held in [false, true] {
+        focus(&mut harness, "above");
+        let mut walk = |direction: FocusDirection| {
+            let step = FocusStep::new(direction).with_repeat(held);
+            [(); 4].map(|()| {
+                let outcome = harness.focus_toward(step);
+                assert!(matches!(outcome, FocusOutcome::Moved(_)), "{outcome:?}");
+                at(&harness)
+            })
+        };
+        assert_eq!(walk(Down), ["a", "b", "c", "below"]);
+        assert_eq!(walk(Up), ["c", "b", "a", "above"]);
+    }
+}
+
+#[test]
+fn words_past_the_last_control_of_an_area_are_shown_before_it_is_left() {
+    let rows = Flex::column()
+        .with_fixed(stop("a", 60, 40))
+        .with_fixed(stop("b", 60, 40))
+        .with_fixed(words(60, 20))
+        .with_fixed(blank(60, 10));
+    let mut harness = show(
+        Flex::column()
+            .with_fixed(scrolling(rows, 90))
+            .with_fixed(stop("below", 60, 20)),
+    );
+    focus(&mut harness, "b");
+    assert_eq!(walk(&mut harness, &[Down, Down]), ["b", "below"]);
+}
+
+#[test]
+fn words_at_the_end_of_areas_in_each_other_are_shown_before_each_is_left() {
+    let inner = Flex::column()
+        .with_fixed(stop("a", 60, 40))
+        .with_fixed(stop("b", 60, 40))
+        .with_fixed(words(60, 20));
+    let outer = Flex::column()
+        .with_fixed(scrolling(inner, 90))
+        .with_fixed(words(60, 20));
+    let mut harness = show(
+        Flex::column()
+            .with_fixed(scrolling(outer, 95))
+            .with_fixed(stop("below", 60, 20)),
+    );
+    focus(&mut harness, "b");
+    let went = walk(&mut harness, &[Down; 3]);
+    assert_eq!(went, ["b", "b", "below"]);
+}
+
+#[test]
+fn a_list_that_is_left_is_not_entered_again() {
+    let inner = Flex::column()
+        .with_fixed(words(60, 130))
+        .with_fixed(stop("a", 60, 30))
+        .with_fixed(stop("b", 60, 50));
+    let list = Portal::new(inner.prepare().with_props(Gap::ZERO)).focusable(true);
+    let outer = Flex::column()
+        .with_fixed(list.prepare().with_props(sized(200, 160)))
+        .with_fixed(stop("c", 60, 20));
+    let mut harness = show(
+        Flex::column()
+            .with_fixed(stop("above", 60, 20))
+            .with_fixed(scrolling(outer, 70)),
+    );
+    focus(&mut harness, "b");
+    let mut went = walk(&mut harness, &[Up; 8]);
+    went.dedup();
+    assert_eq!(went, ["a", "above"]);
+}
+
+/// Where the focus goes from the last control of an area that ends with this.
+fn walk_past(last: NewWidget<impl Widget>) -> [&'static str; 2] {
+    let rows = Flex::column()
+        .with_fixed(stop("a", 60, 40))
+        .with_fixed(stop("b", 60, 40))
+        .with_fixed(last);
+    let mut harness = show(
+        Flex::column()
+            .with_fixed(scrolling(rows, 90))
+            .with_fixed(stop("below", 60, 20)),
+    );
+    let _ = harness.redraw();
+    focus(&mut harness, "b");
+    [(); 2].map(|()| walk(&mut harness, &[Down])[0])
+}
+
+#[test]
+fn what_is_painted_past_the_last_control_is_shown_before_an_area_is_left() {
+    let black = crate::palette::css::BLACK;
+    let colored = || PropertySet::one(Background::Color(black));
+    let framed = PropertySet::new()
+        .with(BorderWidth::all(1.px()))
+        .with(BorderColor::new(black));
+    let around = |child| Flex::column().with_fixed(child).prepare();
+    let divider = Divider::horizontal().thickness(4.px()).prepare();
+    let shown = ["b", "below"];
+    assert_eq!(walk_past(blank(60, 30).with_props(colored())), shown);
+    assert_eq!(walk_past(blank(60, 30).with_props(framed)), shown);
+    assert_eq!(
+        walk_past(around(blank(60, 30)).with_props(colored())),
+        shown
+    );
+    assert_eq!(walk_past(divider.with_props(sized(60, 30))), shown);
+
+    assert_eq!(walk_past(blank(60, 30))[0], "below");
+    assert_eq!(walk_past(around(blank(60, 30)))[0], "below");
+}
+
+#[test]
+fn the_color_behind_an_areas_rows_is_not_shown_for_itself() {
+    let rows = Flex::column()
+        .with_fixed(stop("a", 60, 40))
+        .with_fixed(stop("b", 60, 40))
+        .with_fixed(blank(60, 30));
+    let color = Background::Color(crate::palette::css::BLACK);
+    let rows = rows.prepare().with_props((Gap::ZERO, color));
+    let list = Portal::new(rows).prepare().with_props(sized(200, 90));
+    let mut harness = show(
+        Flex::column()
+            .with_fixed(list)
+            .with_fixed(stop("below", 60, 20)),
+    );
+    let _ = harness.redraw();
+    focus(&mut harness, "b");
+    assert_eq!(walk(&mut harness, &[Down]), ["below"]);
+}
+
+#[test]
+fn padding_at_the_end_of_areas_in_each_other_costs_no_step() {
+    let padded = |rows: Flex| {
+        let rows = Flex::column()
+            .with_fixed(blank(60, 30))
+            .with_fixed(rows.prepare().with_props(Gap::ZERO));
+        rows.with_fixed(blank(60, 30))
+    };
+    let inner = Flex::column()
+        .with_fixed(stop("a", 60, 40))
+        .with_fixed(stop("b", 60, 40))
+        .with_fixed(stop("c", 60, 40));
+    let middle = Flex::column().with_fixed(scrolling(padded(inner), 90));
+    let mut harness = show(
+        Flex::column()
+            .with_fixed(stop("above", 60, 20))
+            .with_fixed(scrolling(padded(middle), 100))
+            .with_fixed(stop("below", 60, 20)),
+    );
+    focus(&mut harness, "above");
+    assert_eq!(walk(&mut harness, &[Down; 4]), ["a", "b", "c", "below"]);
+    assert_eq!(walk(&mut harness, &[Up; 4]), ["c", "b", "a", "above"]);
+}
+
+#[test]
+fn controls_that_are_scrolled_out_of_sight_are_not_passed_over() {
+    let told = Flex::column()
+        .with_fixed(words(60, 150))
+        .with_fixed(stop("a", 60, 30))
+        .with_fixed(stop("b", 60, 30))
+        .with_fixed(words(60, 150));
+    let told = Portal::new(told.prepare().with_props(Gap::ZERO)).focusable(false);
+    let mut harness = show(
+        Flex::column()
+            .with_fixed(stop("above", 60, 20))
+            .with_fixed(told.prepare().with_props(sized(200, 100)))
+            .with_fixed(stop("below", 60, 20)),
+    );
+    let went = |harness: &mut TestHarness<Flex>, direction, last| {
+        let mut went = Vec::new();
+        while went.last() != Some(&last) && went.len() < 12 {
+            went.extend(walk(harness, &[direction]));
+        }
+        went.dedup();
+        went
+    };
+    focus(&mut harness, "above");
+    assert_eq!(went(&mut harness, Down, "below"), ["a", "b", "below"]);
+    assert_eq!(went(&mut harness, Up, "above"), ["b", "a", "above"]);
+}
+
+#[test]
+fn words_before_a_control_that_is_out_of_sight_are_scrolled_through() {
+    let list = WidgetTag::unique();
+    let told = Flex::column()
+        .with_fixed(words(60, 340))
+        .with_fixed(stop("in it", 60, 30));
+    let mut harness = show(
+        Flex::column()
+            .with_fixed(stop("above", 60, 20))
+            .with_fixed(closed(told, 100).with_tag(list))
+            .with_fixed(stop("below", 60, 20)),
+    );
+    let list = harness.get_widget(list).id();
+    focus(&mut harness, "above");
+    for _ in 0..3 {
+        assert_eq!(harness.focus_toward(Down), FocusOutcome::Scrolled(list));
+    }
+    assert_eq!(walk(&mut harness, &[Down, Down]), ["in it", "below"]);
+    assert_eq!(walk(&mut harness, &[Up]), ["in it"]);
+}
+
+#[test]
+fn a_page_scrolls_before_the_area_in_it_whose_control_is_out_of_sight() {
+    // How high the area, the words in it and the space below it are, and what scrolls until its
+    // control is near.
+    for (height, told, below, on_the_way) in [
+        (400, 350, 0, vec!["page"]),
+        // Neither hides a whole step, and both together do.
+        (200, 300, 0, vec!["page"]),
+        (200, 500, 0, vec!["page", "area", "area"]),
+        // The page shows all of the area as it is.
+        (100, 300, 200, vec!["area", "area"]),
+    ] {
+        let (page, area) = (WidgetTag::unique(), WidgetTag::unique());
+        let told = Flex::column()
+            .with_fixed(words(60, told))
+            .with_fixed(stop("in it", 60, 30));
+        let content = Flex::column()
+            .with_fixed(stop("above", 60, 20))
+            .with_fixed(closed(told, height).with_tag(area))
+            .with_fixed(blank(60, below));
+        let mut harness = show(Flex::column().with_fixed(scrolling(content, 160).with_tag(page)));
+        let (page, area) = (harness.get_widget(page).id(), harness.get_widget(area).id());
+        focus(&mut harness, "above");
+        for scrolled in on_the_way {
+            let scrolled = if scrolled == "page" { page } else { area };
+            assert_eq!(harness.focus_toward(Down), FocusOutcome::Scrolled(scrolled));
+        }
+        assert_eq!(walk(&mut harness, &[Down]), ["in it"]);
+    }
+}
+
+#[test]
+fn a_control_that_sticks_out_of_its_box_is_not_out_of_sight() {
+    let told = Flex::column()
+        .with_fixed(words(60, 100))
+        .with_fixed(stop("in it", 60, 20));
+    let told = SizedBox::new(told.prepare().with_props(Gap::ZERO));
+    let mut harness = show(
+        Flex::column()
+            .with_fixed(stop("above", 60, 20))
+            .with_fixed(told.prepare().with_props(sized(60, 20))),
+    );
+    focus(&mut harness, "above");
+    assert_eq!(walk(&mut harness, &[Down]), ["in it"]);
+}
+
+#[test]
+fn the_end_of_an_area_that_was_read_through_doesnt_lead_back_into_it() {
+    let told = Flex::column()
+        .with_fixed(stop("in it", 60, 30))
+        .with_fixed(words(60, 250));
+    let told = Portal::new(told.prepare().with_props(Gap::ZERO)).focusable(false);
+    let told = told.prepare().with_props(sized(200, 100));
+    let mut harness = show(Flex::column().with_fixed(told));
+    focus(&mut harness, "in it");
+    // Three to its end, as in each only a part of the view is new.
+    for _ in 0..3 {
+        assert!(matches!(
+            harness.focus_toward(Down),
+            FocusOutcome::Scrolled(_)
+        ));
+    }
+    assert_eq!(harness.focus_toward(Down), FocusOutcome::Unmoved);
+    assert_eq!(at(&harness), "in it");
+}
+
+#[test]
+fn a_long_gap_is_scrolled_through_in_steps() {
+    let gap = WidgetTag::unique();
+    let page = Flex::column()
+        .with_fixed(stop("a", 60, 20))
+        .with_fixed(blank(60, 500).with_tag(gap))
+        .with_fixed(stop("b", 60, 20));
+    let mut harness = show(Flex::column().with_fixed(scrolling(page, 100)));
+    focus(&mut harness, "a");
+    let start = top_of(&harness, gap);
+    assert_eq!(walk(&mut harness, &[Down]), ["a"]);
+    assert_eq!(start - top_of(&harness, gap), 80.);
+}
+
+#[test]
+fn a_step_that_shows_the_padding_at_the_end_doesnt_go_round() {
+    let rows = Flex::column()
+        .with_fixed(stop("a", 60, 60))
+        .with_fixed(stop("b", 60, 60))
+        .with_fixed(blank(60, 30));
+    let mut harness = show(Flex::column().with_fixed(scrolling(rows, 100)));
+    focus(&mut harness, "a");
+    assert_eq!(walk(&mut harness, &[Down]), ["b"]);
+    assert!(matches!(
+        harness.focus_toward(Down),
+        FocusOutcome::Scrolled(_)
+    ));
+    assert_eq!(harness.focus_toward(Down), FocusOutcome::Unmoved);
+    assert_eq!(at(&harness), "b");
 }
 
 #[test]
@@ -471,11 +792,195 @@ fn an_area_is_entered_by_its_nearest_end() {
     assert_eq!(walk(&mut harness, &[Down, Down]), ["a", "b"]);
 }
 
+fn closed(content: Flex, height: u32) -> NewWidget<Portal<Flex>> {
+    Portal::new(content.prepare().with_props(Gap::ZERO))
+        .focusable(false)
+        .prepare()
+        .with_props(sized(200, height))
+}
+
+#[test]
+fn an_area_in_one_that_is_gone_through_is_entered_by_its_last_row() {
+    let pair = Flex::row()
+        .with_fixed(stop("left", 60, 40))
+        .with_fixed(stop("right", 60, 40));
+    let inner = Flex::column()
+        .with_fixed(pair.prepare().with_props(Gap::ZERO))
+        .with_fixed(stop("b", 60, 60))
+        .with_fixed(stop("c", 60, 30));
+    let middle = Flex::column()
+        .with_fixed(closed(inner, 100))
+        .with_fixed(stop("tall", 60, 150));
+    let outer = Flex::column()
+        .with_fixed(closed(middle, 70))
+        .with_fixed(stop("d", 60, 20))
+        .with_fixed(stop("e", 60, 20));
+    let mut harness = show(Flex::column().with_fixed(closed(outer, 150)));
+    let _ = harness.redraw();
+    focus(&mut harness, "tall");
+    let mut went = walk(&mut harness, &[Up; 8]);
+    went.dedup();
+    assert_eq!(went, ["c", "b", "left"]);
+}
+
+/// An area that can't take the focus, and shows none of its controls yet.
+fn closed_book() -> NewWidget<Portal<Flex>> {
+    let page = Flex::column()
+        .with_fixed(words(60, 150))
+        .with_fixed(stop("in it", 60, 30));
+    closed(page, 100)
+}
+
+#[test]
+fn a_held_direction_doesnt_go_round_by_an_area_that_is_cut_off() {
+    // Its control would be below "last" if it weren't scrolled out of sight.
+    let told = Flex::column()
+        .with_fixed(words(60, 130))
+        .with_fixed(stop("in it", 60, 40));
+    let page = Flex::column().with_fixed(closed(told, 160));
+    let mut harness = show(
+        Flex::column()
+            .with_fixed(scrolling(page, 40))
+            .with_fixed(stop("last", 60, 80)),
+    );
+    focus(&mut harness, "last");
+    let held = FocusStep::new(Down).with_repeat(true);
+    assert_eq!(harness.focus_toward(held), FocusOutcome::Unmoved);
+}
+
+#[test]
+fn a_held_direction_enters_an_area_that_is_cut_off() {
+    // Going up, what is cut off of the area lies past "last", and its control is less to the right.
+    let told = Flex::column()
+        .with_fixed(words(150, 260))
+        .with_fixed(stop("in it", 60, 40));
+    let page = Flex::column()
+        .with_fixed(closed(told, 240))
+        .with_fixed(stop("end", 60, 150));
+    let mut harness = show(
+        Flex::column()
+            .with_fixed(scrolling(page, 160))
+            .with_fixed(stop("last", 60, 60)),
+    );
+    focus(&mut harness, "last");
+    harness.focus_toward(FocusStep::new(Up).with_repeat(true));
+    assert_eq!(at(&harness), "end");
+}
+
+#[test]
+fn going_round_a_row_leads_into_an_area_at_its_other_end() {
+    let row = Flex::row()
+        .with_fixed(closed_book())
+        .with_fixed(stop("a", 60, 100));
+    let mut harness = show(Flex::column().with_fixed(row.prepare()));
+    focus(&mut harness, "a");
+    assert_eq!(walk(&mut harness, &[Right]), ["in it"]);
+}
+
+#[test]
+fn what_lies_over_an_area_leads_into_it() {
+    let layers = ZStack::new()
+        .with(closed_book(), UnitPoint::CENTER)
+        .with(stop("over it", 20, 20), UnitPoint::CENTER);
+    let row = Flex::row()
+        .with_fixed(stop("first", 60, 100))
+        .with_fixed(layers.prepare());
+    let mut harness = show(Flex::column().with_fixed(row.prepare()));
+    focus(&mut harness, "over it");
+    assert_eq!(walk(&mut harness, &[Right]), ["in it"]);
+}
+
+#[test]
+fn a_control_that_is_partly_scrolled_out_is_reached_from_outside() {
+    let list = WidgetTag::unique();
+    let page = || {
+        let rows = Flex::column()
+            .with_fixed(stop("in it", 60, 60))
+            .with_fixed(words(60, 200));
+        let row = Flex::row()
+            .with_fixed(stop("beside", 60, 100))
+            .with_fixed(closed(rows, 100).with_tag(list));
+        Flex::column()
+            .with_fixed(stop("above", 260, 20))
+            .with_fixed(row.prepare().with_props(Gap::ZERO))
+            .with_fixed(stop("below", 260, 20))
+            .with_fixed(words(60, 200))
+            .cross_axis_alignment(CrossAxisAlignment::Start)
+    };
+    let scrolls = Flex::column().with_fixed(scrolling(page(), 300));
+    for root in [page(), scrolls] {
+        let mut harness = show(root);
+        for (from, direction) in [("above", Down), ("beside", Right)] {
+            for hidden in [0., 20., 40., 55.] {
+                harness.edit_widget(list, |mut list| {
+                    Portal::set_viewport_pos(&mut list, Point::new(0., hidden));
+                });
+                focus(&mut harness, from);
+                let went = walk(&mut harness, &[direction]);
+                assert_eq!(went, ["in it"], "from {from} with {hidden} hidden");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_control_that_is_cut_off_is_left_for_the_one_before_it() {
+    let pair = |names: [&'static str; 2]| {
+        let [first, second] = names.map(|name| stop(name, 60, 60));
+        let row = Flex::row().with_fixed(first).with_fixed(second);
+        row.prepare().with_props(Gap::ZERO)
+    };
+    let page = || {
+        Flex::column()
+            .with_fixed(pair(["one", "two"]))
+            .with_fixed(words(60, 310))
+            .with_fixed(pair(["three", "four"]))
+    };
+    let clipped = ModularWidget::new_parent(page().prepare().with_props(Gap::ZERO))
+        .measure_fn(|_, _, _, _, _, _| 380.px())
+        .layout_fn(|page, ctx, _, size| {
+            ctx.run_layout(page, Size::new(size.width, 430.));
+            ctx.place_child(page, Point::ORIGIN);
+            ctx.set_clip_path(size.to_rect());
+        });
+    let clipped = Flex::column().with_fixed(clipped.prepare());
+    for (by, root) in [("the window", page()), ("a widget", clipped)] {
+        let mut harness = show(root);
+        for (from, before) in [("three", "one"), ("four", "two")] {
+            focus(&mut harness, from);
+            assert_eq!(walk(&mut harness, &[Up]), [before], "cut off by {by}");
+        }
+    }
+}
+
+#[test]
+fn an_area_is_left_from_the_control_and_not_from_its_middle() {
+    let row = Flex::row()
+        .with_fixed(blank(140, 60))
+        .with_fixed(stop("in it", 60, 60));
+    let list = Flex::column()
+        .with_fixed(words(60, 100))
+        .with_fixed(row.prepare().with_props(Gap::ZERO));
+    // Its middle is as far from both of these.
+    let below = Flex::row()
+        .with_fixed(blank(100, 20))
+        .with_fixed(stop("left", 60, 20))
+        .with_fixed(blank(80, 20))
+        .with_fixed(stop("right", 60, 20));
+    let mut harness = show(
+        Flex::column()
+            .with_fixed(scrolling(list, 100))
+            .with_fixed(below.prepare().with_props(Gap::ZERO)),
+    );
+    focus(&mut harness, "in it");
+    assert_eq!(walk(&mut harness, &[Down, Down]), ["in it", "right"]);
+}
+
 #[test]
 fn an_area_with_nothing_to_stop_on_is_a_stop_if_it_scrolls() {
     for (height, scrolls) in [(300, true), (100, false)] {
         let area = WidgetTag::unique();
-        let text = Flex::column().with_fixed(blank(60, height));
+        let text = Flex::column().with_fixed(words(60, height));
         let mut harness = show(
             Flex::column()
                 .with_fixed(stop("a", 60, 20))
@@ -486,8 +991,9 @@ fn an_area_with_nothing_to_stop_on_is_a_stop_if_it_scrolls() {
         if scrolls {
             let id = harness.get_widget(area).id();
             assert_eq!(harness.focus_toward(Down), FocusOutcome::Moved(id));
-            assert_eq!(harness.focus_toward(Down), FocusOutcome::Scrolled(id));
-            assert_eq!(harness.focus_toward(Down), FocusOutcome::Scrolled(id));
+            for _ in 0..3 {
+                assert_eq!(harness.focus_toward(Down), FocusOutcome::Scrolled(id));
+            }
         }
         assert_eq!(walk(&mut harness, &[Down]), ["b"]);
     }
@@ -496,7 +1002,7 @@ fn an_area_with_nothing_to_stop_on_is_a_stop_if_it_scrolls() {
 #[test]
 fn text_that_cant_be_focused_scrolls_if_nothing_else_lies_that_way() {
     let area = WidgetTag::unique();
-    let text = Portal::new(blank(60, 340)).focusable(false);
+    let text = Portal::new(words(60, 340)).focusable(false);
     let mut harness = show(
         Flex::column()
             .with_fixed(text.prepare().with_props(sized(200, 100)).with_tag(area))
@@ -506,40 +1012,52 @@ fn text_that_cant_be_focused_scrolls_if_nothing_else_lies_that_way() {
     let area = harness.get_widget(area).id();
     focus(&mut harness, "stay");
     assert_eq!(walk(&mut harness, &[Down]), ["leave"]);
-    assert_eq!(harness.focus_toward(Down), FocusOutcome::Scrolled(area));
-    assert_eq!(harness.focus_toward(Down), FocusOutcome::Scrolled(area));
+    for _ in 0..3 {
+        assert_eq!(harness.focus_toward(Down), FocusOutcome::Scrolled(area));
+    }
     assert_eq!(harness.focus_toward(Down), FocusOutcome::Unmoved);
     assert_eq!(walk(&mut harness, &[Up]), ["stay"]);
     assert_eq!(harness.focus_toward(Up), FocusOutcome::Scrolled(area));
 }
 
+const ROWS: usize = 12;
+const ROW_NAMES: [&str; ROWS] = [
+    "row 0", "row 1", "row 2", "row 3", "row 4", "row 5", "row 6", "row 7", "row 8", "row 9",
+    "row 10", "row 11",
+];
+
+fn load_rows(harness: &mut TestHarness<Flex>, tag: WidgetTag<VirtualScroll>) {
+    load_some_rows(harness, tag, ..ROWS);
+}
+
+/// Handles what the list asks for, but leaves out the rows that don't exist.
+fn load_some_rows(
+    harness: &mut TestHarness<Flex>,
+    tag: WidgetTag<VirtualScroll>,
+    existing: RangeTo<usize>,
+) {
+    while let Some((action, _)) = harness.pop_action::<VirtualScrollAction>() {
+        let VirtualScrollAction::Fetch(fetch) = action else {
+            continue;
+        };
+        harness.edit_widget(tag, |mut list: WidgetMut<'_, VirtualScroll>| {
+            VirtualScroll::will_handle_action(&mut list, &fetch);
+            let (old, new) = (fetch.old_active(), fetch.target());
+            let removed = old.clone().filter(|row| !new.contains(row));
+            for row in removed.filter(|row| existing.contains(row)) {
+                VirtualScroll::remove_child(&mut list, row);
+            }
+            let added = new.clone().filter(|row| !old.contains(row));
+            for row in added.filter(|row| existing.contains(row)) {
+                let item = stop(ROW_NAMES[row], 60, 30);
+                VirtualScroll::add_child(&mut list, row, item.erased());
+            }
+        });
+    }
+}
+
 #[test]
 fn a_list_that_loads_its_rows_is_gone_through_and_left() {
-    const ROWS: usize = 12;
-    const NAMES: [&str; ROWS] = [
-        "row 0", "row 1", "row 2", "row 3", "row 4", "row 5", "row 6", "row 7", "row 8", "row 9",
-        "row 10", "row 11",
-    ];
-
-    fn load(harness: &mut TestHarness<Flex>, tag: WidgetTag<VirtualScroll>) {
-        while let Some((action, _)) = harness.pop_action::<VirtualScrollAction>() {
-            let VirtualScrollAction::Fetch(fetch) = action else {
-                continue;
-            };
-            harness.edit_widget(tag, |mut list: WidgetMut<'_, VirtualScroll>| {
-                VirtualScroll::will_handle_action(&mut list, &fetch);
-                let (old, new) = (fetch.old_active(), fetch.target());
-                for row in old.clone().filter(|row| !new.contains(row)) {
-                    VirtualScroll::remove_child(&mut list, row);
-                }
-                for row in new.clone().filter(|row| !old.contains(row)) {
-                    let item = stop(NAMES[row], 60, 30);
-                    VirtualScroll::add_child(&mut list, row, item.erased());
-                }
-            });
-        }
-    }
-
     let tag = WidgetTag::unique();
     let list = VirtualScroll::new(0, ROWS).prepare().with_tag(tag);
     let mut harness = show(
@@ -548,19 +1066,196 @@ fn a_list_that_loads_its_rows_is_gone_through_and_left() {
             .with_fixed(list.with_props(sized(200, 100)))
             .with_fixed(stop("below", 60, 20)),
     );
-    load(&mut harness, tag);
+    load_rows(&mut harness, tag);
     focus(&mut harness, "above");
 
     let mut went = vec![at(&harness)];
     while went.last() != Some(&"below") && went.len() <= ROWS * 2 {
         harness.focus_toward(Down);
-        load(&mut harness, tag);
+        load_rows(&mut harness, tag);
         went.push(at(&harness));
     }
     went.dedup();
     assert_eq!(went.first(), Some(&"above"));
     assert_eq!(went.last(), Some(&"below"));
-    assert_eq!(went[1..went.len() - 1], NAMES);
+    assert_eq!(went[1..went.len() - 1], ROW_NAMES);
+}
+
+#[test]
+fn a_list_is_not_left_while_it_waits_for_its_last_or_first_rows() {
+    let tag = WidgetTag::unique();
+    let list = VirtualScroll::new(0, ROWS).with_overscan(0., 0.);
+    let mut harness = show(
+        Flex::column()
+            .with_fixed(stop("above", 60, 20))
+            .with_fixed(list.prepare().with_tag(tag).with_props(sized(200, 100)))
+            .with_fixed(stop("below", 60, 20)),
+    );
+    load_rows(&mut harness, tag);
+    focus(&mut harness, "row 0");
+    for (direction, ends) in [
+        (Down, ["row 10", "row 11", "below"]),
+        (Up, ["row 1", "row 0", "above"]),
+    ] {
+        let held = FocusStep::new(direction).with_repeat(true);
+        let mut went = Vec::new();
+        while !went.ends_with(&ends[2..]) && went.len() < ROWS * 10 {
+            went.extend(hold_to_the_end(&mut harness, held));
+            for _ in 0..50 {
+                harness.edit_widget(tag, |mut list| list.ctx.request_render());
+                let _ = harness.redraw();
+                assert_eq!(harness.focus_toward(held), FocusOutcome::Unmoved);
+            }
+            load_rows(&mut harness, tag);
+        }
+        assert!(went.ends_with(&ends), "{direction:?}: {went:?}");
+    }
+}
+
+/// Where the focus is after each step until one does nothing, as there is no more for now.
+fn hold_to_the_end(harness: &mut TestHarness<Flex>, held: FocusStep) -> Vec<&'static str> {
+    const ENOUGH: usize = 40;
+    let mut went = Vec::new();
+    while harness.focus_toward(held) != FocusOutcome::Unmoved {
+        went.push(at(harness));
+        assert!(went.len() < ENOUGH, "it goes on for ever: {went:?}");
+    }
+    went
+}
+
+#[test]
+fn a_list_that_has_its_last_row_is_left_at_once() {
+    let tag = WidgetTag::unique();
+    let list = VirtualScroll::new(0, ROWS).with_overscan(0.5, 0.5);
+    let mut harness = show(
+        Flex::column()
+            .with_fixed(stop("above", 60, 20))
+            .with_fixed(list.prepare().with_tag(tag).with_props(sized(200, 100)))
+            .with_fixed(stop("below", 60, 20)),
+    );
+    load_rows(&mut harness, tag);
+    focus(&mut harness, "row 0");
+    for (direction, near_end, last) in [
+        (Down, "row 9", ["row 10", "row 11", "below"]),
+        (Up, "row 2", ["row 1", "row 0", "above"]),
+    ] {
+        while at(&harness) != near_end {
+            harness.focus_toward(direction);
+            load_rows(&mut harness, tag);
+        }
+        let held = FocusStep::new(direction).with_repeat(true);
+        assert_eq!(hold_to_the_end(&mut harness, held), last);
+        let asks_for_other_rows = harness.pop_action::<VirtualScrollAction>().is_some();
+        assert!(asks_for_other_rows, "it has nothing to wait for");
+        load_rows(&mut harness, tag);
+    }
+}
+
+#[test]
+fn a_new_press_leaves_a_list_whose_driver_never_answers() {
+    for answers_once in [true, false] {
+        for (direction, start, neighbor) in [(Down, 0, "below"), (Up, ROWS - 1, "above")] {
+            let tag = WidgetTag::unique();
+            let list = VirtualScroll::new(start, ROWS).prepare().with_tag(tag);
+            let mut harness = show(
+                Flex::column()
+                    .with_fixed(stop("above", 60, 20))
+                    .with_fixed(list.with_props(sized(200, 100)))
+                    .with_fixed(stop("below", 60, 20)),
+            );
+            if answers_once {
+                load_rows(&mut harness, tag);
+            }
+            harness.focus_on(tag);
+            let held = FocusStep::new(direction).with_repeat(true);
+            let _ = hold_to_the_end(&mut harness, held);
+            assert_eq!(walk(&mut harness, &[direction]), [neighbor]);
+        }
+    }
+}
+
+#[test]
+fn an_area_is_read_beside_a_list_that_waits() {
+    let read = WidgetTag::unique();
+    let list = VirtualScroll::new(0, 2).with_focusable(false);
+    let text = Portal::new(blank(60, 200)).focusable(false);
+    let mut harness = show(
+        Flex::column()
+            .with_fixed(stop("a", 60, 20))
+            .with_fixed(list.prepare().with_props(sized(200, 60)))
+            .with_fixed(text.prepare().with_tag(read).with_props(sized(200, 60))),
+    );
+    focus(&mut harness, "a");
+    let read = harness.get_widget(read).id();
+    // The rows of the list count as long ones until they are there.
+    let mut steps = std::iter::repeat_with(|| harness.focus_toward(Down));
+    let outcome =
+        steps.find(|outcome| !matches!(outcome, FocusOutcome::Scrolled(id) if *id != read));
+    assert_eq!(outcome, Some(FocusOutcome::Scrolled(read)));
+}
+
+#[test]
+fn a_list_whose_last_row_never_comes_can_be_left() {
+    let tag = WidgetTag::unique();
+    let list = VirtualScroll::new(0, ROWS);
+    let mut harness = show(
+        Flex::column()
+            .with_fixed(list.prepare().with_tag(tag).with_props(sized(200, 100)))
+            .with_fixed(stop("below", 60, 20)),
+    );
+    let all_but_last = ..ROWS - 1;
+    load_some_rows(&mut harness, tag, all_but_last);
+    focus(&mut harness, "row 0");
+    let held = FocusStep::new(Down).with_repeat(true);
+    for _ in 0..ROWS * 2 {
+        harness.focus_toward(held);
+        load_some_rows(&mut harness, tag, all_but_last);
+    }
+    assert_eq!(at(&harness), "below");
+}
+
+#[test]
+fn a_press_that_scrolls_to_rows_that_are_missing_doesnt_leave_too() {
+    let steps_to_the_end = |held| {
+        let tag = WidgetTag::unique();
+        let list = VirtualScroll::new(0, 2).prepare().with_tag(tag);
+        let mut harness = show(
+            Flex::column()
+                .with_fixed(list.with_props(sized(200, 100)))
+                .with_fixed(stop("below", 60, 20)),
+        );
+        harness.focus_on(tag);
+        let list = harness.get_widget(tag).id();
+        let step = FocusStep::new(Down).with_repeat(held);
+        let outcomes = std::iter::repeat_with(|| harness.focus_toward(step));
+        outcomes
+            .take_while(|outcome| *outcome == FocusOutcome::Scrolled(list))
+            .count()
+    };
+    assert_eq!(steps_to_the_end(false), steps_to_the_end(true));
+}
+
+#[test]
+fn a_short_list_is_a_stop_while_it_has_no_rows_yet() {
+    let tag = WidgetTag::unique();
+    let list = VirtualScroll::new(0, 1).prepare().with_tag(tag);
+    let mut harness = show(
+        Flex::column()
+            .with_fixed(stop("above", 60, 20))
+            .with_fixed(list.with_props(sized(200, 200)))
+            .with_fixed(stop("below", 60, 20)),
+    );
+    let list = harness.get_widget(tag).id();
+    // Going round would lose the place, as in any list that has more than it shows.
+    focus(&mut harness, "below");
+    assert_eq!(harness.focus_toward(Down), FocusOutcome::Unmoved);
+
+    focus(&mut harness, "above");
+    let held = FocusStep::new(Down).with_repeat(true);
+    assert_eq!(harness.focus_toward(held), FocusOutcome::Moved(list));
+    assert_eq!(harness.focus_toward(held), FocusOutcome::Unmoved);
+    load_rows(&mut harness, tag);
+    assert_eq!(walk(&mut harness, &[Down, Down]), ["row 0", "below"]);
 }
 
 // --- MARK: KEEPING

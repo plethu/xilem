@@ -9,13 +9,12 @@ use accesskit::{Action, Role};
 
 use crate::app::RenderRoot;
 use crate::core::keyboard::NamedKey;
-use crate::core::{DirectionUse, FocusDirection, Handled, Widget, WidgetId, WidgetRef};
+use crate::core::{
+    DirectionUse, FocusDirection, Handled, Widget, WidgetId, WidgetRef, scroll_step,
+};
 use crate::kurbo::{Axis, Point, Rect, Vec2};
 use crate::passes::update::{find_first_focusable, get_id_path};
 
-/// How far past what a scrolling area shows to look for a widget before scrolling, in logical
-/// pixels. This is as far as one step scrolls it.
-const SCROLL_STEP: f64 = 120.0;
 /// Further than any area scrolls, in logical pixels.
 const FAR: f64 = 1e9;
 /// How much more a gap ahead counts for than the same gap to the side.
@@ -77,13 +76,17 @@ impl From<FocusDirection> for FocusStep {
 /// What came of a [`FocusStep`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FocusOutcome {
-    /// This widget has the focus now.
+    /// This widget has the focus now, and what was around the last one may have scrolled.
     Moved(WidgetId),
     /// The focused widget [kept](DirectionUse::Keep) the direction for itself.
     Kept,
     /// This widget scrolled, and the focus is where it was.
     Scrolled(WidgetId),
-    /// There was nothing in that direction, or nothing to start from.
+    /// There was nothing in that direction, or nothing to start from, or a held direction
+    /// [waits for more](DirectionUse::AwaitMore).
+    ///
+    /// A host that passes directions on that it didn't [handle](Self::handled) does so during such
+    /// a wait too.
     Unmoved,
 }
 
@@ -105,8 +108,11 @@ pub(crate) enum Next {
 #[derive(Clone, Copy, Debug)]
 struct Stop {
     widget: WidgetId,
-    /// In the window's coordinate space.
+    /// In the window's coordinate space, and only what the areas around it show of it: from
+    /// outside of an area, a widget that is partly scrolled out is no further away than the area.
     rect: Rect,
+    /// Whether this is a scrolling area that shows nothing to stop on in it.
+    is_area: bool,
 }
 
 /// What a step in this direction leads to from the widget `from`, without leaving `within`, or its
@@ -128,30 +134,42 @@ pub(crate) fn find_next(
     // A slider at its end, for instance.
     let beside_only = direction_use(focused, direction.opposite()) == DirectionUse::Keep;
     let nearest = |stops: &[Stop], start| nearest(stops, start, direction, beside_only);
-    let areas = path[1..]
-        .iter()
-        .filter_map(|&id| root.get_widget(id))
-        .filter(|&widget| is_scrollable(widget));
+    let is_left = |stop: &Stop| stop.is_area && path.contains(&stop.widget);
+    let enter = |next, start| enter(root, next, start, direction, within, &path);
+    let approach = |next, start| approach(root, enter(next, start)?, direction, within);
+    let around = path[1..].iter().filter_map(|&id| root.get_widget(id));
 
     // `from` is entered by the edge that comes first.
     let mut start = direction.opposite().last_edge(view(focused));
-    for area in std::iter::once(focused).chain(areas) {
+    for area in std::iter::once(focused).chain(around) {
         let view = view(area);
+        if area.id() != from && !is_scrollable(area) {
+            // As the stops are cut off too, `from` would else lie ahead of itself.
+            if area.ctx().clip_path().is_some() {
+                start = move_into(start, view);
+            }
+            continue;
+        }
         let scrolls = can_scroll(area, direction);
         let reach = if scrolls {
-            direction.extend(view, SCROLL_STEP)
+            let length = view.size().get_coord(direction.axis());
+            direction.extend(view, scroll_step(length))
         } else {
             view
         };
         let mut stops = Vec::new();
         for child in area.children() {
-            collect_stops(child, Some(reach), &mut stops);
+            collect_stops(child, Some(reach), None, &mut stops);
         }
-        if let Some(widget) = nearest(&stops, start) {
-            return Some(Next::Focus(widget));
+        stops.retain(|stop| !is_left(stop));
+        if let Some(next) = nearest(&stops, start) {
+            return approach(next, start);
         }
         if scrolls {
             return (!beside_only).then(|| Next::Scroll(area.id()));
+        }
+        if step.repeat && direction_use(area, direction) == DirectionUse::AwaitMore {
+            return None;
         }
         // From here on, it is this area that is being left.
         start = if area.id() == from {
@@ -161,13 +179,12 @@ pub(crate) fn find_next(
         };
     }
 
-    let stops = shown_stops(root, scope);
+    let window = root.get_kurbo_size().to_rect();
+    let mut stops = Vec::new();
+    collect_stops(scope, Some(window), None, &mut stops);
+    stops.retain(|stop| !is_left(stop));
     if let Some(next) = nearest(&stops, start) {
-        let entered = entered_area(root, next, within, &path);
-        let next = entered
-            .and_then(|area| first_met(area, start, direction))
-            .unwrap_or(next);
-        return Some(Next::Focus(next));
+        return approach(next, start);
     }
     if beside_only {
         return None;
@@ -180,7 +197,7 @@ pub(crate) fn find_next(
             .filter(|stop| stop.widget != from && stop.rect.contains_rect(start))
             .min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
     {
-        return Some(Next::Focus(under.widget));
+        return enter(under.widget, start).map(Next::Focus);
     }
     if let Some(area) = readable_area(scope, direction) {
         return Some(Next::Scroll(area));
@@ -188,8 +205,73 @@ pub(crate) fn find_next(
     if step.repeat {
         None
     } else {
-        other_end(scope, &stops, from, direction).map(Next::Focus)
+        let other_end = other_end(scope, &stops, from, direction)?;
+        enter(other_end, direction.opposite().last_edge(view(scope))).map(Next::Focus)
     }
+}
+
+/// Where the children of an area are in the window, to tell how far it scrolls.
+pub(crate) fn places_in(root: &RenderRoot, area: WidgetId) -> Vec<(WidgetId, Point)> {
+    let Some(area) = root.get_widget(area) else {
+        return Vec::new();
+    };
+    let place = |child: Node<'_>| (child.id(), child.ctx().to_window(Point::ORIGIN));
+    area.children().into_iter().map(place).collect()
+}
+
+/// Whether an area is at its end in this direction and showed nothing more by getting there, such
+/// as the padding below the last row of a list.
+///
+/// `before` is where its children were.
+pub(crate) fn ended_on_empty_space(
+    root: &RenderRoot,
+    area: WidgetId,
+    direction: FocusDirection,
+    before: &[(WidgetId, Point)],
+) -> bool {
+    let Some(widget) = root.get_widget(area) else {
+        return false;
+    };
+    if has_more(widget, direction) {
+        return false;
+    }
+    let moved = |(child, place): (WidgetId, Point)| {
+        let (_, before) = before.iter().find(|(id, _)| *id == child)?;
+        Some((place - *before).get_coord(direction.axis()).abs())
+    };
+    let moved = places_in(root, area).into_iter().filter_map(moved);
+    let moved = moved.fold(0.0, f64::max);
+    let edge = direction.last_edge(view(widget));
+    !shows_content(root, widget, direction.opposite().extend(edge, moved))
+}
+
+/// Whether any of this part of the window shows something in this widget to see or read.
+///
+/// A box that paints nothing is there for the space, and what one paints behind its content
+/// belongs to that.
+fn shows_content(root: &RenderRoot, widget: Node<'_>, part: Rect) -> bool {
+    let ctx = widget.ctx();
+    if ctx.is_stashed() || part.intersect(border_box_in_window(widget)).is_zero_area() {
+        return false;
+    }
+    let shows = |child| shows_content(root, child, part);
+    widget.children().into_iter().any(shows)
+        || (has_content(root, widget) && !holds_content(root, widget))
+}
+
+/// Whether there is something in this widget to see or read, wherever it is.
+fn has_content(root: &RenderRoot, widget: Node<'_>) -> bool {
+    match widget.accessibility_role() {
+        _ if widget.ctx().is_stashed() => false,
+        Role::ScrollBar => false,
+        role if role != Role::GenericContainer && widget.children().is_empty() => true,
+        _ => root.paints(widget.id()) || holds_content(root, widget),
+    }
+}
+
+fn holds_content(root: &RenderRoot, widget: Node<'_>) -> bool {
+    let mut children = widget.children().into_iter();
+    children.any(|child| has_content(root, child))
 }
 
 /// The ids from `widget` up to `within`, or up to the root of its subwindow.
@@ -245,50 +327,81 @@ fn other_end(
 /// One that only scrolls is passed over for the others, unless it has more to show.
 pub(crate) fn first_stop(root: &mut RenderRoot, within: WidgetId) -> Option<WidgetId> {
     let mut stops = Vec::new();
-    collect_stops(root.get_widget(within)?, None, &mut stops);
+    collect_stops(root.get_widget(within)?, None, None, &mut stops);
     let first = stops.first().map(|stop| stop.widget);
     first.or_else(|| find_first_focusable(root, &[], within, true))
 }
 
-fn shown_stops(root: &RenderRoot, scope: Node<'_>) -> Vec<Stop> {
-    let window = root.get_kurbo_size().to_rect();
-    let mut stops = Vec::new();
-    collect_stops(scope, Some(window), &mut stops);
-    stops
+/// As much of `rect` as is in `view`, or its nearest edge there if nothing is.
+fn move_into(rect: Rect, view: Rect) -> Rect {
+    let x = |x: f64| x.clamp(view.x0, view.x1);
+    let y = |y: f64| y.clamp(view.y0, view.y1);
+    Rect::new(x(rect.x0), y(rect.y0), x(rect.x1), y(rect.y1))
 }
 
 /// Collects the widgets from this one down that a direction can stop on, and that show in
 /// `within` if there is one.
 ///
 /// A widget that holds others is passed over for them, and one that only scrolls is a stop if it
-/// has more to show.
-fn collect_stops(widget: Node<'_>, within: Option<Rect>, stops: &mut Vec<Stop>) {
+/// has more to show, or a way in to the others if it can't take the focus itself.
+///
+/// `clip` is what the areas around it show, which are in the one that is searched.
+fn collect_stops(
+    widget: Node<'_>,
+    within: Option<Rect>,
+    clip: Option<Rect>,
+    stops: &mut Vec<Stop>,
+) {
     let ctx = widget.ctx();
     if ctx.is_stashed() || ctx.is_disabled() {
         return;
     }
     let len_before = stops.len();
-    let clip = ctx.clip_path().map(|_| view(widget));
-    let inside = within.map(|part| clip.map_or(part, |clip| clip.intersect(part)));
+    let view = ctx.clip_path().map(|_| view(widget));
+    let cut = |part: Option<Rect>| match (part, view) {
+        (Some(part), Some(view)) => Some(part.intersect(view)),
+        (part, view) => part.or(view),
+    };
     for child in widget.children() {
-        collect_stops(child, inside, stops);
+        collect_stops(child, within.and(cut(within)), cut(clip), stops);
     }
     let rect = border_box_in_window(widget);
-    let shows = within.is_none_or(|part| !part.intersect(rect).is_zero_area());
-    if stops.len() > len_before || !shows || !ctx.accepts_focus() {
+    let is_out_of_sight = within.is_some_and(|part| part.intersect(rect).is_zero_area());
+    if stops.len() > len_before || is_out_of_sight {
         return;
     }
-    let is_stop = match widget.accessibility_role() {
-        Role::ScrollBar => false,
-        Role::ScrollView => is_scrollable(widget),
-        _ => true,
+    let role = widget.accessibility_role();
+    let is_entrance = !ctx.accepts_focus();
+    let rect = clip.map_or(rect, |clip| clip.intersect(rect));
+    let rect = match role {
+        Role::ScrollBar => None,
+        // It leads to the stops in it that are out of sight.
+        _ if is_entrance => {
+            (is_scrollable(widget) && !stops_by_scrolling(widget).is_empty()).then_some(rect)
+        }
+        Role::ScrollView => is_scrollable(widget).then_some(rect),
+        _ => Some(rect),
     };
-    if is_stop {
+    if let Some(rect) = rect {
         stops.push(Stop {
             widget: widget.id(),
             rect,
+            is_area: is_entrance || role == Role::ScrollView,
         });
     }
+}
+
+/// The widgets in an area that a direction can stop on, wherever the area is scrolled to.
+fn stops_by_scrolling(area: Node<'_>) -> Vec<Stop> {
+    let shown_by_scrolling = FocusDirection::ALL
+        .into_iter()
+        .filter(|&direction| can_scroll(area, direction))
+        .fold(view(area), |shown, direction| direction.extend(shown, FAR));
+    let mut stops = Vec::new();
+    for child in area.children() {
+        collect_stops(child, Some(shown_by_scrolling), None, &mut stops);
+    }
+    stops
 }
 
 fn nearest(
@@ -330,14 +443,22 @@ fn can_scroll(widget: Node<'_>, direction: FocusDirection) -> bool {
 fn is_scrollable(widget: Node<'_>) -> bool {
     FocusDirection::ALL
         .iter()
-        .any(|&direction| can_scroll(widget, direction))
+        .any(|&direction| has_more(widget, direction))
+}
+
+/// Whether there is more in this direction than shows, if not all of it has come yet.
+fn has_more(widget: Node<'_>, direction: FocusDirection) -> bool {
+    matches!(
+        direction_use(widget, direction),
+        DirectionUse::Scroll | DirectionUse::AwaitMore
+    )
 }
 
 /// Whether anything that shows, from this widget down, would scroll along the direction's axis.
 fn has_hidden_content(widget: Node<'_>, direction: FocusDirection) -> bool {
     !widget.ctx().is_stashed()
-        && (can_scroll(widget, direction)
-            || can_scroll(widget, direction.opposite())
+        && (has_more(widget, direction)
+            || has_more(widget, direction.opposite())
             || widget
                 .children()
                 .into_iter()
@@ -351,7 +472,7 @@ fn readable_area(widget: Node<'_>, direction: FocusDirection) -> Option<WidgetId
     }
     if can_scroll(widget, direction) {
         let mut stops = Vec::new();
-        collect_stops(widget, None, &mut stops);
+        collect_stops(widget, None, None, &mut stops);
         if stops.is_empty() {
             return Some(widget.id());
         }
@@ -360,6 +481,56 @@ fn readable_area(widget: Node<'_>, direction: FocusDirection) -> Option<WidgetId
         .children()
         .into_iter()
         .find_map(|child| readable_area(child, direction))
+}
+
+/// The widget to stop on if `next` is the nearest: that one, unless it lies in a scrolling area,
+/// or is one, that is entered with this step.
+fn enter(
+    root: &RenderRoot,
+    next: WidgetId,
+    start: Rect,
+    direction: FocusDirection,
+    within: Option<WidgetId>,
+    left: &[WidgetId],
+) -> Option<WidgetId> {
+    let mut next = entered_area(root, next, within, left)
+        .and_then(|area| first_met(area, start, direction))
+        .unwrap_or(next);
+    loop {
+        let widget = root.get_widget(next)?;
+        if widget.ctx().accepts_focus() {
+            return Some(next);
+        }
+        next = first_met(widget, start, direction)?;
+    }
+}
+
+/// Goes to `stop`, or scrolls towards it if that is more than one step away, so that what lies
+/// before it can be read.
+fn approach(
+    root: &RenderRoot,
+    stop: WidgetId,
+    direction: FocusDirection,
+    within: Option<WidgetId>,
+) -> Option<Next> {
+    let along = |rect| Oriented::new(rect, direction).along;
+    let mut place = along(border_box_in_window(root.get_widget(stop)?)).start;
+    let mut distance = 0.0;
+    // The outermost area that hides it goes first, to show as much as it can of those within.
+    let mut hiding = None;
+    for id in path_within(root, stop, within)?.into_iter().skip(1) {
+        let area = root.get_widget(id)?;
+        let view = along(view(area));
+        if place > view.end && can_scroll(area, direction) {
+            distance += place - view.end;
+            place = view.end;
+            hiding = Some((id, scroll_step(view.end - view.start)));
+        }
+    }
+    Some(match hiding {
+        Some((area, step)) if distance >= step => Next::Scroll(area),
+        _ => Next::Focus(stop),
+    })
 }
 
 /// The outermost scrolling area that holds `next`, and none of the `left` widgets.
@@ -381,14 +552,7 @@ fn entered_area<'a>(
 /// The first stop to come to in an area that is entered in this direction, wherever it was
 /// scrolled to: from below, that is the last row of a list.
 fn first_met(area: Node<'_>, start: Rect, direction: FocusDirection) -> Option<WidgetId> {
-    let shown_by_scrolling = FocusDirection::ALL
-        .into_iter()
-        .filter(|&direction| can_scroll(area, direction))
-        .fold(view(area), |shown, direction| direction.extend(shown, FAR));
-    let mut stops = Vec::new();
-    for child in area.children() {
-        collect_stops(child, Some(shown_by_scrolling), &mut stops);
-    }
+    let stops = stops_by_scrolling(area);
     let first = stops
         .iter()
         .map(|stop| Oriented::new(stop.rect, direction).along.start)
