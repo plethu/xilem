@@ -213,6 +213,10 @@ pub struct VirtualScroll {
     items: BTreeMap<usize, WidgetPod<dyn Widget>>,
 
     anchor_index: usize,
+    /// Where layout places the anchor item, less than a device pixel from the start.
+    ///
+    /// With this a new anchor doesn't change how the items are rounded to device pixels.
+    anchor_position: f64,
     range_in_viewport: Range<usize>,
 
     start_at: f64,
@@ -238,6 +242,7 @@ impl std::fmt::Debug for VirtualScroll {
             .field("missed_actions_count", &self.missed_actions_count)
             .field("items", &self.items.keys().collect::<Vec<_>>())
             .field("anchor_index", &self.anchor_index)
+            .field("anchor_position", &self.anchor_position)
             .field("range_in_viewport", &self.range_in_viewport)
             .field("start_at", &self.start_at)
             .field("end_at", &self.end_at)
@@ -278,6 +283,7 @@ impl VirtualScroll {
             missed_actions_count: 0,
             items: BTreeMap::default(),
             anchor_index: initial_anchor,
+            anchor_position: 0.,
             range_in_viewport: initial_anchor..initial_anchor,
             start_at: 0.,
             end_at: 1.,
@@ -398,6 +404,17 @@ impl VirtualScroll {
 
     fn scroll_offset_from_anchor(&mut self) -> f64 {
         self.virtual_list.scroll_offset() - self.virtual_list.offset_of(self.anchor_index)
+    }
+
+    /// How far the items are moved from where layout puts them.
+    fn translation_along_axis(&mut self, content_length: f64) -> f64 {
+        let offset = self.scroll_offset_from_anchor() + self.anchor_position
+            - self.start_at * content_length;
+        if self.direction.is_reverse() {
+            content_length + offset
+        } else {
+            -offset
+        }
     }
 }
 
@@ -736,11 +753,13 @@ impl Widget for VirtualScroll {
 
     fn update(&mut self, ctx: &mut UpdateCtx<'_>, _props: &mut PropertiesMut<'_>, event: &Update) {
         if let Update::RequestPanToChild { rect: target, .. } = event {
-            let content_box_length = ctx.content_box().size().get_coord(self.direction.axis());
+            let view_length = ctx.content_box().size().get_coord(self.direction.axis());
             let target = target.get_coords(self.direction.axis());
-            let new_pos =
-                super::compute_pan_range(0.0..content_box_length, target.0..target.1).start;
-            self.virtual_list.scroll_by(new_pos);
+            let start = -self.translation_along_axis(view_length);
+            let new_start =
+                super::compute_pan_range(start..start + view_length, target.0..target.1).start;
+            self.virtual_list
+                .scroll_by(self.direction.appropriate(new_start - start));
             if self.needs_layout() {
                 ctx.request_layout();
             }
@@ -828,7 +847,15 @@ impl Widget for VirtualScroll {
             - self.virtual_list.viewport_extent())
         .max(0.0);
 
-        self.anchor_index = self.virtual_list.viewport_range().start;
+        // The length of an item that isn't loaded is a guess, so the others would move once it is.
+        let mut in_viewport = self.virtual_list.viewport_range();
+        let first = in_viewport.start;
+        self.anchor_index = in_viewport
+            .find(|idx| self.items.contains_key(idx))
+            .unwrap_or(first);
+        let to_new_anchor = self.virtual_list.offset_of(self.anchor_index) - offset_of_anchor;
+        let pixels = (self.anchor_position + to_new_anchor) * ctx.scale_factor();
+        self.anchor_position = (pixels - pixels.round()) / ctx.scale_factor();
 
         // We only send an updated request if the driver has actioned the previous request.
         if self.action_handled && self.active_range != self.virtual_list.materialized_range() {
@@ -845,7 +872,8 @@ impl Widget for VirtualScroll {
         let offset_of_anchor = self.virtual_list.offset_of(self.anchor_index);
         for (idx, child) in &mut self.items {
             if self.virtual_list.materialized_range().contains(idx) {
-                let pos = self.virtual_list.offset_of(*idx) - offset_of_anchor;
+                let pos =
+                    self.virtual_list.offset_of(*idx) - offset_of_anchor + self.anchor_position;
                 let placed_pos = if self.direction.is_reverse() {
                     -pos - self.virtual_list.extent_of(*idx)
                 } else {
@@ -860,24 +888,19 @@ impl Widget for VirtualScroll {
 
     fn compose(&mut self, ctx: &mut ComposeCtx<'_>) {
         let content_length = ctx.content_box().size().get_coord(self.direction.axis());
-        let offset = self.scroll_offset_from_anchor() - self.start_at * content_length;
-        let offset = if self.direction.is_reverse() {
-            content_length - self.direction.appropriate(offset)
-        } else {
-            -self.direction.appropriate(offset)
-        };
+        let offset = self.translation_along_axis(content_length);
         let mut translation = self.direction.axis().pack_vec2(offset, 0.);
         if !self.scrolling {
-            let last_idx = if self.direction.is_reverse() {
-                Some(0)
-            } else {
-                self.virtual_list.len().checked_sub(1)
-            };
-            let last = last_idx
-                .filter(|idx| self.active_range.contains(idx))
-                .and_then(|idx| self.items.get(&idx));
+            let mut ends = [Some(0), self.virtual_list.len().checked_sub(1)];
+            if self.direction.is_reverse() {
+                ends.reverse();
+            }
+            let [first, last] = ends.map(|idx| {
+                idx.filter(|idx| self.active_range.contains(idx))
+                    .and_then(|idx| self.items.get(&idx))
+            });
             // Rounded once for all of them, so that neighbors stay together.
-            translation = ctx.snap_scroll_translation(translation, last);
+            translation = ctx.snap_scroll_translation(translation, first, last);
         }
         for idx in self.active_range.clone() {
             if let Some(child) = self.items.get_mut(&idx) {
@@ -1022,13 +1045,16 @@ impl Widget for VirtualScroll {
 // --- MARK: TESTS
 #[cfg(test)]
 mod tests {
-    use crate::core::{Handled, NewWidget, Widget, WidgetId, WidgetMut};
+    use std::cell::RefCell;
+
+    use crate::core::{Handled, NewWidget, Widget, WidgetId, WidgetMut, WidgetTag};
     use crate::kurbo::Vec2;
     use crate::layout::AsUnit;
     use crate::parley::StyleProperty;
-    use crate::testing::{TestHarness, assert_render_snapshot};
+    use crate::properties::Dimensions;
+    use crate::testing::{TestHarness, TestHarnessParams, assert_render_snapshot};
     use crate::theme::test_property_set;
-    use crate::widgets::{Label, SizedBox};
+    use crate::widgets::{Button, Flex, Label, Portal, SizedBox};
 
     use super::*;
 
@@ -1272,6 +1298,358 @@ mod tests {
         assert_eq!(wheel(&mut harness, -1000.), Handled::Yes);
         assert_eq!(wheel(&mut harness, -30.), Handled::No);
         assert_eq!(wheel(&mut harness, 30.), Handled::Yes);
+    }
+
+    const ROWS: usize = 12;
+    const DIRECTIONS: [ScrollDirection; 2] =
+        [ScrollDirection::TopToBottom, ScrollDirection::BottomToTop];
+
+    /// A list of buttons of unlike heights, all of them loaded once it is driven.
+    fn list_of_buttons(direction: ScrollDirection) -> VirtualScroll {
+        VirtualScroll::new(0, ROWS)
+            .with_direction(direction)
+            .with_overscan(20., 20.)
+    }
+
+    fn row_height(idx: usize) -> f64 {
+        [20., 27.3, 34.][idx % 3]
+    }
+
+    /// Loads what `make_row` returns for each row that `list` asks for, and removes the others.
+    fn drive_list(
+        harness: &mut TestHarness<impl Widget>,
+        list: WidgetTag<VirtualScroll>,
+        make_row: impl Fn(usize) -> NewWidget<dyn Widget>,
+    ) {
+        while let Some((action, _)) = harness.pop_action::<VirtualScrollAction>() {
+            let VirtualScrollAction::Fetch(action) = action else {
+                continue;
+            };
+            harness.edit_widget(list, |mut scroll| {
+                VirtualScroll::will_handle_action(&mut scroll, &action);
+                for idx in action.old_active.clone() {
+                    if !action.target.contains(&idx) {
+                        VirtualScroll::remove_child(&mut scroll, idx);
+                    }
+                }
+                for idx in action.target {
+                    if !action.old_active.contains(&idx) {
+                        VirtualScroll::add_child(&mut scroll, idx, make_row(idx));
+                    }
+                }
+            });
+        }
+    }
+
+    /// Focuses each of the controls, down, up and in leaps, and checks that it shows with room
+    /// around it in a window of this height.
+    fn focus_each(
+        harness: &mut TestHarness<impl Widget>,
+        controls: &[WidgetTag<Button>],
+        height: u32,
+    ) {
+        const ROOM: f64 = 8.;
+        // The window and each edge are rounded to device pixels.
+        const ROUNDING: f64 = 1.5;
+        let height = f64::from(height);
+        let count = controls.len();
+        let down = 0..count;
+        let up = (0..count).rev();
+        let leaps = (0..count).map(|index| index * 5 % count);
+        for index in down.chain(up).chain(leaps) {
+            let id = harness.get_widget(controls[index]).id();
+            harness.process_access_event(accesskit::ActionRequest {
+                action: accesskit::Action::Focus,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node: id.to_raw().into(),
+                data: None,
+            });
+            let Range { start: y0, end: y1 } = drawn_at(harness, id);
+            // At either end of the content there is less room.
+            let row = index / (count / ROWS);
+            let room = if row == 0 || row == ROWS - 1 {
+                0.
+            } else {
+                ROOM
+            };
+            assert!(
+                y0 >= room - ROUNDING && y1 <= height - room + ROUNDING,
+                "{index} from {y0} to {y1} in {height}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_focused_row_shows_whole_wherever_the_list_is() {
+        const HEIGHT: u32 = 95;
+        for direction in DIRECTIONS {
+            for scale in [1., 1.25, 1.5] {
+                let list = WidgetTag::unique();
+                let buttons = [(); ROWS].map(|_| WidgetTag::unique());
+                let make_row = |idx: usize| {
+                    let size = Dimensions::fixed(60.px(), row_height(idx).px());
+                    let button = Button::with_text("go").prepare().with_tag(buttons[idx]);
+                    button.with_props(size).erased()
+                };
+                let widget = list_of_buttons(direction).prepare().with_tag(list);
+                let params = TestHarnessParams::default()
+                    .with_size((100, HEIGHT))
+                    .with_scale(scale);
+                let mut harness = TestHarness::create_with(test_property_set(), widget, params);
+                drive_list(&mut harness, list, make_row);
+                focus_each(&mut harness, &buttons, HEIGHT);
+            }
+        }
+    }
+
+    /// Where the widget is drawn in the window, from its top to its bottom.
+    fn drawn_at(harness: &TestHarness<impl Widget>, id: WidgetId) -> Range<f64> {
+        let widget = harness.get_widget_with_id(id);
+        let ctx = widget.ctx();
+        let rect = ctx.window_transform().transform_rect_bbox(ctx.border_box());
+        rect.y0..rect.y1
+    }
+
+    #[test]
+    fn rows_that_load_before_a_focused_one_dont_move_it_out_of_sight() {
+        const HEIGHT: u32 = 130;
+        const START: usize = 30;
+        for direction in DIRECTIONS {
+            let list = WidgetTag::unique();
+            let loaded = RefCell::new(BTreeMap::new());
+            let make_row = |idx: usize| {
+                let size = Dimensions::fixed(60.px(), [36., 41.3, 47., 61.][idx % 4].px());
+                let button = Button::with_text("go").prepare().with_props(size);
+                loaded.borrow_mut().insert(idx, button.id());
+                button.erased()
+            };
+            // Little more than what shows is loaded.
+            let widget = VirtualScroll::new(START, 2 * START)
+                .with_direction(direction)
+                .with_overscan(0.2, 0.2);
+            let widget = widget.prepare().with_tag(list);
+            let mut harness =
+                TestHarness::create_with_size(test_property_set(), widget, (100, HEIGHT));
+            drive_list(&mut harness, list, make_row);
+            for _ in 0..START {
+                let (idx, first) = loaded
+                    .borrow()
+                    .first_key_value()
+                    .map(|(i, id)| (*i, *id))
+                    .unwrap();
+                harness.process_access_event(accesskit::ActionRequest {
+                    action: accesskit::Action::Focus,
+                    target_tree: accesskit::TreeId::ROOT,
+                    target_node: first.to_raw().into(),
+                    data: None,
+                });
+                drive_list(&mut harness, list, make_row);
+                let drawn = drawn_at(&harness, first);
+                assert!(
+                    drawn.start >= -1. && drawn.end <= f64::from(HEIGHT) + 1.,
+                    "{idx} at {drawn:?}"
+                );
+            }
+            // Each of them had the one before it loaded.
+            assert_eq!(loaded.borrow().first_key_value().unwrap().0, &0);
+        }
+    }
+
+    #[test]
+    fn a_row_is_scrolled_to_by_whole_pixels() {
+        const HEIGHT: u32 = 95;
+        for direction in DIRECTIONS {
+            for scale in [1., 1.25, 1.5] {
+                let list = WidgetTag::unique();
+                let buttons = [(); ROWS].map(|_| WidgetTag::unique());
+                let make_row = |idx: usize| {
+                    let size = Dimensions::fixed(60.px(), row_height(idx).px());
+                    let button = Button::with_text("go").prepare().with_tag(buttons[idx]);
+                    button.with_props(size).erased()
+                };
+                let widget = list_of_buttons(direction).prepare().with_tag(list);
+                let params = TestHarnessParams::default()
+                    .with_size((100, HEIGHT))
+                    .with_scale(scale);
+                let mut harness = TestHarness::create_with(test_property_set(), widget, params);
+                drive_list(&mut harness, list, make_row);
+                for scroll_by in [0.3, 0.6, 7.4, 31.7, 58.2] {
+                    for tag in buttons {
+                        harness.mouse_move((10., 10.));
+                        harness.mouse_wheel(Vec2::new(0., scroll_by));
+                        harness.scroll_into_view(tag);
+                        let drawn = drawn_at(&harness, harness.get_widget(tag).id());
+                        let view = drawn_at(&harness, harness.get_widget(list).id());
+                        assert!(
+                            drawn.start > view.start - 1e-6 && drawn.end < view.end + 1e-6,
+                            "{drawn:?} in {view:?} at {scale}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_list_scrolled_to_an_end_shows_its_edge_at_the_edge_of_the_view() {
+        for direction in [
+            ScrollDirection::TopToBottom,
+            ScrollDirection::BottomToTop,
+            ScrollDirection::LeftToRight,
+            ScrollDirection::RightToLeft,
+        ] {
+            let axis = direction.axis();
+            let size: Size = axis.pack_size(131., 90.);
+            for scale in [1., 1.25, 1.5] {
+                let list = WidgetTag::unique();
+                let loaded = RefCell::new(BTreeMap::new());
+                let make_row = |idx: usize| {
+                    let (width, height) = axis.pack_xy([36., 41.5, 47., 61.][idx % 4], 60.);
+                    let row = SizedBox::empty().size(width.px(), height.px()).prepare();
+                    loaded.borrow_mut().insert(idx, row.id());
+                    row.erased()
+                };
+                // Little more than what shows is loaded.
+                let widget = VirtualScroll::new(ROWS, 2 * ROWS)
+                    .with_direction(direction)
+                    .with_overscan(0.2, 0.2);
+                let params = TestHarnessParams::default()
+                    .with_size((size.width as u32, size.height as u32))
+                    .with_scale(scale);
+                let widget = widget.prepare().with_tag(list);
+                let mut harness = TestHarness::create_with(test_property_set(), widget, params);
+                drive_list(&mut harness, list, make_row);
+
+                let (mut first, mut last) = (0, 2 * ROWS - 1);
+                if direction.is_reverse() {
+                    std::mem::swap(&mut first, &mut last);
+                }
+                let edges = |harness: &TestHarness<_>, id: WidgetId| {
+                    let widget = harness.get_widget_with_id(id);
+                    let ctx = widget.ctx();
+                    let rect = ctx.window_transform().transform_rect_bbox(ctx.border_box());
+                    rect.get_coords(axis)
+                };
+                for step in 0..10 {
+                    // To one end and then to the other, past rows of which only the mean length
+                    // is known.
+                    for toward in [1., -1.] {
+                        for delta in [37.3 * f64::from(step)].into_iter().chain([200.; 2 * ROWS]) {
+                            harness.mouse_move((10., 10.));
+                            harness.mouse_wheel(axis.pack_vec2(toward * delta, 0.));
+                            drive_list(&mut harness, list, make_row);
+                        }
+                        let view = edges(&harness, harness.get_widget(list).id());
+                        let gap = if toward > 0. {
+                            edges(&harness, loaded.borrow()[&first]).0 - view.0
+                        } else {
+                            edges(&harness, loaded.borrow()[&last]).1 - view.1
+                        };
+                        assert!(
+                            gap.abs() < 1e-6,
+                            "{gap} at {scale}, {direction:?}, step {step}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_list_begins_where_it_is_told_to() {
+        const HEIGHT: u32 = 100;
+        for (direction, expected) in [
+            (ScrollDirection::TopToBottom, 20.0..40.),
+            (ScrollDirection::BottomToTop, 60.0..80.),
+        ] {
+            let list = WidgetTag::unique();
+            let first = WidgetTag::unique();
+            let make_row = |idx: usize| {
+                let row = SizedBox::empty().size(60.px(), 20.px()).prepare();
+                let row = if idx == 0 { row.with_tag(first) } else { row };
+                row.erased()
+            };
+            let widget = list_of_buttons(direction).with_start_end(0.2, 0.9);
+            let widget = widget.prepare().with_tag(list);
+            let mut harness =
+                TestHarness::create_with_size(test_property_set(), widget, (100, HEIGHT));
+            drive_list(&mut harness, list, make_row);
+            let first = harness.get_widget(first).id();
+            assert_eq!(drawn_at(&harness, first), expected);
+
+            // It is in sight already, so this moves nothing.
+            harness.process_access_event(accesskit::ActionRequest {
+                action: accesskit::Action::ScrollIntoView,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node: first.to_raw().into(),
+                data: None,
+            });
+            assert_eq!(drawn_at(&harness, first), expected);
+        }
+    }
+
+    #[test]
+    fn a_focused_row_shows_in_the_view_around_the_list() {
+        for (list_height, height) in [(95., 70), (95., 100), (80., 160)] {
+            for direction in DIRECTIONS {
+                for scale in [1., 1.25, 1.5] {
+                    let list = WidgetTag::unique();
+                    let buttons = [(); ROWS].map(|_| WidgetTag::unique());
+                    let make_row = |idx: usize| {
+                        let size = Dimensions::fixed(60.px(), row_height(idx).px());
+                        let button = Button::with_text("go").prepare().with_tag(buttons[idx]);
+                        button.with_props(size).erased()
+                    };
+                    let block = |height: f64| SizedBox::empty().height(height.px()).prepare();
+                    let content = Flex::column()
+                        .with_fixed(block(130.3))
+                        .with_fixed(
+                            list_of_buttons(direction)
+                                .prepare()
+                                .with_tag(list)
+                                .with_props(Dimensions::fixed(80.px(), list_height.px())),
+                        )
+                        .with_fixed(block(170.));
+                    let widget = Portal::new(content.prepare()).prepare();
+                    let params = TestHarnessParams::default()
+                        .with_size((100, height))
+                        .with_scale(scale);
+                    let mut harness = TestHarness::create_with(test_property_set(), widget, params);
+                    drive_list(&mut harness, list, make_row);
+                    focus_each(&mut harness, &buttons, height);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_focused_control_in_a_view_in_a_row_shows() {
+        const HEIGHT: u32 = 120;
+        const IN_ROW: usize = 3;
+        for direction in DIRECTIONS {
+            for scale in [1., 1.25, 1.5] {
+                let list = WidgetTag::unique();
+                let buttons = [(); IN_ROW * ROWS].map(|_| WidgetTag::unique());
+                let make_row = |idx: usize| {
+                    let mut content = Flex::column();
+                    for tag in &buttons[idx * IN_ROW..][..IN_ROW] {
+                        let size = Dimensions::fixed(60.px(), row_height(idx).px());
+                        let button = Button::with_text("go").prepare().with_tag(*tag);
+                        content = content.with_fixed(button.with_props(size));
+                    }
+                    let size = Dimensions::fixed(80.px(), (row_height(idx) + 25.).px());
+                    let row = Portal::new(content.prepare()).prepare();
+                    row.with_props(size).erased()
+                };
+                let widget = list_of_buttons(direction).prepare().with_tag(list);
+                let params = TestHarnessParams::default()
+                    .with_size((100, HEIGHT))
+                    .with_scale(scale);
+                let mut harness = TestHarness::create_with(test_property_set(), widget, params);
+                drive_list(&mut harness, list, make_row);
+                focus_each(&mut harness, &buttons, HEIGHT);
+            }
+        }
     }
 
     /// Handles a fetch action by loading squares with 20 pixel long sides.

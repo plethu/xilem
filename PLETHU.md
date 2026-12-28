@@ -116,6 +116,11 @@ scrolling, has configurable overscan, and scrolls an item into view by understor
 enclosing `Portal`. Children outside the loaded range are stashed before removal, which fixes a
 panic when a list is laid out again after scrolling far.
 
+A descendant that asks to be scrolled to shows whole wherever the list is, in each direction.
+Upstream forgets how far the list is into its first row, and scrolls a reversed list the wrong way.
+Rows that load before it don't move it: a list keeps its place by the first row in view that is
+loaded, and keeps how that row is rounded to device pixels.
+
 ## Layout
 
 `FlexBasis::Length` gives a flex child a fixed basis. `FlexParams::with_shrink` gives up main-axis
@@ -148,8 +153,8 @@ Around it:
 - Borders are a whole number of device pixels wide, in layout too, so a child can't cover its parent's
   border. Padding takes up the difference (`BorderWidth::snapped_with_padding`), so labels line up
   whatever borders are around them.
-- Rows that a `VirtualScroll` moves together are rounded together
-  (`ComposeCtx::snap_scroll_translation`).
+- Rows that a `VirtualScroll` moves together are rounded together, and its first and last row end at
+  the edges of the view (`ComposeCtx::snap_scroll_translation`).
 - `PaintCtx::snap_rect`, `snap_edges` and `snap_outline` put what a widget paints itself on device
   pixels. Masonry's own widgets use them.
 
