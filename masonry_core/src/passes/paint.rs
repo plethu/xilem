@@ -10,7 +10,7 @@ use tree_arena::ArenaMut;
 
 use crate::app::{
     DamageTracker, PaintGeometry, RenderRoot, RenderRootState, SLOTS, SlotChange, VisualLayer,
-    VisualLayerKind, VisualLayerPlan, clip_to, hash_child, scene_bounds,
+    VisualLayerKind, VisualLayerPlan, clamp_to, hash_child, scene_bounds,
 };
 use crate::core::{
     DefaultProperties, PaintCtx, PropertiesRef, PropertyArena, Widget, WidgetArenaNode, WidgetId,
@@ -116,11 +116,10 @@ fn paint_widget(
     let border_box_to_window_transform =
         layer.layer_to_window_transform * border_box_to_layer_transform;
     let inner_clip = match state.clip_path {
-        Some(clip_path) => clip_to(
+        Some(clip_path) => clamp_to(
             border_box_to_window_transform.transform_rect_bbox(clip_path),
             clip,
-        )
-        .unwrap_or(Rect::ZERO),
+        ),
         None => clip,
     };
     let geometry = PaintGeometry {

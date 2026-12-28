@@ -21,6 +21,7 @@ pub use tracing_backend::{
 pub use visual_layers::{VisualLayer, VisualLayerKind, VisualLayerPlan};
 
 pub(crate) use damage::{
-    DamageTracker, PaintGeometry, PaintRecord, SLOTS, SlotChange, clip_to, hash_child, scene_bounds,
+    DamageTracker, PaintGeometry, PaintRecord, SLOTS, SlotChange, clamp_to, hash_child,
+    scene_bounds,
 };
 pub(crate) use render_root::{MutateCallback, RenderRootState};

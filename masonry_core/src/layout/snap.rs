@@ -71,6 +71,15 @@ impl PixelGrid {
         Rect::from_points(corner(rect.origin()), corner(Point::new(rect.x1, rect.y1)))
     }
 
+    /// The smallest rectangle of whole pixels around `rect`, measured in pixels.
+    ///
+    /// It is empty for a line between two pixels.
+    pub(crate) fn pixels_around(self, rect: Rect) -> Rect {
+        let first = |edge: f64| (edge * self.pixels_per_unit + TOLERANCE).floor();
+        let end = |edge: f64| (edge * self.pixels_per_unit - TOLERANCE).ceil();
+        Rect::new(first(rect.x0), first(rect.y0), end(rect.x1), end(rect.y1))
+    }
+
     /// How far the edges of `rect` are from the whole pixels inside of it.
     pub(crate) fn insets_to_whole(self, rect: Rect) -> Insets {
         let after = |edge: f64| {
