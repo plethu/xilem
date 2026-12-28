@@ -8,9 +8,12 @@
 
 use kurbo::{Affine, Join, Rect, Stroke, Vec2};
 use peniko::{Compose, FontData};
-use skrifa::instance::{LocationRef, Size};
-use skrifa::metrics::{BoundingBox, GlyphMetrics};
+use skrifa::instance::{LocationRef, NormalizedCoord, Size};
+use skrifa::outline::{DrawSettings, OutlineGlyphCollection};
 use skrifa::raw::TableProvider as _;
+use skrifa::raw::model::pen::ControlBoundsPen;
+use skrifa::raw::tables::glyf::Glyf;
+use skrifa::raw::tables::loca::Loca;
 use skrifa::{FontRef, GlyphId, MetadataProvider as _};
 
 use crate::imaging::record::Glyph;
@@ -50,6 +53,7 @@ pub(super) struct GlyphRunShape<'a> {
     pub(super) glyph_transform: Option<Affine>,
     pub(super) font_size: f32,
     pub(super) font_embolden: Vec2,
+    pub(super) normalized_coords: &'a [i16],
     pub(super) style: GlyphStyle<&'a Stroke>,
 }
 
@@ -58,7 +62,7 @@ pub(super) fn glyph_run_bounds(
     run: &GlyphRunShape<'_>,
     glyphs: impl IntoIterator<Item = Glyph>,
 ) -> Option<Rect> {
-    let boxes = GlyphBoxes::new(run.font, run.font_size);
+    let boxes = GlyphBoxes::new(run.font, run.font_size, run.normalized_coords);
     let embolden = run.font_embolden.x.abs().max(run.font_embolden.y.abs());
     let stroke = match run.style {
         GlyphStyle::Fill => 0.0,
@@ -80,57 +84,115 @@ pub(super) fn glyph_run_bounds(
 
 /// Conservative boxes around the origins of a font's glyphs.
 struct GlyphBoxes<'a> {
-    /// Fits every glyph, unless there are `metrics`.
+    /// Fits every glyph whose own bounds aren't looked up.
     any: Rect,
-    /// Of a font that has larger glyphs, if they are quick to look up.
-    metrics: Option<GlyphMetrics<'a>>,
+    /// Where to look them up, in a font that has glyphs larger than most.
+    own: Option<OwnBounds<'a>>,
+}
+
+/// Where the bounds of each glyph of a font are found.
+enum OwnBounds<'a> {
+    /// Beside its outline, for the font's default variation.
+    Stored {
+        loca: Loca<'a>,
+        glyf: Glyf<'a>,
+        /// The size of one of the font's units.
+        scale: f64,
+    },
+    /// From the outline itself, for any other variation.
+    Outline {
+        outlines: OutlineGlyphCollection<'a>,
+        size: Size,
+        variation: Vec<NormalizedCoord>,
+    },
 }
 
 impl<'a> GlyphBoxes<'a> {
     /// Without a look at its glyphs, a font is assumed to have none that reach further than two
     /// ems above their origins, one below, one to the left and three to the right, unless it
     /// says that they do. Bitmaps aren't in what it says.
-    fn new(font: &'a FontData, font_size: f32) -> Self {
+    fn new(font: &'a FontData, font_size: f32, variation: &[i16]) -> Self {
         let em = f64::from(font_size).abs().max(1.0);
         let any = Rect::new(-em, -2.0 * em, 3.0 * em, em);
-        let assumed = Self { any, metrics: None };
+        let assumed = Self { any, own: None };
         let Ok(font) = FontRef::from_index(font.data.as_ref(), font.index) else {
             return assumed;
         };
-        let size = Size::new(font_size);
-        let Some(all) = font.metrics(size, LocationRef::default()).bounds else {
+        let Ok(head) = font.head() else {
             return assumed;
         };
-        let larger = any.union(glyph_rect(all));
+        // This is for each run, so it doesn't take the font's other metrics.
+        let scale = f64::from(font_size) / f64::from(head.units_per_em().max(1));
+        let all = [head.x_min(), head.y_min(), head.x_max(), head.y_max()];
+        let larger = any.union(stored_rect(all, scale));
         if larger == any {
             return assumed;
         }
-        // One glyph can be many times as wide as the others. Only this kind of outline has its
-        // bounds beside it, and variations change those.
-        if font.glyf().is_ok() && font.gvar().is_err() {
-            let metrics = Some(font.glyph_metrics(size, LocationRef::default()));
-            return Self { any, metrics };
-        }
+        // One glyph can be many times as wide as the others.
+        let own = if variation.iter().any(|coord| *coord != 0) {
+            OwnBounds::Outline {
+                outlines: font.outline_glyphs(),
+                size: Size::new(font_size),
+                variation: variation
+                    .iter()
+                    .map(|coord| NormalizedCoord::from_bits(*coord))
+                    .collect(),
+            }
+        } else if let (Ok(loca), Ok(glyf)) = (font.loca(None), font.glyf()) {
+            OwnBounds::Stored { loca, glyf, scale }
+        } else {
+            // PostScript outlines have no bounds beside them.
+            return Self {
+                any: larger,
+                ..assumed
+            };
+        };
         Self {
-            any: larger,
-            ..assumed
+            any,
+            own: Some(own),
         }
     }
 
     fn get(&self, glyph: u32) -> Rect {
-        let metrics = self.metrics.as_ref();
-        let own = metrics.and_then(|metrics| metrics.bounds(GlyphId::new(glyph)));
-        own.map_or(self.any, |own| self.any.union(glyph_rect(own)))
+        let own = self.own.as_ref();
+        let own = own.and_then(|own| own.get(GlyphId::new(glyph)));
+        own.map_or(self.any, |own| self.any.union(own))
     }
 }
 
-/// The rectangle of a font's bounds, whose y-axis points up, and a pixel around it for hinting.
-fn glyph_rect(bounds: BoundingBox) -> Rect {
-    Rect::new(
-        bounds.x_min.into(),
-        (-bounds.y_max).into(),
-        bounds.x_max.into(),
-        (-bounds.y_min).into(),
-    )
-    .inflate(1.0, 1.0)
+impl OwnBounds<'_> {
+    /// `None` if the glyph has no outline.
+    fn get(&self, glyph: GlyphId) -> Option<Rect> {
+        match self {
+            Self::Stored { loca, glyf, scale } => {
+                let glyph = loca.get_glyf(glyph, glyf).ok()??;
+                let bounds = [glyph.x_min(), glyph.y_min(), glyph.x_max(), glyph.y_max()];
+                Some(stored_rect(bounds, *scale))
+            }
+            Self::Outline {
+                outlines,
+                size,
+                variation,
+            } => {
+                let mut pen = ControlBoundsPen::new();
+                let settings = DrawSettings::unhinted(*size, LocationRef::new(variation));
+                outlines.get(glyph)?.draw(settings, &mut pen).ok()?;
+                let bounds = pen.bounding_box()?;
+                let bounds = [bounds.x_min, bounds.y_min, bounds.x_max, bounds.y_max];
+                Some(glyph_rect(bounds.map(f64::from)))
+            }
+        }
+    }
+}
+
+/// The rectangle of bounds in a font's units, of this size each.
+fn stored_rect(bounds: [i16; 4], scale: f64) -> Rect {
+    glyph_rect(bounds.map(|along| f64::from(along) * scale))
+}
+
+/// The rectangle of a glyph's bounds, whose y-axis points up, and a pixel around it for hinting.
+fn glyph_rect([left, bottom, right, top]: [f64; 4]) -> Rect {
+    Rect::new(left, -top, right, -bottom)
+        .abs()
+        .inflate(1.0, 1.0)
 }

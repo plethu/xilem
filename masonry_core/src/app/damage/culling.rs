@@ -139,6 +139,7 @@ impl PaintSink for CullingSink<'_> {
             glyph_transform: draw.glyph_transform,
             font_size: draw.font_size,
             font_embolden: draw.font_embolden,
+            normalized_coords: draw.normalized_coords,
             style: draw.style,
         };
         if self.keep(draw.composite, || {

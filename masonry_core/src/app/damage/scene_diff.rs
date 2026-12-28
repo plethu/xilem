@@ -67,6 +67,7 @@ fn draw_bounds(draw: &Draw) -> Option<Rect> {
                     glyph_transform: run.glyph_transform,
                     font_size: run.font_size,
                     font_embolden: run.font_embolden,
+                    normalized_coords: &run.normalized_coords,
                     style: run.style.as_ref(),
                 };
                 glyph_run_bounds(&shape, run.glyphs.iter().copied())
