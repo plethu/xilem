@@ -257,6 +257,9 @@ impl std::fmt::Debug for VirtualScroll {
 
 const DEFAULT_MEAN_ITEM_LENGTH: f64 = 180.;
 
+/// After how many frames that were drawn without an answer a request counts as lost.
+const MANY_MISSED: u32 = 11;
+
 // --- MARK: BUILDERS
 impl VirtualScroll {
     /// Creates a new virtual scrolling list.
@@ -857,8 +860,11 @@ impl Widget for VirtualScroll {
         let pixels = (self.anchor_position + to_new_anchor) * ctx.scale_factor();
         self.anchor_position = (pixels - pixels.round()) / ctx.scale_factor();
 
-        // We only send an updated request if the driver has actioned the previous request.
-        if self.action_handled && self.active_range != self.virtual_list.materialized_range() {
+        // We only send an updated request if the driver has actioned the previous request, or seems
+        // to have lost it.
+        if (self.action_handled || self.missed_actions_count >= MANY_MISSED)
+            && self.active_range != self.virtual_list.materialized_range()
+        {
             ctx.submit_action::<VirtualScrollAction>(VirtualScrollAction::Fetch(
                 VirtualScrollFetchAction {
                     old_active: self.active_range.clone(),
@@ -933,15 +939,13 @@ impl Widget for VirtualScroll {
                     Maybe your driver only handles one action at a time?"
                 );
             }
-            if self.missed_actions_count > 10 {
-                debug_panic!(
-                    "VirtualScroll's action is being missed repeatedly being handled.\n\
+            self.missed_actions_count = self.missed_actions_count.saturating_add(1);
+            if self.missed_actions_count == MANY_MISSED {
+                tracing::error!(
+                    "VirtualScroll's action is being missed repeatedly, and is sent again.\n\
                     Note that to handle an action, you must call `VirtualScroll::will_handle_action` with the action."
                 );
-                // In release mode, re-send the action, which will hopefully get things unstuck.
-                self.action_handled = true;
             }
-            self.missed_actions_count += 1;
         }
     }
 
@@ -1022,13 +1026,18 @@ impl Widget for VirtualScroll {
 
     fn direction_use(&self, _ctx: &QueryCtx<'_>, direction: FocusDirection) -> DirectionUse {
         let offset = self.virtual_list.scroll_offset();
-        let hidden = if direction.is_forward() != self.direction.is_reverse() {
-            self.max_scroll_offset - offset
+        let last = self.virtual_list.len().saturating_sub(1);
+        let (hidden, end) = if direction.is_forward() != self.direction.is_reverse() {
+            (self.max_scroll_offset - offset, last)
         } else {
-            offset
+            (offset, 0)
         };
-        if direction.axis() == self.direction.axis() && hidden > MIN_HIDDEN {
+        if direction.axis() != self.direction.axis() {
+            DirectionUse::MoveFocus
+        } else if hidden > MIN_HIDDEN {
             DirectionUse::Scroll
+        } else if !self.action_handled && !self.items.contains_key(&end) {
+            DirectionUse::AwaitMore
         } else {
             DirectionUse::MoveFocus
         }
@@ -1097,6 +1106,25 @@ mod tests {
         harness.mouse_wheel(Vec2 { x: 0., y: 25. });
         drive_to_fixpoint(&mut harness, virtual_scroll_id, driver);
         assert_render_snapshot!(harness, "virtual_scroll_scrolled");
+    }
+
+    #[test]
+    fn a_request_that_is_not_answered_is_sent_again() {
+        let list = VirtualScroll::new(0, 100).prepare();
+        let mut harness = TestHarness::create_with_size(test_property_set(), list, (100, 200));
+        let mut requests = |frames| {
+            for _ in 0..frames {
+                harness.edit_root_widget(|mut list| list.ctx.request_render());
+                let _ = harness.redraw();
+            }
+            harness.edit_root_widget(|mut list| list.ctx.request_layout());
+            let actions = std::iter::from_fn(|| harness.pop_action::<VirtualScrollAction>());
+            let is_request =
+                |action: &VirtualScrollAction| matches!(action, VirtualScrollAction::Fetch(_));
+            actions.filter(|(action, _)| is_request(action)).count()
+        };
+        assert_eq!([requests(1), requests(1)], [1, 0]);
+        assert_eq!(requests(MANY_MISSED), 1);
     }
 
     #[test]

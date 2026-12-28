@@ -7,9 +7,12 @@ Linebender could take it, or it belongs in the app that needs it. Each theme goe
 covers it and the apps' checks pass without it.
 
 Recite's Writer, cuebook's lab and dapple's lab pin revisions of `main`. `masonry_winit` takes
-[plethu/copypasta](https://github.com/plethu/copypasta) by revision. Apps patch `accesskit`,
-`accesskit_consumer`, `accesskit_atspi_common` and `accesskit_unix` from
-[plethu/accesskit](https://github.com/plethu/accesskit)'s `main`.
+[plethu/copypasta](https://github.com/plethu/copypasta) by revision.
+
+All of AccessKit comes from [plethu/accesskit](https://github.com/plethu/accesskit) by revision, so
+an app gets that fork's changes without a patch of its own. An app that names an AccessKit crate
+itself names it by the same address and `rev`, with all 40 digits. cargo takes a shorter `rev`, or a
+`branch`, for another source, even at the same commit, and the types of the two don't match.
 
 ## Host and platform
 
@@ -121,6 +124,9 @@ Upstream forgets how far the list is into its first row, and scrolls a reversed 
 Rows that load before it don't move it: a list keeps its place by the first row in view that is
 loaded, and keeps how that row is rounded to device pixels.
 
+A list whose host hasn't answered a request for rows after some frames logs an error and asks again,
+in every build. Upstream panics in a debug build, which a host that is only slow meets too.
+
 ## Layout
 
 `FlexBasis::Length` gives a flex child a fixed basis. `FlexParams::with_shrink` gives up main-axis
@@ -216,13 +222,21 @@ remote or arrow keys (#38). It goes to the nearest widget that way, preferring o
 goes through a scrolling area before leaving it, and scrolls what has nothing to stop on. The
 `FocusOutcome` says whether the focus moved, something scrolled, the focused widget kept the
 direction for itself, or nothing lay that way, so a host can let the last go on to whatever else
-listens.
+listens. If all that is left to scroll to is empty space, such as the padding below the last row of
+a list, the same step goes on to what is past it; text there gets a step of its own. An area that
+can't take the focus itself is entered even if its controls are all scrolled out of sight, after
+scrolling step by step through what lies before them. A held direction stops at the end of a
+`VirtualScroll` that waits for more rows, however long that takes, and a new press leaves it, as they
+may never come. In a view that is lower than a step, an arrow scrolls by less, so that no line of
+text is passed over. For a step from one list to another or to what is beside it, a control counts by
+the part of it that shows.
 
 `Widget::direction_use` says what a widget does with a direction as it is now: nothing, by default;
 a slider, step input, split or scroll bar keeps its axis until it reaches the end; a `Portal` or
-`VirtualScroll` scrolls. A widget that keeps a direction gets it as an arrow key. Holding a direction
-down stops at a widget that would keep it, so passing over a slider doesn't change it. From the end
-of its range a slider only lets the focus go to something beside it, and otherwise has it stay.
+`VirtualScroll` scrolls, or awaits more. A widget that keeps a direction gets it as an arrow key.
+Holding a direction down stops at a widget that would keep it, so passing over a slider doesn't
+change it. From the end of its range a slider only lets the focus go to something beside it, and
+otherwise has it stay.
 
 `VirtualScroll` handles its arrow keys and scroll actions only when they move it, along its own axis
 (#39), and `Slider`, `Split` and `StepInput` mark the keys they act on as handled (#32).
