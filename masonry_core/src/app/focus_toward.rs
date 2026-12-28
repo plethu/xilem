@@ -99,10 +99,17 @@ impl FocusOutcome {
 
 type Node<'a> = WidgetRef<'a, dyn Widget>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Next {
     Focus(WidgetId),
     Scroll(WidgetId),
+    /// Scroll `area` until it shows `part` of the widget `inner` in it.
+    Show {
+        area: WidgetId,
+        inner: WidgetId,
+        /// In the border-box space of `inner`.
+        part: Rect,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -166,7 +173,11 @@ pub(crate) fn find_next(
             return approach(next, start);
         }
         if scrolls {
-            return (!beside_only).then(|| Next::Scroll(area.id()));
+            return if beside_only {
+                None
+            } else {
+                scroll(root, area, direction, within)
+            };
         }
         if step.repeat && direction_use(area, direction) == DirectionUse::AwaitMore {
             return None;
@@ -200,7 +211,7 @@ pub(crate) fn find_next(
         return enter(under.widget, start).map(Next::Focus);
     }
     if let Some(area) = readable_area(scope, direction) {
-        return Some(Next::Scroll(area));
+        return scroll(root, area, direction, within);
     }
     if step.repeat {
         None
@@ -466,7 +477,7 @@ fn has_hidden_content(widget: Node<'_>, direction: FocusDirection) -> bool {
 }
 
 /// The first area that has more to show in this direction and nothing to stop on.
-fn readable_area(widget: Node<'_>, direction: FocusDirection) -> Option<WidgetId> {
+fn readable_area(widget: Node<'_>, direction: FocusDirection) -> Option<Node<'_>> {
     if widget.ctx().is_stashed() {
         return None;
     }
@@ -474,7 +485,7 @@ fn readable_area(widget: Node<'_>, direction: FocusDirection) -> Option<WidgetId
         let mut stops = Vec::new();
         collect_stops(widget, None, None, &mut stops);
         if stops.is_empty() {
-            return Some(widget.id());
+            return Some(widget);
         }
     }
     widget
@@ -516,20 +527,74 @@ fn approach(
     let along = |rect| Oriented::new(rect, direction).along;
     let mut place = along(border_box_in_window(root.get_widget(stop)?)).start;
     let mut distance = 0.0;
-    // The outermost area that hides it goes first, to show as much as it can of those within.
-    let mut hiding = None;
+    let mut innermost = None;
+    let mut step = 0.0;
     for id in path_within(root, stop, within)?.into_iter().skip(1) {
         let area = root.get_widget(id)?;
         let view = along(view(area));
         if place > view.end && can_scroll(area, direction) {
             distance += place - view.end;
             place = view.end;
-            hiding = Some((id, scroll_step(view.end - view.start)));
+            innermost = innermost.or(Some(area));
+            step = scroll_step(view.length());
         }
     }
-    Some(match hiding {
-        Some((area, step)) if distance >= step => Next::Scroll(area),
-        _ => Next::Focus(stop),
+    match innermost {
+        Some(area) if distance >= step => scroll(root, area, direction, within),
+        _ => Some(Next::Focus(stop)),
+    }
+}
+
+/// Scrolls `area`, once each area around it shows as much as it can of the one within.
+///
+/// If the outer ones went on first, `area` could be past its best place before it is read. If it
+/// went first itself, nobody would see what goes by in the part of it that doesn't show.
+fn scroll(
+    root: &RenderRoot,
+    area: Node<'_>,
+    direction: FocusDirection,
+    within: Option<WidgetId>,
+) -> Option<Next> {
+    let around = path_within(root, area.id(), within)?.into_iter().skip(1);
+    let around = around.filter_map(|id| root.get_widget(id));
+    let mut areas = vec![area];
+    areas.extend(around.filter(|&around| can_scroll(around, direction)));
+    let next = areas.windows(2).rev().find_map(|pair| {
+        let [inner, outer] = pair else {
+            return None;
+        };
+        show_in(*outer, *inner, direction)
+    });
+    Some(next.unwrap_or(Next::Scroll(area.id())))
+}
+
+/// Scrolls `outer` in this direction to where it shows all of `inner`, or only that if `inner` is
+/// longer than it. Returns `None` if it is there or past it.
+fn show_in(outer: Node<'_>, inner: Node<'_>, direction: FocusDirection) -> Option<Next> {
+    /// Boxes are put on whole pixels, so one can end this much further on.
+    const PIXEL: f64 = 1.0;
+
+    let along = |rect| Oriented::new(rect, direction).along;
+    let (place, view) = (border_box_in_window(inner), view(outer));
+    let (start, length) = (along(view).start, along(view).length());
+    let is_longer = along(place).length() > length;
+    let ahead = if is_longer {
+        along(place).start - start
+    } else {
+        along(place).end - along(view).end
+    };
+    if ahead <= PIXEL {
+        return None;
+    }
+    if ahead >= scroll_step(length) {
+        return Some(Next::Scroll(outer.id()));
+    }
+    let shown = direction.translate(view, ahead).intersect(place);
+    let origin = inner.ctx().to_window(Point::ORIGIN).to_vec2();
+    Some(Next::Show {
+        area: outer.id(),
+        inner: inner.id(),
+        part: shown - origin,
     })
 }
 
@@ -685,6 +750,10 @@ struct Span {
 }
 
 impl Span {
+    fn length(self) -> f64 {
+        self.end - self.start
+    }
+
     fn center(self) -> f64 {
         f64::midpoint(self.start, self.end)
     }

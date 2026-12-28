@@ -1376,6 +1376,19 @@ impl RenderRoot {
                     self.move_focus_into_view(id);
                     return FocusOutcome::Moved(id);
                 }
+                Some(Next::Show { area, inner, part }) => {
+                    let before = places_in(self, area);
+                    self.global_state.scroll_requests.push(ScrollRequest {
+                        target: inner,
+                        rect: part,
+                        room: 0.,
+                    });
+                    self.run_rewrite_passes();
+                    if places_in(self, area) != before {
+                        return FocusOutcome::Scrolled(area);
+                    }
+                    area
+                }
                 Some(Next::Scroll(area)) => area,
                 None => return outcome,
             };
