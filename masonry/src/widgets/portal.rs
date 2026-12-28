@@ -16,7 +16,7 @@ use crate::dpi::{LogicalPosition, PhysicalPosition};
 use crate::imaging::Painter;
 use crate::kurbo::{Axis, Point, Rect, Size, Vec2};
 use crate::layout::{AsUnit, LayoutSize, LenDef, LenReq, Length, SizeDef};
-use crate::properties::AutoHideScrollBar;
+use crate::properties::{AutoHideScrollBar, Outline};
 use crate::widgets::ScrollBar;
 
 // TODO: make this configurable or move to theme
@@ -412,6 +412,7 @@ impl<W: Widget + FromDynWidget + ?Sized> Portal<W> {
 }
 
 impl<W: Widget> UsesProperty<AutoHideScrollBar> for Portal<W> {}
+impl<W: Widget> UsesProperty<Outline> for Portal<W> {}
 
 // --- MARK: IMPL WIDGET
 impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
@@ -668,6 +669,7 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
                     scrollbar_ctx.request_render();
                 }
             }
+            Update::FocusChanged(_) => ctx.request_post_paint(),
             _ => {}
         }
     }
@@ -675,6 +677,9 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
     fn property_changed(&mut self, ctx: &mut UpdateCtx<'_>, property_type: TypeId) {
         if AutoHideScrollBar::matches(property_type) {
             ctx.request_anim_frame();
+        }
+        if Outline::matches(property_type) {
+            ctx.request_post_paint();
         }
     }
 
@@ -809,6 +814,16 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
         _props: &PropertiesRef<'_>,
         _painter: &mut Painter<'_>,
     ) {
+    }
+
+    fn post_paint(
+        &mut self,
+        ctx: &mut PaintCtx<'_>,
+        props: &PropertiesRef<'_>,
+        painter: &mut Painter<'_>,
+    ) {
+        let outline = *props.get::<Outline>(ctx.property_cache());
+        outline.paint_in_area(ctx, painter);
     }
 
     fn accessibility_role(&self) -> Role {

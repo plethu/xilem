@@ -9,15 +9,24 @@ use crate::kurbo::{Join, Rect, Stroke};
 use crate::layout::Length;
 use crate::peniko::Color;
 use crate::properties::BorderColor;
+use crate::theme;
 
 /// The line drawn around a control and its label, such as a
-/// [`Checkbox`](crate::widgets::Checkbox)'s.
+/// [`Checkbox`](crate::widgets::Checkbox)'s, or along the inside of a scrolling area, such as a
+/// [`Portal`](crate::widgets::Portal).
 ///
-/// It takes no space in layout, so leave room for its width and 1 more on each side. What lies beside
-/// the control can cover it, and a parent that clips its content cuts it off.
+/// It takes no space in layout. Around a control, leave room for its width and 1 more on each side:
+/// what lies beside the control can cover it, and a parent that clips its content cuts it off. In a
+/// scrolling area it covers what is at the edge, unless the area has a [`Padding`] as wide as the
+/// line, which is 4 for [`Auto`](Self::Auto).
+///
+/// [`Padding`]: crate::properties::Padding
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Outline {
     /// A line in the [`BorderColor`], only while the control is hovered or focused.
+    ///
+    /// A scrolling area has a light and a dark line while it is focused, as it can have anything
+    /// behind it.
     #[default]
     Auto,
 
@@ -44,6 +53,9 @@ pub(crate) const LABELLED_RADIUS: f64 = 2.;
 const GAP: f64 = 1.;
 
 const AUTO_WIDTH: Length = Length::const_px(2.);
+
+/// The second line of a scrolling area.
+const AREA_CONTRAST_COLOR: Color = Color::BLACK;
 
 impl Property for Outline {
     fn static_default() -> &'static Self {
@@ -109,6 +121,31 @@ impl Outline {
         painter
             .stroke(path.to_rounded_rect(radius), &stroke, color)
             .draw();
+    }
+
+    /// Paints the line along the inside of a scrolling area, over its content.
+    ///
+    /// Call this from [`Widget::post_paint`](crate::core::Widget::post_paint).
+    pub(crate) fn paint_in_area(self, ctx: &PaintCtx<'_>, painter: &mut Painter<'_>) {
+        let area = ctx.border_box();
+        let paint = |painter: &mut Painter<'_>, width: Length, color| {
+            let line = Self::Line {
+                width,
+                radius: Length::ZERO,
+                color,
+            };
+            line.paint_inside(ctx, painter, area, 0., BorderColor::default());
+        };
+        match self {
+            Self::Auto if ctx.is_focus_target() => {
+                // The lighter one covers the outer half.
+                let both = AUTO_WIDTH.saturating_add(AUTO_WIDTH);
+                paint(painter, both, AREA_CONTRAST_COLOR);
+                paint(painter, AUTO_WIDTH, theme::FOCUS_COLOR);
+            }
+            Self::Line { width, color, .. } => paint(painter, width, color),
+            Self::Auto | Self::None => {}
+        }
     }
 
     /// Paints the line along the inside of a rect with this corner radius.

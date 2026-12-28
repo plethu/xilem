@@ -1,6 +1,7 @@
 // Copyright 2025 the Xilem Authors and the Druid Authors
 // SPDX-License-Identifier: Apache-2.0
 
+use std::any::TypeId;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
@@ -13,13 +14,14 @@ use crate::core::keyboard::{Key, KeyState, NamedKey};
 use crate::core::{
     AccessCtx, AccessEvent, ChildrenIds, ComposeCtx, DirectionUse, EventCtx, FocusDirection,
     KeyboardEvent, LayoutCtx, MeasureCtx, NewWidget, PaintCtx, PointerEvent, PointerScrollEvent,
-    PropertiesMut, PropertiesRef, QueryCtx, RegisterCtx, TextEvent, Update, UpdateCtx, Widget,
-    WidgetMut, WidgetPod,
+    PropertiesMut, PropertiesRef, Property, QueryCtx, RegisterCtx, TextEvent, Update, UpdateCtx,
+    UsesProperty, Widget, WidgetMut, WidgetPod,
 };
 use crate::dpi::PhysicalPosition;
 use crate::imaging::Painter;
 use crate::kurbo::{Axis, Size};
 use crate::layout::{LenDef, LenReq, Length, SizeDef};
+use crate::properties::Outline;
 use crate::util::debug_panic;
 use crate::widgets::portal::MIN_HIDDEN;
 
@@ -650,6 +652,8 @@ impl VirtualScroll {
     }
 }
 
+impl UsesProperty<Outline> for VirtualScroll {}
+
 // --- MARK: IMPL WIDGET
 impl Widget for VirtualScroll {
     type Action = VirtualScrollAction;
@@ -755,6 +759,9 @@ impl Widget for VirtualScroll {
     }
 
     fn update(&mut self, ctx: &mut UpdateCtx<'_>, _props: &mut PropertiesMut<'_>, event: &Update) {
+        if let Update::FocusChanged(_) = event {
+            ctx.request_post_paint();
+        }
         if let Update::RequestPanToChild { rect: target, .. } = event {
             let view_length = ctx.content_box().size().get_coord(self.direction.axis());
             let target = target.get_coords(self.direction.axis());
@@ -768,6 +775,12 @@ impl Widget for VirtualScroll {
             }
             ctx.request_compose();
             ctx.request_accessibility_update();
+        }
+    }
+
+    fn property_changed(&mut self, ctx: &mut UpdateCtx<'_>, property_type: TypeId) {
+        if Outline::matches(property_type) {
+            ctx.request_post_paint();
         }
     }
 
@@ -947,6 +960,16 @@ impl Widget for VirtualScroll {
                 );
             }
         }
+    }
+
+    fn post_paint(
+        &mut self,
+        ctx: &mut PaintCtx<'_>,
+        props: &PropertiesRef<'_>,
+        painter: &mut Painter<'_>,
+    ) {
+        let outline = *props.get::<Outline>(ctx.property_cache());
+        outline.paint_in_area(ctx, painter);
     }
 
     fn accessibility_role(&self) -> accesskit::Role {

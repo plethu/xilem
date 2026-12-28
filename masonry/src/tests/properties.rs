@@ -1,18 +1,24 @@
 // Copyright 2026 the Xilem Authors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::core::{FromDynWidget, PropertyStack, Selector, UsesProperty, Widget, WidgetTag};
-use crate::kurbo::Rect;
+use crate::core::{
+    FromDynWidget, NewWidget, PropertyStack, Selector, UsesProperty, Widget, WidgetTag,
+};
+use crate::kurbo::{Point, Rect};
 use crate::layout::{AsUnit, Length};
 use crate::palette::css::{BLUE, GOLD, GRAY, LIGHT_BLUE};
+use crate::peniko::Color;
+use crate::properties::types::CrossAxisAlignment;
 use crate::properties::{
-    BorderColor, BorderWidth, ContentColor, Dimensions, Gap, ObjectFit, Outline, Padding,
+    Background, BorderColor, BorderWidth, ContentColor, Dimensions, Gap, LineBreaking, ObjectFit,
+    Outline, Padding,
 };
 use crate::testing::{TestHarness, TestHarnessParams, assert_render_snapshot};
 use crate::tests::{assert_rect_approx_eq, has_pixels};
 use crate::theme::test_property_set;
 use crate::widgets::{
-    Button, Checkbox, CollapsePanel, Flex, RadioButton, RadioGroup, SizedBox, Slider, Switch,
+    Button, Checkbox, CollapsePanel, Flex, Label, Portal, RadioButton, RadioGroup, SizedBox,
+    Slider, Switch, VirtualScroll,
 };
 
 #[test]
@@ -238,4 +244,63 @@ fn a_collapse_panel_shows_the_color_that_its_line_is_given() {
     let shown = harness.render();
     harness.edit_root_widget(|mut panel| panel.ctx.request_render());
     assert!(shown == harness.render());
+}
+
+#[test]
+fn a_focused_scrolling_area_has_an_outline_on_any_background() {
+    fn check<W: Widget + FromDynWidget + UsesProperty<Outline>>(
+        area: impl Fn(NewWidget<Flex>) -> W,
+        [background, ink]: [Color; 2],
+        padding: f64,
+        scale: f64,
+        name: &str,
+    ) {
+        let tag = WidgetTag::unique();
+        let text = Label::new("The quick brown fox jumps over the lazy dog, again and again.")
+            .prepare()
+            .with_props((LineBreaking::WordWrap, ContentColor::new(ink)));
+        let content = Flex::column()
+            .cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_fixed(text)
+            .with_fixed(Button::with_text("Go").prepare())
+            .with_fixed_spacer(200.px())
+            .prepare();
+        let area = area(content).prepare().with_tag(tag);
+        let area = area.with_props((Dimensions::STRETCH, Padding::all(padding.px())));
+        let root = SizedBox::new(area).prepare();
+        let root = root.with_props((Padding::all(7.px()), Background::Color(background)));
+        let params = TestHarnessParams::default()
+            .with_size((160, 100))
+            .with_scale(scale);
+        let mut harness = TestHarness::create_with(test_property_set(), root, params);
+
+        let unfocused = harness.render();
+        harness.focus_on(tag);
+        assert_render_snapshot!(harness, name);
+        let focused = harness.render();
+        assert!(focused != unfocused || !has_pixels());
+        // Nothing moves.
+        let edge = 14. * scale;
+        let [width, height] = [focused.width(), focused.height()].map(f64::from);
+        let inside = Rect::new(edge, edge, width - edge, height - edge);
+        for ((x, y, new), old) in focused.enumerate_pixels().zip(unfocused.pixels()) {
+            let at = Point::new(x.into(), y.into());
+            assert!(new == old || !inside.contains(at));
+        }
+
+        harness.edit_widget(tag, |mut area| {
+            area.insert_prop(Outline::None);
+        });
+        assert!(harness.render() == unfocused);
+    }
+
+    let light = [Color::from_rgb8(0xf4, 0xf4, 0xf4), Color::BLACK];
+    let dark = [Color::BLACK, Color::WHITE];
+    let portal = |content| Portal::new(content).constrain_horizontal(true);
+    check(portal, light, 0., 1., "outline_portal_light");
+    check(portal, light, 4., 1.25, "outline_portal_light_padded");
+    check(portal, dark, 0., 1.25, "outline_portal_dark");
+    check(portal, dark, 4., 1., "outline_portal_dark_padded");
+    let empty_list = |_| VirtualScroll::new(0, 0);
+    check(empty_list, light, 0., 1., "outline_virtual_scroll_light");
 }

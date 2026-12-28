@@ -114,6 +114,11 @@ The default colour of the focus is white, which can't be seen on a light ground:
 set `BorderColor` or `Outline` for `with_focused(true)`. So does a look that replaces the states of a
 `ScrollBar` with `insert_stack`, as without a colour no line is drawn.
 
+A focused `Portal` or `VirtualScroll` has an `Outline` along its inside, over its content, so that
+someone with a keyboard sees what the next arrow scrolls (#69). `Outline::Auto` is a white line and a
+black one there, as anything can be behind it. It covers 4 px of content that goes to the edge, unless
+the area has that much `Padding`. Upstream shows nothing.
+
 ## Virtual scroll lists
 
 `VirtualScroll` takes the `Portal` focusable flag, keeps its accessibility node current while
