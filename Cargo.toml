@@ -78,13 +78,13 @@ image = { version = "0.25.10", default-features = false }
 resvg = "0.47.0"
 usvg = "0.47.0"
 web-time = "1.1.0"
-accesskit = "0.25.2"
-accesskit_winit = { version = "0.34.2", default-features = false, features = [
+accesskit = { git = "https://github.com/plethu/accesskit", rev = "9f3f38d2a0168a60b13b478a4a44d81bc37fabb4" }
+accesskit_winit = { git = "https://github.com/plethu/accesskit", rev = "9f3f38d2a0168a60b13b478a4a44d81bc37fabb4", default-features = false, features = [
     "accesskit_unix",
     "tokio",
     "rwh_06",
 ] }
-accesskit_consumer = "0.39.2"
+accesskit_consumer = { git = "https://github.com/plethu/accesskit", rev = "9f3f38d2a0168a60b13b478a4a44d81bc37fabb4" }
 time = "0.3.47"
 reqwest = { version = "0.12.28", default-features = false, features = [
     # We use rustls as Android doesn't ship with openssl
