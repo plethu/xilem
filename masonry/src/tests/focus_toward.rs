@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::cell::Cell;
-use std::ops::RangeTo;
+use std::ops::{Range, RangeTo};
 use std::rc::Rc;
 
 use crate::app::{FocusOutcome, FocusStep};
@@ -12,7 +12,7 @@ use crate::core::{
     ChildrenIds, DirectionUse, NewWidget, PropertySet, TextEvent, Widget, WidgetId, WidgetMut,
     WidgetTag,
 };
-use crate::kurbo::{Axis, Point, Size};
+use crate::kurbo::{Axis, Point, Rect, Size};
 use crate::layout::{AsUnit, Length, UnitPoint};
 use crate::properties::types::CrossAxisAlignment;
 use crate::properties::{Background, BorderColor, BorderWidth, Dimensions, Gap};
@@ -683,7 +683,7 @@ fn a_page_scrolls_before_the_area_in_it_whose_control_is_out_of_sight() {
     for (height, told, below, on_the_way) in [
         (400, 350, 0, vec!["page"]),
         // Neither hides a whole step, and both together do.
-        (200, 300, 0, vec!["page"]),
+        (200, 300, 0, vec!["page", "area"]),
         (200, 500, 0, vec!["page", "area", "area"]),
         // The page shows all of the area as it is.
         (100, 300, 200, vec!["area", "area"]),
@@ -704,6 +704,66 @@ fn a_page_scrolls_before_the_area_in_it_whose_control_is_out_of_sight() {
             assert_eq!(harness.focus_toward(Down), FocusOutcome::Scrolled(scrolled));
         }
         assert_eq!(walk(&mut harness, &[Down]), ["in it"]);
+    }
+}
+
+#[test]
+fn all_that_the_lists_on_a_page_tell_shows_on_the_way() {
+    /// The part of the words that shows, from the start of them.
+    fn shown(
+        harness: &TestHarness<Flex>,
+        told: WidgetTag<Label>,
+        around: [WidgetTag<Portal<Flex>>; 2],
+    ) -> Range<f64> {
+        let told = harness.get_widget(told).ctx().bounding_box();
+        let areas = around.map(|area| harness.get_widget(area).ctx().bounding_box());
+        let shown = areas
+            .into_iter()
+            .fold(told, |shown, area| shown.intersect(area));
+        shown.y0 - told.y0..shown.y1 - told.y0
+    }
+
+    for window in [150, 160, 200, 260] {
+        let page_tag = WidgetTag::unique();
+        let all = [(); 2].map(|()| (WidgetTag::unique(), WidgetTag::unique()));
+        let [first, second] = all.map(|(told, list_tag)| {
+            let told = words(60, 340).with_tag(told);
+            let list = Flex::column()
+                .with_fixed(stop("first", 60, 30))
+                .with_fixed(told)
+                .with_fixed(stop("last", 60, 30));
+            closed(list, 200).with_tag(list_tag)
+        });
+        let page = Flex::column()
+            .with_fixed(stop("above", 60, 30))
+            .with_fixed(first)
+            .with_fixed(second)
+            .with_fixed(stop("below", 60, 30));
+        let mut harness = show(Flex::column().with_fixed(closed(page, window).with_tag(page_tag)));
+        focus(&mut harness, "above");
+        for (direction, end) in [(Down, "below"), (Up, "above")] {
+            let mut seen =
+                all.map(|(told, list)| (told, list, vec![shown(&harness, told, [list, page_tag])]));
+            for _ in 0..40 {
+                if walk(&mut harness, &[direction]) == [end] {
+                    break;
+                }
+                for (told, list, seen) in &mut seen {
+                    seen.push(shown(&harness, *told, [*list, page_tag]));
+                }
+            }
+            assert_eq!(at(&harness), end);
+            for (list, (.., mut seen)) in seen.into_iter().enumerate() {
+                seen.retain(|part| part.start < part.end);
+                seen.sort_by(|a, b| a.start.total_cmp(&b.start));
+                let seen_to = seen.into_iter().fold(0., |to: f64, part| {
+                    let missed = part.start - to;
+                    assert!(missed < 1., "{direction:?} in {window}, list {list}: {to}");
+                    to.max(part.end)
+                });
+                assert!(seen_to > 339., "{direction:?} in {window}, list {list}");
+            }
+        }
     }
 }
 
