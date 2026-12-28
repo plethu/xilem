@@ -121,6 +121,9 @@ Upstream forgets how far the list is into its first row, and scrolls a reversed 
 Rows that load before it don't move it: a list keeps its place by the first row in view that is
 loaded, and keeps how that row is rounded to device pixels.
 
+A list whose host hasn't answered a request for rows after some frames logs an error and asks again,
+in every build. Upstream panics in a debug build, which a host that is only slow meets too.
+
 ## Layout
 
 `FlexBasis::Length` gives a flex child a fixed basis. `FlexParams::with_shrink` gives up main-axis
