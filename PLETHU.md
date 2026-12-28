@@ -7,9 +7,11 @@ Linebender could take it, or it belongs in the app that needs it. Each theme goe
 covers it and the apps' checks pass without it.
 
 Recite's Writer, cuebook's lab and dapple's lab pin revisions of `main`. `masonry_winit` takes
-[plethu/copypasta](https://github.com/plethu/copypasta) by revision. Apps patch `accesskit`,
-`accesskit_consumer`, `accesskit_atspi_common` and `accesskit_unix` from
-[plethu/accesskit](https://github.com/plethu/accesskit)'s `main`.
+[plethu/copypasta](https://github.com/plethu/copypasta) by revision.
+
+All of AccessKit comes from [plethu/accesskit](https://github.com/plethu/accesskit) by revision, so
+an app gets that fork's changes without a patch of its own. An app that names an AccessKit crate
+itself names it by the same address and revision, as the types don't match otherwise.
 
 ## Host and platform
 
