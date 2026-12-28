@@ -8,7 +8,7 @@ use kurbo::{Rect, Shape};
 use super::bounds::{
     GlyphRunShape, UNBOUNDED, blur_pad, glyph_run_bounds, is_source_over, stroke_pad,
 };
-use super::{SlotChange, clip_to, union};
+use super::{SlotChange, clamp_to, union};
 use crate::imaging::record::{Clip, Command, Draw, Geometry, Group, Scene};
 
 /// How far the scene diff looks ahead to resynchronise after an inserted or removed draw.
@@ -149,7 +149,7 @@ fn tokenize(scene: &Scene) -> Vec<Token<'_>> {
             Command::PushContext(_) | Command::PopContext => continue,
             Command::PushClip(id) => {
                 stack.push(current);
-                current.0 = current.0.intersect(clip_bounds(scene.clip(*id)));
+                current.0 = clamp_to(clip_bounds(scene.clip(*id)), current.0);
                 None
             }
             Command::PopClip | Command::PopGroup => {
@@ -160,12 +160,12 @@ fn tokenize(scene: &Scene) -> Vec<Token<'_>> {
                 stack.push(current);
                 let group = scene.group(*id);
                 if let Some(clip) = &group.clip {
-                    current.0 = current.0.intersect(clip_bounds(clip));
+                    current.0 = clamp_to(clip_bounds(clip), current.0);
                 }
                 let spreads = group_spreads(group);
                 current.1 |= spreads;
                 // A spreading group changes its whole clip region, even with nothing inside.
-                spreads.then(|| clip_to(UNBOUNDED, current.0)).flatten()
+                spreads.then_some(current.0)
             }
             Command::Draw(id) => {
                 let bounds = if current.1 {
@@ -173,7 +173,8 @@ fn tokenize(scene: &Scene) -> Vec<Token<'_>> {
                 } else {
                     draw_bounds(scene.draw_op(*id))
                 };
-                bounds.and_then(|bounds| clip_to(bounds, current.0))
+                // How large a device pixel is isn't known here, so what they may share is kept.
+                bounds.map(|bounds| clamp_to(bounds, current.0))
             }
         };
         tokens.push(Token { command, effect });
@@ -317,7 +318,7 @@ mod tests {
     use super::{diff_tokens, scene_bounds, tokenize};
     use crate::imaging::filter::FilterEffectsRef;
     use crate::imaging::record::Scene;
-    use crate::imaging::{Composite, Filter, GroupRef, Painter};
+    use crate::imaging::{ClipRef, Composite, Filter, GroupRef, Painter};
 
     const RED: Color = Color::from_rgb8(255, 0, 0);
     const BLUE: Color = Color::from_rgb8(0, 0, 255);
@@ -413,6 +414,76 @@ mod tests {
         assert_eq!(
             diff(&cut_off(60.), &cut_off(40.)).unwrap(),
             Rect::new(0., 0., 60., 10.)
+        );
+    }
+
+    #[test]
+    fn a_draw_next_to_its_clip_damages_the_edge_they_can_share() {
+        let next_to_clip = |color| {
+            let mut scene = Scene::new();
+            let mut painter = Painter::new(&mut scene);
+            painter.push_fill_clip(Rect::new(39.75, 0., 60., 10.));
+            painter.push_fill_clip(Rect::new(39.75, 0., 50., 10.));
+            painter.fill_rect(Rect::new(0., 2., 39.5, 8.), color);
+            painter.pop_clip();
+            painter.pop_clip();
+            scene
+        };
+        assert_eq!(
+            diff(&next_to_clip(RED), &next_to_clip(BLUE)).unwrap(),
+            Rect::new(39.75, 2., 39.75, 8.)
+        );
+    }
+
+    #[test]
+    fn a_draw_far_from_its_clip_damages_nothing_outside_of_it() {
+        let beside = |y: f64, color| {
+            let mut scene = Scene::new();
+            let mut painter = Painter::new(&mut scene);
+            painter.push_fill_clip(Rect::new(0., 0., 60., 60.));
+            painter.fill_rect(Rect::new(5., 5., 15., 15.), color);
+            painter.fill_rect(Rect::new(5., y, 15., y + 10.), color);
+            painter.pop_clip();
+            scene
+        };
+        let damage = |y| diff(&beside(y, RED), &beside(y, BLUE)).unwrap();
+        assert_eq!(damage(20.), Rect::new(5., 5., 15., 30.));
+        assert_eq!(damage(500.), Rect::new(5., 5., 15., 60.));
+
+        let in_far_clip = |color| {
+            let mut scene = Scene::new();
+            let mut painter = Painter::new(&mut scene);
+            painter.push_fill_clip(Rect::new(0., 0., 60., 60.));
+            painter.push_fill_clip(Rect::new(500., 0., 560., 60.));
+            painter.fill_rect(Rect::new(500., 5., 510., 15.), color);
+            painter.pop_clip();
+            painter.pop_clip();
+            scene
+        };
+        assert_eq!(
+            diff(&in_far_clip(RED), &in_far_clip(BLUE)).unwrap(),
+            Rect::new(60., 5., 60., 15.)
+        );
+    }
+
+    #[test]
+    fn a_group_next_to_the_clip_around_it_damages_the_edge_they_can_share() {
+        let copied = |alpha: f32| {
+            let mut scene = Scene::new();
+            let mut painter = Painter::new(&mut scene);
+            painter.push_fill_clip(Rect::new(0., 0., 39.5, 10.));
+            let group = GroupRef {
+                clip: Some(ClipRef::fill(Rect::new(39.75, 2., 60., 8.))),
+                composite: Composite::new(Compose::Copy.into(), alpha),
+                ..GroupRef::new()
+            };
+            painter.with_group(group, |_| ());
+            painter.pop_clip();
+            scene
+        };
+        assert_eq!(
+            diff(&copied(1.), &copied(0.5)).unwrap(),
+            Rect::new(39.5, 2., 39.5, 8.)
         );
     }
 

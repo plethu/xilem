@@ -4,13 +4,15 @@
 use imaging::render::ImageRenderer;
 use imaging_vello_cpu::VelloCpuRenderer;
 use masonry::app::VisualLayerPlan;
-use masonry::core::{NewWidget, SubwindowId, Widget, WidgetTag};
-use masonry::kurbo::Point;
+use masonry::core::{LayoutCtx, NewWidget, SubwindowId, Widget, WidgetTag, WindowEvent};
+use masonry::dpi::PhysicalSize;
+use masonry::kurbo::{Affine, Point, Rect, Size};
 use masonry::layout::{AsUnit, Length};
 use masonry::palette::css::{BLUE, GREEN, ORANGE, PURPLE, RED};
 use masonry::peniko::Color;
 use masonry::properties::Background;
-use masonry::testing::{TestHarness, TestHarnessParams};
+use masonry::properties::types::CrossAxisAlignment;
+use masonry::testing::{ModularWidget, TestHarness, TestHarnessParams};
 use masonry::theme::default_property_set;
 use masonry::widgets::{Flex, IndexedStack, Label, Portal, SizedBox, TextArea};
 
@@ -92,7 +94,7 @@ impl PixelCheck {
 
     #[track_caller]
     fn compare(&mut self, plan: &VisualLayerPlan, size: (u32, u32), scale: f64, step: &str) {
-        let physical = masonry::dpi::PhysicalSize::new(size.0, size.1);
+        let physical = PhysicalSize::new(size.0, size.1);
         let scene = compose_layers(plan, Color::WHITE, physical, scale);
         let renderer: &mut dyn ImageRenderer = &mut self.renderer;
         let updated = self
@@ -122,6 +124,153 @@ impl PixelCheck {
                 plan.damage
             );
         }
+    }
+}
+
+/// Checks that a change of a widget's color shows, and is rendered by its damage.
+#[track_caller]
+fn check_recolor(root: NewWidget<impl Widget>, tag: WidgetTag<ModularWidget<Color>>) {
+    let params = TestHarnessParams::default().with_size((400, 260));
+    let mut harness = TestHarness::create_with(default_property_set(), root, params);
+    let mut check = PixelCheck::new();
+    check.frame(&mut harness, "first frame");
+    let before = check.full.pixels().to_vec();
+    harness.edit_widget(tag, |mut widget| {
+        widget.widget.state = BLUE;
+        widget.ctx.request_paint_only();
+    });
+    check.frame(&mut harness, "recolor");
+    assert_ne!(check.full.pixels(), before, "the widget doesn't show");
+    assert_eq!(check.partial_frames, 1);
+}
+
+/// They don't overlap, but the pixel they both end in shows some of the shape.
+#[test]
+fn a_shape_that_ends_in_the_pixel_a_clip_starts_in_is_rendered() {
+    const EDGE: f64 = 39.75;
+    for transform in [Affine::IDENTITY, Affine::translate((0.3, 0.))] {
+        let tag = WidgetTag::unique();
+        let shape = ModularWidget::new(RED)
+            .measure_fn(|_, _, _, _, _, _| 80.px())
+            .paint_fn(|color, _, _, painter| {
+                painter.push_fill_clip(Rect::new(EDGE, 0., 80., 80.));
+                painter.fill_rect(Rect::new(0., 0., EDGE, 80.), *color);
+                painter.pop_clip();
+            });
+        let shape = shape.prepare().with_tag(tag).with_transform(transform);
+        check_recolor(NewWidget::new(Flex::column().with_fixed(shape)), tag);
+    }
+}
+
+#[test]
+fn a_clip_that_ends_in_the_pixel_the_next_one_starts_in_is_rendered() {
+    let tag = WidgetTag::unique();
+    let clipped = |ctx: &mut LayoutCtx<'_>, size: Size| ctx.set_clip_path(size.to_rect());
+    let inner = ModularWidget::new(RED)
+        .measure_fn(|_, _, _, _, _, _| 40.px())
+        .layout_fn(move |_, ctx, _, size| clipped(ctx, size))
+        .paint_fn(|color, ctx, _, painter| painter.fill_rect(ctx.border_box(), *color));
+    let beside = Affine::translate((40.25, 0.));
+    let inner = inner.prepare().with_tag(tag).with_transform(beside);
+    let outer = ModularWidget::new_parent(inner).layout_fn(move |child, ctx, _, size| {
+        clipped(ctx, size);
+        ctx.run_layout(child, size);
+        ctx.place_child(child, Point::ZERO);
+    });
+    let outer = outer.prepare().with_transform(Affine::translate((0.5, 0.)));
+    check_recolor(NewWidget::new(Flex::column().with_fixed(outer)), tag);
+}
+
+#[test]
+fn a_widget_that_was_painted_larger_is_removed_whole() {
+    let tag = WidgetTag::unique();
+    let shape = ModularWidget::new(10.)
+        .measure_fn(|_, _, _, _, _, _| 10.px())
+        .paint_fn(|side, _, _, painter| {
+            painter.fill_rect(Rect::new(0., 0., *side, *side), RED);
+        });
+    let root = Flex::column().with_fixed(shape.prepare().with_tag(tag));
+    let params = TestHarnessParams::default().with_size((200, 200));
+    let mut harness = TestHarness::create_with(default_property_set(), root.prepare(), params);
+    let mut check = PixelCheck::new();
+    check.frame(&mut harness, "first frame");
+    harness.edit_widget(tag, |mut shape| {
+        shape.widget.state = 30.;
+        shape.ctx.request_paint_only();
+    });
+    check.frame(&mut harness, "larger");
+    harness.edit_widget(tag, |mut shape| {
+        shape.ctx.set_transform(Affine::translate((500., 0.)));
+    });
+    check.frame(&mut harness, "moved away");
+}
+
+/// At this scale they end in one pixel, and at the scale before they didn't.
+#[test]
+fn what_shows_in_a_shared_pixel_since_the_scale_changed_is_removed() {
+    let tag = WidgetTag::unique();
+    let shape = ModularWidget::new(RED)
+        .measure_fn(|_, _, _, _, _, _| 80.px())
+        .layout_fn(|_, ctx, _, _| ctx.set_clip_path(Rect::new(40., 0., 80., 80.)))
+        .paint_fn(|color, _, _, painter| {
+            painter.fill_rect(Rect::new(0., 0., 39.5, 80.), *color);
+        });
+    let root = Flex::column()
+        .cross_axis_alignment(CrossAxisAlignment::Start)
+        .with_fixed(
+            shape
+                .prepare()
+                .with_tag(tag)
+                .with_transform(Affine::translate((-0.4, 0.))),
+        );
+    let params = TestHarnessParams::default()
+        .with_size((200, 200))
+        .with_scale(1.25);
+    let mut harness = TestHarness::create_with(default_property_set(), root.prepare(), params);
+    let mut check = PixelCheck::new();
+    check.frame(&mut harness, "first frame");
+    let is_blank = |check: &PixelCheck| check.full.pixels().windows(2).all(|two| two[0] == two[1]);
+    assert!(is_blank(&check));
+    // The window keeps its size in logical pixels.
+    harness.process_window_event(WindowEvent::Rescale(1.));
+    harness.process_window_event(WindowEvent::Resize(PhysicalSize::new(200, 200)));
+    check.frame(&mut harness, "rescaled");
+    assert!(!is_blank(&check), "they share no pixel");
+    harness.edit_widget(tag, |mut shape| {
+        shape.ctx.set_transform(Affine::translate((500., 0.)));
+    });
+    check.frame(&mut harness, "moved away");
+    assert!(is_blank(&check));
+}
+
+/// At most of these heights a clip ends inside a device pixel, which can be the one that it ended
+/// in before.
+#[test]
+fn a_view_that_grows_or_shrinks_is_rendered() {
+    for (scale, zoom) in [(1.07, 1.), (1.25, 1.), (1., 0.5)] {
+        let tag = WidgetTag::unique();
+        let colors = [RED, GREEN, BLUE, ORANGE];
+        let rows = colors.iter().cycle().take(12);
+        let rows = rows.fold(Flex::column(), |rows, color| {
+            rows.with_fixed(colored_box(*color))
+        });
+        let view = SizedBox::new(Portal::new(rows.prepare()).prepare()).width(60.px());
+        let view = view.height(40.px()).prepare().with_tag(tag);
+        let root = Flex::column().with_fixed(view.with_transform(Affine::scale(zoom)));
+        let params = TestHarnessParams::default()
+            .with_size((100, 260))
+            .with_scale(scale);
+        let mut harness = TestHarness::create_with(default_property_set(), root.prepare(), params);
+        let mut check = PixelCheck::new();
+        check.frame(&mut harness, "first frame");
+        for height in (41..=90).chain((40..90).rev()) {
+            harness.edit_widget(tag, |mut view| SizedBox::set_height(&mut view, height.px()));
+            check.frame(
+                &mut harness,
+                &format!("{height} high at {scale} and {zoom}"),
+            );
+        }
+        assert!(check.partial_frames > 50, "{}", check.partial_frames);
     }
 }
 

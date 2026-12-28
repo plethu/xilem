@@ -13,9 +13,11 @@
 //!   of added ones;
 //! - the old and new subtree rectangles of widgets whose children were reordered.
 //!
-//! Rectangles are conservative bounds of what was drawn, intersected with the window-space bounds
-//! of ancestor clips. They cover what widgets actually paint, including paint outside their
-//! layout boxes, so widgets do not need accurate paint insets for damage to be correct.
+//! Rectangles are conservative bounds of what was drawn, and of ancestor clips, in window space.
+//! Both are rounded outwards to device pixels before they are intersected: where a shape and a clip
+//! end inside one pixel, the shape shows in it even if they don't overlap. They cover what widgets
+//! actually paint, including paint outside their layout boxes, so widgets do not need accurate
+//! paint insets for damage to be correct.
 //!
 //! Widgets in subwindows are tracked through their window transforms, which include where the
 //! subwindow sits, so damage needs no knowledge of how a host composites the layers.
@@ -29,6 +31,7 @@ use kurbo::{Affine, Rect};
 use crate::core::WidgetId;
 use crate::dpi::PhysicalSize;
 use crate::imaging::record::Scene;
+use crate::layout::PixelGrid;
 
 pub use culling::CullingSink;
 pub(crate) use scene_diff::scene_bounds;
@@ -98,6 +101,27 @@ pub(crate) fn clip_to(rect: Rect, clip: Rect) -> Option<Rect> {
     (rect.width() > 0.0 && rect.height() > 0.0).then_some(rect)
 }
 
+/// Returns the part of `rect` in `clip`, or else the edge or corner of `clip` that is next to it,
+/// which has no area.
+///
+/// They can still share the device pixels which that edge is in.
+pub(crate) fn clamp_to(rect: Rect, clip: Rect) -> Rect {
+    Rect::new(
+        rect.x0.max(clip.x0).min(clip.x1),
+        rect.y0.max(clip.y0).min(clip.y1),
+        rect.x1.min(clip.x1).max(clip.x0),
+        rect.y1.min(clip.y1).max(clip.y0),
+    )
+}
+
+/// Returns the device pixels that both rectangles touch, in window space, or `None` if there are
+/// none.
+fn shared_pixels(a: Rect, b: Rect, scale_factor: f64) -> Option<Rect> {
+    let grid = PixelGrid::new(scale_factor);
+    let shared = clip_to(grid.pixels_around(a), grid.pixels_around(b))?;
+    Some(shared.scale_from_origin(scale_factor.recip()))
+}
+
 fn union(a: Option<Rect>, b: Option<Rect>) -> Option<Rect> {
     match (a, b) {
         (Some(a), Some(b)) => Some(a.union(b)),
@@ -123,7 +147,7 @@ pub(crate) struct PaintRecord {
     transform: Affine,
     /// Window-space bounds of ancestor clips; clips pre-paint and post-paint.
     outer_clip: Rect,
-    /// `outer_clip` intersected with the widget's own clip; clips paint and children.
+    /// The widget's own clip [clamped](clamp_to) to `outer_clip`; clips paint and children.
     inner_clip: Rect,
     /// Whether the widget's scenes were painted (it was not stashed).
     painted: bool,
@@ -145,7 +169,7 @@ pub(crate) struct PaintGeometry {
     pub(crate) transform: Affine,
     /// Window-space ancestor clip bounds.
     pub(crate) outer_clip: Rect,
-    /// `outer_clip` intersected with the widget's own clip bounds.
+    /// The widget's own clip bounds [clamped](clamp_to) to `outer_clip`.
     pub(crate) inner_clip: Rect,
     /// Whether the widget's scenes are painted.
     pub(crate) painted: bool,
@@ -160,12 +184,21 @@ impl PaintGeometry {
         }
     }
 
-    /// Window-space rectangle of content-box `local` bounds painted in `slot`.
-    fn window_rect(&self, slot: usize, local: Option<Rect>) -> Option<Rect> {
-        clip_to(
+    /// The device pixels that content-box `local` bounds painted in `slot` touch, in window space.
+    fn window_rect(&self, slot: usize, local: Option<Rect>, scale_factor: f64) -> Option<Rect> {
+        shared_pixels(
             self.transform.transform_rect_bbox(local?),
             self.slot_clip(slot),
+            scale_factor,
         )
+    }
+
+    /// Whether the widget is where it was, within the same clips.
+    fn is_as_recorded(&self, record: &PaintRecord) -> bool {
+        record.transform == self.transform
+            && record.outer_clip == self.outer_clip
+            && record.inner_clip == self.inner_clip
+            && record.painted == self.painted
     }
 }
 
@@ -285,7 +318,10 @@ impl DamageTracker {
         changes: [Option<SlotChange>; SLOTS],
         cached: impl Fn(usize) -> Option<Rect>,
     ) -> Option<Rect> {
+        let scale_factor = self.last_frame.map_or(1., |(_, scale_factor)| scale_factor);
         let previous = record.as_ref();
+        let in_place = previous.filter(|previous| geometry.is_as_recorded(previous));
+        let repainted = changes.iter().any(Option::is_some);
         let mut bounds = [None; SLOTS];
         for (slot, bound) in bounds.iter_mut().enumerate() {
             *bound = match (changes[slot], previous) {
@@ -295,33 +331,24 @@ impl DamageTracker {
             };
         }
 
-        let rect = if geometry.painted {
-            (0..SLOTS)
-                .map(|slot| geometry.window_rect(slot, bounds[slot]))
-                .fold(None, union)
-        } else {
-            None
+        let rect = match in_place {
+            // Another scale factor repaints every widget.
+            Some(previous) if !repainted => previous.rect,
+            _ if geometry.painted => (0..SLOTS)
+                .map(|slot| geometry.window_rect(slot, bounds[slot], scale_factor))
+                .fold(None, union),
+            _ => None,
         };
 
-        match previous {
-            None => self.add(rect),
-            Some(previous)
-                if previous.transform != geometry.transform
-                    || previous.outer_clip != geometry.outer_clip
-                    || previous.inner_clip != geometry.inner_clip
-                    || previous.painted != geometry.painted =>
-            {
-                self.add(previous.rect);
-                self.add(rect);
-            }
-            Some(_) if geometry.painted => {
-                for (slot, change) in changes.iter().enumerate() {
-                    if let Some(change) = change {
-                        self.add(geometry.window_rect(slot, change.changed));
-                    }
+        if in_place.is_none() {
+            self.add(previous.and_then(|previous| previous.rect));
+            self.add(rect);
+        } else if geometry.painted {
+            for (slot, change) in changes.iter().enumerate() {
+                if let Some(change) = change {
+                    self.add(geometry.window_rect(slot, change.changed, scale_factor));
                 }
             }
-            Some(_) => {}
         }
 
         let record = record.get_or_insert_with(|| PaintRecord {
@@ -433,7 +460,7 @@ fn push_rect(rects: &mut Vec<Rect>, mut rect: Rect, max: usize) {
 mod tests {
     use kurbo::Rect;
 
-    use super::{Damage, push_rect};
+    use super::{Damage, clamp_to, push_rect, shared_pixels};
 
     #[test]
     fn rects_merge_when_overlapping_or_too_many() {
@@ -447,6 +474,49 @@ mod tests {
         assert_eq!(rects.len(), 3);
         let total = rects.iter().fold(Rect::ZERO, |a, b| a.union(*b));
         assert_eq!(total, Rect::new(0., 0., 310., 15.));
+    }
+
+    #[test]
+    fn a_pixel_is_shared_by_what_ends_inside_it() {
+        let left = Rect::new(0., 0., 26.5, 10.);
+        let from = |x| Rect::new(x, 0., 60., 10.);
+        // At 150%, 26.5 is in the middle of the pixel from 39 to 40.
+        let pixel = Rect::new(26., 0., 40. / 1.5, 10.);
+        for x in [26.4, 26.5, 26.6] {
+            let shared = shared_pixels(left, from(x), 1.5).unwrap();
+            assert!((shared.x0 - pixel.x0).abs() < 1e-9, "{shared:?}");
+            assert!((shared.x1 - pixel.x1).abs() < 1e-9, "{shared:?}");
+        }
+        assert_eq!(shared_pixels(left, from(27.), 1.5), None);
+        let line = |x| Rect::new(x, 0., x, 10.);
+        assert_eq!(
+            shared_pixels(line(0.5), left, 1.),
+            Some(Rect::new(0., 0., 1., 10.))
+        );
+        assert_eq!(shared_pixels(line(1.), left, 1.), None);
+        // The end of the 43rd pixel at 107%, a bit further by how it is computed.
+        let edge = 43. / 1.07 + 1e-12;
+        assert_eq!(
+            shared_pixels(from(edge), Rect::new(0., 0., edge, 10.), 1.07),
+            None
+        );
+        // They meet between two pixels.
+        assert_eq!(
+            shared_pixels(from(30.), Rect::new(0., 0., 30., 10.), 1.5),
+            None
+        );
+    }
+
+    #[test]
+    fn what_doesnt_meet_a_clip_is_kept_as_its_nearest_edge() {
+        let clip = Rect::new(10., 10., 20., 20.);
+        let square = |x, y| Rect::new(x, y, x + 5., y + 5.);
+        let clamped = |x, y| clamp_to(square(x, y), clip);
+        assert_eq!(clamped(18., 12.), Rect::new(18., 12., 20., 17.));
+        assert_eq!(clamped(0., 12.), Rect::new(10., 12., 10., 17.));
+        assert_eq!(clamped(500., 12.), Rect::new(20., 12., 20., 17.));
+        assert_eq!(clamped(12., 0.), Rect::new(12., 10., 17., 10.));
+        assert_eq!(clamped(500., 500.), Rect::new(20., 20., 20., 20.));
     }
 
     #[test]

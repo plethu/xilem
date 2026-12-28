@@ -13,7 +13,7 @@ use crate::core::{
     WindowEvent,
 };
 use crate::dpi::PhysicalSize;
-use crate::kurbo::{Point, Rect};
+use crate::kurbo::{Affine, Point, Rect};
 use crate::layout::{AsUnit, Length, SizeDef, UnitPoint};
 use crate::palette::css::{BLUE, GREEN, ORANGE, PURPLE, RED};
 use crate::peniko::Color;
@@ -194,6 +194,25 @@ fn paint_outside_the_layout_box_is_damaged() {
         damage.bounds(window_bounds(&mut harness)).unwrap(),
         painted.intersect(window_bounds(&mut harness)),
     );
+}
+
+#[test]
+fn a_change_that_is_clipped_away_damages_nothing() {
+    let tag = WidgetTag::unique();
+    // A clip in a clip, between two pixels.
+    let inner = Portal::new(colored_box(RED).with_tag(tag)).prepare();
+    let inner = inner.with_transform(Affine::translate((0., 0.4)));
+    let mut column = Flex::column().with_fixed_spacer(100.px());
+    column = column.with_fixed(inner);
+    let portal = NewWidget::new(Portal::new(NewWidget::new(column)));
+    let portal = NewWidget::new(SizedBox::new(portal).width(80.px()).height(60.px()));
+    let root = NewWidget::new(Flex::column().with_fixed(portal));
+    let mut harness = TestHarness::create_with_size(test_property_set(), root, (300, 200));
+    harness.edit_widget(tag, |mut widget| {
+        widget.insert_prop(Background::Color(BLUE));
+    });
+    let damage = damage(&mut harness);
+    assert!(damage.is_empty(), "{damage:?}");
 }
 
 // --- MARK: GEOMETRY

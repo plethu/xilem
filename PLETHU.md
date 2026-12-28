@@ -256,7 +256,8 @@ sub-rectangle image targets in `imaging`.
 `VisualLayerPlan`'s `damage` lists the window rectangles that changed since the previous frame, from
 each widget's draw bounds, and `CullingSink` drops draws outside a region before they reach a
 renderer. A clip or group that changes damages what is drawn within it, though those draws are the
-same.
+same. A shape that ends in the device pixel where its clip starts shows in that pixel, so it counts
+too (#59).
 
 ### Presenting through softbuffer
 
