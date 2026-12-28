@@ -159,6 +159,9 @@ Licensed under the Apache License, Version 2.0 ([LICENSE](LICENSE) or <http://ww
 Some files used for examples are under different licenses:
 
 - The font file (`RobotoFlex-Subset.ttf`) in `xilem/resources/fonts/roboto_flex/` is licensed solely as documented in that folder (and is not licensed under the Apache License, Version 2.0).
+- The font file (`GeistMono-Subset.otf`) in `masonry/resources/fonts/geist_mono/` is licensed solely as documented in that folder (and is not licensed under the Apache License, Version 2.0).
+- The font file (`NotoSansArabic-Subset.ttf`) in `masonry/resources/fonts/noto_sans_arabic/` is licensed solely as documented in that folder (and is not licensed under the Apache License, Version 2.0).
+- The font file (`NotoSansMath-Subset.ttf`) in `masonry/resources/fonts/noto_sans_math/` is licensed solely as documented in that folder (and is not licensed under the Apache License, Version 2.0).
 - The data file (`status.csv`) in `xilem/resources/data/http_cats_status/` is licensed solely as documented in that folder (and is not licensed under the Apache License, Version 2.0).
 - The data file (`emoji.csv`) in `xilem/resources/data/emoji_names/` is licensed solely as documented in that folder (and is not licensed under the Apache License, Version 2.0).
 

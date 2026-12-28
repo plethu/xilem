@@ -62,10 +62,12 @@ fn draw_bounds(draw: &Draw) -> Option<Rect> {
         Draw::GlyphRun(run) => {
             if is_source_over(run.composite) {
                 let shape = GlyphRunShape {
+                    font: &run.font,
                     transform: run.transform,
                     glyph_transform: run.glyph_transform,
                     font_size: run.font_size,
                     font_embolden: run.font_embolden,
+                    normalized_coords: &run.normalized_coords,
                     style: run.style.as_ref(),
                 };
                 glyph_run_bounds(&shape, run.glyphs.iter().copied())
@@ -101,7 +103,8 @@ fn clip_bounds(clip: &Clip) -> Rect {
 
 /// Whether a group's result can reach beyond the draws inside it.
 fn group_spreads(group: &Group) -> bool {
-    !group.filters.as_ref().is_empty() || !is_source_over(group.composite)
+    let filters = [&group.filters, &group.backdrop_filters];
+    filters.iter().any(|filters| !filters.as_ref().is_empty()) || !is_source_over(group.composite)
 }
 
 /// A scene command the diff compares, with its effect on the window.
@@ -188,11 +191,22 @@ fn same(old: &Scene, a: &Token<'_>, new: &Scene, b: &Token<'_>) -> bool {
         (Command::Draw(a), Command::Draw(b)) => old.draw_op(*a) == new.draw_op(*b),
         (Command::PushClip(a), Command::PushClip(b)) => old.clip(*a) == new.clip(*b),
         (Command::PushGroup(a), Command::PushGroup(b)) => {
-            let (a, b) = (old.group(*a), new.group(*b));
-            a.clip == b.clip
-                && a.filters == b.filters
-                && a.composite == b.composite
-                && match (&a.mask, &b.mask) {
+            // Named one by one, so that a field `Group` gains isn't left out unseen.
+            let Group {
+                clip,
+                mask,
+                filters,
+                backdrop_filters,
+                filter_transform,
+                composite,
+            } = old.group(*a);
+            let b = new.group(*b);
+            *clip == b.clip
+                && *filters == b.filters
+                && *backdrop_filters == b.backdrop_filters
+                && *filter_transform == b.filter_transform
+                && *composite == b.composite
+                && match (mask, &b.mask) {
                     (None, None) => true,
                     (Some(a), Some(b)) => {
                         a.transform == b.transform && old.mask(a.mask) == new.mask(b.mask)
@@ -561,6 +575,32 @@ mod tests {
             .draw();
         let bounds = scene_bounds(&copy).unwrap();
         assert!(bounds.contains_rect(Rect::new(-1e6, -1e6, 1e6, 1e6)));
+    }
+
+    #[test]
+    fn a_change_to_how_a_group_filters_damages_its_clip() {
+        let blur = [Filter::blur(4.)];
+        let make = |group: GroupRef<'_>| {
+            let mut scene = Scene::new();
+            let mut painter = Painter::new(&mut scene);
+            painter.push_fill_clip(Rect::new(0., 0., 200., 100.));
+            painter.with_group(group, |painter| {
+                painter.fill_rect(Rect::new(10., 10., 20., 20.), RED);
+            });
+            painter.pop_clip();
+            scene
+        };
+        let larger = Affine::scale(2.);
+        let blurred = GroupRef::new().with_filters(&blur);
+        let behind = GroupRef::new().with_backdrop_filters(&blur);
+        for [old, new] in [
+            [blurred.clone(), blurred.with_filter_transform(larger)],
+            [GroupRef::new(), behind.clone()],
+            [behind.clone(), behind.with_filter_transform(larger)],
+        ] {
+            let damage = diff(&make(old), &make(new)).unwrap();
+            assert_eq!(damage, Rect::new(0., 0., 200., 100.));
+        }
     }
 
     #[test]
