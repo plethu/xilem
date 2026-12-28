@@ -7,16 +7,18 @@
 
 use std::sync::Arc;
 
-use crate::app::{Damage, RenderRoot, RenderRootOptions, WindowSizePolicy};
+use crate::app::{CullingSink, Damage, RenderRoot, RenderRootOptions, WindowSizePolicy};
 use crate::core::{
     ChildrenIds, CollectionWidget, NewWidget, SubwindowId, Widget, WidgetPod, WidgetTag,
     WindowEvent,
 };
 use crate::dpi::PhysicalSize;
+use crate::imaging::Painter;
+use crate::imaging::record::{Glyph, Scene};
 use crate::kurbo::{Affine, Point, Rect};
 use crate::layout::{AsUnit, Length, SizeDef, UnitPoint};
 use crate::palette::css::{BLUE, GREEN, ORANGE, PURPLE, RED};
-use crate::peniko::Color;
+use crate::peniko::{Blob, Color, FontData};
 use crate::properties::Background;
 use crate::testing::{ModularWidget, ROBOTO, TestHarness};
 use crate::theme::test_property_set;
@@ -70,7 +72,7 @@ fn assert_region(damage: &Damage) -> &[Rect] {
 
 #[test]
 fn first_frame_is_full_and_idle_frames_are_empty() {
-    let test_font = crate::peniko::Blob::new(Arc::new(ROBOTO));
+    let test_font = Blob::new(Arc::new(ROBOTO));
     let mut root = RenderRoot::new(
         colored_box(RED).erased(),
         |_| {},
@@ -409,6 +411,132 @@ fn subwindows_damage_their_content() {
 }
 
 // --- MARK: TEXT
+
+macro_rules! font {
+    ($path:literal) => {
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/resources/fonts/",
+            $path
+        ))
+    };
+}
+const NOTO_SANS_ARABIC: &[u8] = font!("noto_sans_arabic/NotoSansArabic-Subset.ttf");
+const NOTO_SANS_MATH: &[u8] = font!("noto_sans_math/NotoSansMath-Subset.ttf");
+const GEIST_MONO: &[u8] = font!("geist_mono/GeistMono-Subset.otf");
+
+const REGULAR: &[i16] = &[];
+/// The largest of the font's weights, in the units of 2.14 bits that variations have.
+const BLACK: &[i16] = &[1 << 14];
+
+#[derive(Clone, Copy)]
+struct TestGlyph {
+    font: &'static [u8],
+    variation: &'static [i16],
+    id: u32,
+    /// Where it is, in ems from its origin.
+    bounds: Rect,
+}
+
+/// Glyphs that are larger than most.
+const LARGE_GLYPHS: [TestGlyph; 4] = [
+    // ﷽
+    TestGlyph {
+        font: NOTO_SANS_ARABIC,
+        variation: REGULAR,
+        id: 2,
+        bounds: Rect::new(0.008, -0.784, 9.747, 0.322),
+    },
+    TestGlyph {
+        font: NOTO_SANS_ARABIC,
+        variation: BLACK,
+        id: 2,
+        bounds: Rect::new(0.012, -0.913, 11.572, 0.338),
+    },
+    // `⟨` around something tall
+    TestGlyph {
+        font: NOTO_SANS_MATH,
+        variation: REGULAR,
+        id: 1,
+        bounds: Rect::new(0.08, -3.104, 0.883, 2.548),
+    },
+    // The line in the middle of `--->`
+    TestGlyph {
+        font: GEIST_MONO,
+        variation: REGULAR,
+        id: 1,
+        bounds: Rect::new(-1.738, -0.3, 0.5, -0.29),
+    },
+];
+
+fn paint_glyph(glyph: TestGlyph, origin: Point) -> impl Fn(&mut Painter<'_>, Color) + 'static {
+    let font = FontData::new(Blob::new(Arc::new(glyph.font)), 0);
+    let (x, y) = (origin.x as f32, origin.y as f32);
+    move |painter, color| {
+        painter
+            .glyphs(&font, color)
+            .font_size(20.)
+            .normalized_coords(glyph.variation)
+            .fill_glyphs([Glyph { id: glyph.id, x, y }]);
+    }
+}
+
+fn repainted_glyph_damage(glyph: TestGlyph, origin: Point) -> Rect {
+    let paint = paint_glyph(glyph, origin);
+    let tag = WidgetTag::unique();
+    let widget =
+        ModularWidget::new(GREEN).paint_fn(move |color, _, _, painter| paint(painter, *color));
+    let widget = NewWidget::new(widget).with_tag(tag);
+    let mut harness = TestHarness::create_with_size(test_property_set(), widget, (400, 200));
+    let _ = damage(&mut harness);
+    harness.edit_widget(tag, |mut widget| {
+        widget.widget.state = RED;
+        widget.ctx.request_paint_only();
+    });
+    let window = window_bounds(&mut harness);
+    damage(&mut harness).bounds(window).unwrap()
+}
+
+#[test]
+fn a_large_glyph_damages_all_of_itself() {
+    let origin = Point::new(50., 80.);
+    for glyph in LARGE_GLYPHS {
+        let bounds = glyph.bounds.scale_from_origin(20.) + origin.to_vec2();
+        assert_contains(repainted_glyph_damage(glyph, origin), bounds);
+    }
+}
+
+#[test]
+fn a_letter_in_a_font_with_a_large_glyph_damages_no_more_than_in_others() {
+    for variation in [REGULAR, BLACK] {
+        let alef = TestGlyph {
+            font: NOTO_SANS_ARABIC,
+            variation,
+            id: 1,
+            bounds: Rect::ZERO,
+        };
+        let damaged = repainted_glyph_damage(alef, Point::new(50., 60.));
+        assert!(damaged.width() <= 80., "{damaged:?}");
+    }
+}
+
+#[test]
+fn a_large_glyph_is_kept_wherever_it_shows() {
+    let is_kept = |glyph, region| {
+        let mut scene = Scene::new();
+        let mut sink = CullingSink::new(&mut scene, region);
+        paint_glyph(glyph, Point::ZERO)(&mut Painter::new(&mut sink), RED);
+        !scene.commands().is_empty()
+    };
+    for glyph in LARGE_GLYPHS {
+        let Rect { x0, y0, x1, y1 } = glyph.bounds.scale_from_origin(20.);
+        assert!(is_kept(glyph, Rect::new(x0, y0, x0 + 1., y1)));
+        assert!(is_kept(glyph, Rect::new(x1 - 1., y0, x1, y1)));
+        assert!(is_kept(glyph, Rect::new(x0, y0, x1, y0 + 1.)));
+        assert!(is_kept(glyph, Rect::new(x0, y1 - 1., x1, y1)));
+        assert!(!is_kept(glyph, Rect::new(300., y0, 301., y1)));
+    }
+}
 
 #[test]
 fn typing_and_caret_blink_damage_little() {

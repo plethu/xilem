@@ -23,6 +23,7 @@ Tpyo = "Tpyo" # Intentional typo for a strikethrough test
 # Case insensitive
 [default.extend-words]
 seeked = "seeked" # Part of the HTML standard
+loca = "loca" # A table of TrueType fonts
 
 [files]
 # Include .github, .cargo, etc.
