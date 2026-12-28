@@ -14,6 +14,9 @@ an app gets that fork's changes without a patch of its own. An app that names an
 itself names it by the same address and `rev`, with all 40 digits. cargo takes a shorter `rev`, or a
 `branch`, for another source, even at the same commit, and the types of the two don't match.
 
+Imaging comes from [plethu/imaging](https://github.com/plethu/imaging) in the same way, and an app that
+names one of its crates does the same.
+
 ## Host and platform
 
 An accessibility close exits cleanly, a failed clipboard write is logged instead of panicking, and
