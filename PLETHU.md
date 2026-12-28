@@ -11,7 +11,8 @@ Recite's Writer, cuebook's lab and dapple's lab pin revisions of `main`. `masonr
 
 All of AccessKit comes from [plethu/accesskit](https://github.com/plethu/accesskit) by revision, so
 an app gets that fork's changes without a patch of its own. An app that names an AccessKit crate
-itself names it by the same address and revision, as the types don't match otherwise.
+itself names it by the same address and `rev`, with all 40 digits. cargo takes a shorter `rev`, or a
+`branch`, for another source, even at the same commit, and the types of the two don't match.
 
 ## Host and platform
 
