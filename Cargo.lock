@@ -2057,8 +2057,7 @@ checksum = "09e54e57b4c48b40f7aec75635392b12b3421fa26fe8b4332e63138ed278459c"
 [[package]]
 name = "imaging"
 version = "0.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4dd4747826e4bc4d6c74c2a141ed4bbf223189ba10aef325a9e7979f94adf284"
+source = "git+https://github.com/plethu/imaging?rev=a22d1b06861ce5412258dd4de8551cc8fb779d7e#a22d1b06861ce5412258dd4de8551cc8fb779d7e"
 dependencies = [
  "kurbo",
  "peniko",
@@ -2068,8 +2067,7 @@ dependencies = [
 [[package]]
 name = "imaging_vello"
 version = "0.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3eebb265e16fc89a7728ece3569867d491bea60f1c57d0de7c772f5951a34de4"
+source = "git+https://github.com/plethu/imaging?rev=a22d1b06861ce5412258dd4de8551cc8fb779d7e#a22d1b06861ce5412258dd4de8551cc8fb779d7e"
 dependencies = [
  "imaging",
  "imaging_vello_cpu",
@@ -2082,13 +2080,13 @@ dependencies = [
 [[package]]
 name = "imaging_vello_cpu"
 version = "0.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a64a12ceb5931831d6b4967c4a6533216e6549e42d7d72f0edaaf65073c6e72"
+source = "git+https://github.com/plethu/imaging?rev=a22d1b06861ce5412258dd4de8551cc8fb779d7e#a22d1b06861ce5412258dd4de8551cc8fb779d7e"
 dependencies = [
  "glifo",
  "imaging",
  "kurbo",
  "peniko",
+ "skrifa 0.50.0",
  "vello_common",
  "vello_cpu",
 ]
@@ -2096,8 +2094,7 @@ dependencies = [
 [[package]]
 name = "imaging_wgpu"
 version = "0.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9f89d26670625493e8c5b64297b536d4f74fc0a290f6520520807eaa30335a88"
+source = "git+https://github.com/plethu/imaging?rev=a22d1b06861ce5412258dd4de8551cc8fb779d7e#a22d1b06861ce5412258dd4de8551cc8fb779d7e"
 dependencies = [
  "imaging",
  "wgpu",
