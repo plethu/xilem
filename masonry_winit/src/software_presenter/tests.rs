@@ -4,7 +4,7 @@
 use imaging::render::ImageRenderer;
 use imaging_vello_cpu::VelloCpuRenderer;
 use masonry::app::VisualLayerPlan;
-use masonry::core::{LayoutCtx, NewWidget, SubwindowId, Widget, WidgetTag, WindowEvent};
+use masonry::core::{LayoutCtx, NewWidget, SubwindowId, Widget, WidgetMut, WidgetTag, WindowEvent};
 use masonry::dpi::PhysicalSize;
 use masonry::kurbo::{Affine, Point, Rect, Size};
 use masonry::layout::{AsUnit, Length};
@@ -127,38 +127,51 @@ impl PixelCheck {
     }
 }
 
-/// Checks that a change of a widget's color shows, and is rendered by its damage.
+/// Checks that a change shows, and is rendered by its damage.
 #[track_caller]
-fn check_recolor(root: NewWidget<impl Widget>, tag: WidgetTag<ModularWidget<Color>>) {
-    let params = TestHarnessParams::default().with_size((400, 260));
+fn check_change<W: Widget>(
+    root: NewWidget<impl Widget>,
+    scale: f64,
+    tag: WidgetTag<W>,
+    change: impl FnOnce(WidgetMut<'_, W>),
+) {
+    let params = TestHarnessParams::default()
+        .with_size((400, 260))
+        .with_scale(scale);
     let mut harness = TestHarness::create_with(default_property_set(), root, params);
     let mut check = PixelCheck::new();
     check.frame(&mut harness, "first frame");
     let before = check.full.pixels().to_vec();
-    harness.edit_widget(tag, |mut widget| {
-        widget.widget.state = BLUE;
-        widget.ctx.request_paint_only();
-    });
-    check.frame(&mut harness, "recolor");
-    assert_ne!(check.full.pixels(), before, "the widget doesn't show");
+    harness.edit_widget(tag, change);
+    check.frame(&mut harness, "changed");
+    assert_ne!(check.full.pixels(), before, "the change doesn't show");
     assert_eq!(check.partial_frames, 1);
+}
+
+fn recolor(mut widget: WidgetMut<'_, ModularWidget<Color>>) {
+    widget.widget.state = BLUE;
+    widget.ctx.request_paint_only();
 }
 
 /// They don't overlap, but the pixel they both end in shows some of the shape.
 #[test]
 fn a_shape_that_ends_in_the_pixel_a_clip_starts_in_is_rendered() {
-    const EDGE: f64 = 39.75;
-    for transform in [Affine::IDENTITY, Affine::translate((0.3, 0.))] {
+    // At 133%, a whole logical pixel ends inside a device pixel.
+    for (edge, moved, scale) in [(39.75, 0., 1.), (39.75, 0.3, 1.), (40., 0., 1.33)] {
         let tag = WidgetTag::unique();
         let shape = ModularWidget::new(RED)
             .measure_fn(|_, _, _, _, _, _| 80.px())
-            .paint_fn(|color, _, _, painter| {
-                painter.push_fill_clip(Rect::new(EDGE, 0., 80., 80.));
-                painter.fill_rect(Rect::new(0., 0., EDGE, 80.), *color);
+            .paint_fn(move |color, _, _, painter| {
+                painter.push_fill_clip(Rect::new(edge, 0., 80., 80.));
+                painter.fill_rect(Rect::new(0., 0., edge, 80.), *color);
                 painter.pop_clip();
             });
+        let transform = Affine::translate((moved, 0.));
         let shape = shape.prepare().with_tag(tag).with_transform(transform);
-        check_recolor(NewWidget::new(Flex::column().with_fixed(shape)), tag);
+        let root = Flex::column()
+            .cross_axis_alignment(CrossAxisAlignment::Start)
+            .with_fixed(shape);
+        check_change(root.prepare(), scale, tag, recolor);
     }
 }
 
@@ -178,7 +191,55 @@ fn a_clip_that_ends_in_the_pixel_the_next_one_starts_in_is_rendered() {
         ctx.place_child(child, Point::ZERO);
     });
     let outer = outer.prepare().with_transform(Affine::translate((0.5, 0.)));
-    check_recolor(NewWidget::new(Flex::column().with_fixed(outer)), tag);
+    check_change(Flex::column().with_fixed(outer).prepare(), 1., tag, recolor);
+}
+
+/// A widget that paints more than its clip shows, which is this high.
+fn clipped(height: f64) -> ModularWidget<f64> {
+    ModularWidget::new(height)
+        .measure_fn(|_, _, _, _, _, _| 80.px())
+        .layout_fn(|height, ctx, _, _| ctx.set_clip_path(Rect::new(0., 0., 80., *height)))
+        .paint_fn(|_, ctx, _, painter| painter.fill_rect(ctx.border_box(), RED))
+}
+
+#[test]
+fn a_clip_that_shrinks_cuts_what_its_widget_paints() {
+    let tag = WidgetTag::unique();
+    let root = Flex::column().with_fixed(clipped(40.).prepare().with_tag(tag));
+    check_change(root.prepare(), 1., tag, |mut widget| {
+        widget.widget.state = 20.;
+        widget.ctx.request_layout();
+    });
+}
+
+#[test]
+fn a_clip_that_shrinks_cuts_a_widget_with_a_smaller_clip() {
+    // What it paints before its content isn't clipped by itself.
+    let inner = clipped(10.).pre_paint_fn(|_, ctx, _, painter| {
+        painter.fill_rect(ctx.border_box(), BLUE);
+    });
+    let outer = ModularWidget::new_parent(inner.prepare()).layout_fn(|inner, ctx, _, size| {
+        ctx.set_clip_path(size.to_rect());
+        ctx.run_layout(inner, Size::new(80., 80.));
+        ctx.place_child(inner, Point::ZERO);
+    });
+    let tag = WidgetTag::unique();
+    let sized = SizedBox::new(outer.prepare())
+        .width(80.px())
+        .height(40.px());
+    let root = Flex::column().with_fixed(sized.prepare().with_tag(tag));
+    check_change(root.prepare(), 1., tag, |mut sized| {
+        SizedBox::set_height(&mut sized, 20.px());
+    });
+}
+
+#[test]
+fn a_widget_that_is_hidden_is_removed() {
+    let tag = WidgetTag::unique();
+    let root = ModularWidget::new_parent(colored_box(RED));
+    check_change(root.prepare().with_tag(tag), 1., tag, |mut parent| {
+        parent.ctx.set_stashed(&mut parent.widget.state, true);
+    });
 }
 
 #[test]
