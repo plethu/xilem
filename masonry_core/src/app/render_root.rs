@@ -18,7 +18,7 @@ use tree_arena::{ArenaMut, TreeArena};
 use understory_timing::{TimerId, TimerInstant, TimerQueue};
 
 use crate::app::RenderRootSignal::UnhandledTextEvent;
-use crate::app::focus_toward::{Next, find_next, first_stop};
+use crate::app::focus_toward::{Next, ended_on_empty_space, find_next, first_stop, places_in};
 use crate::app::subwindow_stack::SubwindowStack;
 use crate::app::{DamageTracker, FocusOutcome, FocusStep, VisualLayerPlan};
 use crate::core::keyboard::Key;
@@ -1172,6 +1172,16 @@ impl RenderRoot {
         node.is_some_and(|node| node.item.state.accepts_focus)
     }
 
+    /// Whether this widget draws anything itself. One that wasn't painted yet might.
+    pub(crate) fn paints(&self, id: WidgetId) -> bool {
+        let scenes = self.global_state.scene_cache.get(&id);
+        scenes.is_none_or(|(pre_paint, paint, post_paint)| {
+            [pre_paint, paint, post_paint]
+                .iter()
+                .any(|scene| !scene.is_empty())
+        })
+    }
+
     /// Forgets what the focus would have been given back to, as whoever uses the app has moved on.
     pub(crate) fn drop_owed_focus(&mut self) {
         if std::mem::take(&mut self.global_state.focus_is_owed) {
@@ -1217,7 +1227,9 @@ impl RenderRoot {
     /// The search starts from the [focus anchor](crate::doc::masonry_concepts#focus-anchor) if
     /// nothing has the focus. The nearest widget in that direction wins, and left and right prefer
     /// the same row. A scrolling area is gone through, and scrolled to its end, before the focus
-    /// leaves it. A widget can also [keep the direction for itself](Widget::direction_use).
+    /// leaves it. If only empty space is left to scroll to, that and leaving are one step. What is
+    /// further away than one step scrolls is scrolled to before it gets the focus. A widget can also
+    /// [keep the direction for itself](Widget::direction_use).
     ///
     /// Only a new press goes round from one end of a row or column to the other, leads from a widget
     /// that lies over another one to that one, or starts to work a widget that keeps the direction.
@@ -1279,25 +1291,30 @@ impl RenderRoot {
             }
         }
 
-        match find_next(self, from, step, within) {
-            Some(Next::Focus(id)) => {
-                self.move_focus_into_view(id);
-                FocusOutcome::Moved(id)
-            }
-            Some(Next::Scroll(id)) => {
-                let event = AccessEvent {
-                    action: step.direction.scroll_action(),
-                    data: None,
-                };
-                let handled = run_on_access_event_pass(self, &event, id);
-                self.run_rewrite_passes();
-                if handled.is_handled() {
-                    FocusOutcome::Scrolled(id)
-                } else {
-                    FocusOutcome::Unmoved
+        let mut outcome = FocusOutcome::Unmoved;
+        loop {
+            let area = match find_next(self, from, step, within) {
+                Some(Next::Focus(id)) => {
+                    self.move_focus_into_view(id);
+                    return FocusOutcome::Moved(id);
                 }
+                Some(Next::Scroll(area)) => area,
+                None => return outcome,
+            };
+            let before = places_in(self, area);
+            let event = AccessEvent {
+                action: step.direction.scroll_action(),
+                data: None,
+            };
+            let handled = run_on_access_event_pass(self, &event, area);
+            self.run_rewrite_passes();
+            if !handled.is_handled() {
+                return outcome;
             }
-            None => FocusOutcome::Unmoved,
+            outcome = FocusOutcome::Scrolled(area);
+            if !ended_on_empty_space(self, area, step.direction, &before) {
+                return outcome;
+            }
         }
     }
 

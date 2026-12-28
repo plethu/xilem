@@ -64,6 +64,12 @@ pub enum DirectionUse {
     /// Masonry looks for the next widget within it first. If there is none, it gives the widget
     /// the accessibility action that scrolls in that direction.
     Scroll,
+    /// The widget shows all that it has in that direction, and has asked for more, as a list does
+    /// that loads its rows.
+    ///
+    /// An input that is [held](crate::app::FocusStep::repeat) stops there until the rest has come.
+    /// A new press leaves the widget, as the rest may never come.
+    AwaitMore,
 }
 
 /// How far an arrow key or a step scrolls a view of this length, in logical pixels.

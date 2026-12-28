@@ -1026,13 +1026,18 @@ impl Widget for VirtualScroll {
 
     fn direction_use(&self, _ctx: &QueryCtx<'_>, direction: FocusDirection) -> DirectionUse {
         let offset = self.virtual_list.scroll_offset();
-        let hidden = if direction.is_forward() != self.direction.is_reverse() {
-            self.max_scroll_offset - offset
+        let last = self.virtual_list.len().saturating_sub(1);
+        let (hidden, end) = if direction.is_forward() != self.direction.is_reverse() {
+            (self.max_scroll_offset - offset, last)
         } else {
-            offset
+            (offset, 0)
         };
-        if direction.axis() == self.direction.axis() && hidden > MIN_HIDDEN {
+        if direction.axis() != self.direction.axis() {
+            DirectionUse::MoveFocus
+        } else if hidden > MIN_HIDDEN {
             DirectionUse::Scroll
+        } else if !self.action_handled && !self.items.contains_key(&end) {
+            DirectionUse::AwaitMore
         } else {
             DirectionUse::MoveFocus
         }
