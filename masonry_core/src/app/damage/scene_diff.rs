@@ -62,6 +62,7 @@ fn draw_bounds(draw: &Draw) -> Option<Rect> {
         Draw::GlyphRun(run) => {
             if is_source_over(run.composite) {
                 let shape = GlyphRunShape {
+                    font: &run.font,
                     transform: run.transform,
                     glyph_transform: run.glyph_transform,
                     font_size: run.font_size,

@@ -257,7 +257,8 @@ sub-rectangle image targets in `imaging`.
 each widget's draw bounds, and `CullingSink` drops draws outside a region before they reach a
 renderer. A clip or group that changes damages what is drawn within it, though those draws are the
 same. A shape that ends in the device pixel where its clip starts shows in that pixel, so it counts
-too (#59).
+too (#59). Glyphs are taken to fit in a box of a few ems, and in the font's own bounds where it has
+larger ones, such as the ligatures ﷽ and `--->`.
 
 ### Presenting through softbuffer
 

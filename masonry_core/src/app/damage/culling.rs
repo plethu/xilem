@@ -134,6 +134,7 @@ impl PaintSink for CullingSink<'_> {
         buffer.clear();
         buffer.extend(glyphs);
         let shape = GlyphRunShape {
+            font: draw.font,
             transform: draw.transform,
             glyph_transform: draw.glyph_transform,
             font_size: draw.font_size,
