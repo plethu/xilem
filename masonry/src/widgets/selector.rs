@@ -191,10 +191,8 @@ impl Widget for Selector {
                 }
                 // TODO - On arrow key, change selected_item
             }
-            TextEvent::WindowFocusChange(false) => {
-                if std::mem::take(&mut self.key_armed) {
-                    ctx.set_active(false);
-                }
+            TextEvent::WindowFocusChange(false) if std::mem::take(&mut self.key_armed) => {
+                ctx.set_active(false);
             }
             // TODO - Handle text selection
             // (e.g. if options are A, B and C, typing "C" should set selected_option to 2)
@@ -241,10 +239,8 @@ impl Widget for Selector {
                 ctx.request_pre_paint();
                 ctx.request_paint_only();
             }
-            Update::StashedChanged(true) => {
-                if std::mem::take(&mut self.key_armed) {
-                    ctx.set_active(false);
-                }
+            Update::StashedChanged(true) if std::mem::take(&mut self.key_armed) => {
+                ctx.set_active(false);
             }
             Update::HoveredChanged(_) | Update::ActiveChanged(_) => {
                 ctx.request_pre_paint();

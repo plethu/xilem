@@ -142,10 +142,8 @@ impl Widget for Checkbox {
                     ctx.set_handled();
                 }
             }
-            TextEvent::WindowFocusChange(false) => {
-                if std::mem::take(&mut self.key_armed) {
-                    ctx.set_active(false);
-                }
+            TextEvent::WindowFocusChange(false) if std::mem::take(&mut self.key_armed) => {
+                ctx.set_active(false);
             }
             _ => (),
         }
@@ -192,10 +190,8 @@ impl Widget for Checkbox {
                 }
                 ctx.request_paint_only();
             }
-            Update::StashedChanged(true) => {
-                if std::mem::take(&mut self.key_armed) {
-                    ctx.set_active(false);
-                }
+            Update::StashedChanged(true) if std::mem::take(&mut self.key_armed) => {
+                ctx.set_active(false);
             }
             _ => {}
         }

@@ -1907,7 +1907,7 @@ impl_context_method!(
         /// this method (and is still interactive). Setting this to `false` clears only the
         /// explicit active state; pointer capture still keeps the widget active until released.
         ///
-        /// Changes are applied in the next update pass, updating [`is_active`](Self::is_active),
+        /// Changes are applied in the next update pass, updating [`is_active`](crate::core::EventCtx::is_active),
         /// [`Selector::with_active`](crate::core::Selector::with_active), and sending
         /// [`Update::ActiveChanged`](crate::core::Update::ActiveChanged).
         ///

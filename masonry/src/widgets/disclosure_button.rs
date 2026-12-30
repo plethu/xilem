@@ -128,10 +128,8 @@ impl Widget for DisclosureButton {
                     // TODO: Submit actions?
                 }
             }
-            TextEvent::WindowFocusChange(false) => {
-                if std::mem::take(&mut self.key_armed) {
-                    ctx.set_active(false);
-                }
+            TextEvent::WindowFocusChange(false) if std::mem::take(&mut self.key_armed) => {
+                ctx.set_active(false);
             }
             _ => (),
         }
@@ -171,10 +169,10 @@ impl Widget for DisclosureButton {
             Update::HoveredChanged(_) | Update::ActiveChanged(_) => {
                 ctx.request_render();
             }
-            Update::DisabledChanged(true) | Update::StashedChanged(true) => {
-                if std::mem::take(&mut self.key_armed) {
-                    ctx.set_active(false);
-                }
+            Update::DisabledChanged(true) | Update::StashedChanged(true)
+                if std::mem::take(&mut self.key_armed) =>
+            {
+                ctx.set_active(false);
             }
             _ => {}
         }
