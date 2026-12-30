@@ -940,15 +940,19 @@ impl MasonryAppInner {
         }
     }
 
-    fn apply_external_image_requests(&mut self) {
+    fn drain_external_image_requests(&mut self) -> bool {
         let (Some(renderer), Some(device)) = (&mut self.renderer, &self.device) else {
-            return;
+            return false;
         };
         let mut redraw = false;
         for request in self.external_image_receiver.try_iter() {
             redraw |= request.apply(renderer.as_mut(), &device.device);
         }
-        if redraw {
+        redraw
+    }
+
+    fn apply_external_image_requests(&mut self) {
+        if self.drain_external_image_requests() {
             for window in self.windows.values() {
                 window.handle.request_redraw();
             }
@@ -987,6 +991,14 @@ impl MasonryAppInner {
                 window.accesskit_adapter.update_if_active(|| tree_update);
             }
             return;
+        }
+
+        if self.drain_external_image_requests() {
+            for (&other_id, window) in &self.windows {
+                if other_id != handle_id {
+                    window.handle.request_redraw();
+                }
+            }
         }
 
         let Some(device_handle) = self.device.as_ref() else {

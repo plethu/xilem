@@ -48,10 +48,10 @@ tree_arena = { version = "0.3.0", path = "tree_arena" }
 include_doc_path = { version = "0.1.0", path = "include_doc_path", package = "linebender_include_doc_path" }
 
 anymore = "1.0.0"
-imaging = { git = "https://github.com/plethu/imaging", rev = "a22d1b06861ce5412258dd4de8551cc8fb779d7e" }
-imaging_wgpu = { git = "https://github.com/plethu/imaging", rev = "a22d1b06861ce5412258dd4de8551cc8fb779d7e" }
-imaging_vello = { git = "https://github.com/plethu/imaging", rev = "a22d1b06861ce5412258dd4de8551cc8fb779d7e" }
-imaging_vello_cpu = { git = "https://github.com/plethu/imaging", rev = "a22d1b06861ce5412258dd4de8551cc8fb779d7e" }
+imaging = { git = "https://github.com/plethu/imaging", rev = "10b787a1fdbb937bbe2a4a4ac97528f6448e1805" }
+imaging_wgpu = { git = "https://github.com/plethu/imaging", rev = "10b787a1fdbb937bbe2a4a4ac97528f6448e1805" }
+imaging_vello = { git = "https://github.com/plethu/imaging", rev = "10b787a1fdbb937bbe2a4a4ac97528f6448e1805" }
+imaging_vello_cpu = { git = "https://github.com/plethu/imaging", rev = "10b787a1fdbb937bbe2a4a4ac97528f6448e1805" }
 wgpu = "30.0.1"
 kurbo = "0.13.1"
 parley = "0.12.0"

@@ -16,8 +16,9 @@ of its own. An app that names an AccessKit crate uses the same address and `rev`
 digits. Cargo treats a shorter `rev` or a `branch` as a different source, even at the same commit,
 so the types don't match.
 
-Imaging comes from [plethu/imaging](https://github.com/plethu/imaging) in the same way, and an app that
-names one of its crates does the same.
+Imaging comes from [plethu/imaging](https://github.com/plethu/imaging) at
+`10b787a1fdbb937bbe2a4a4ac97528f6448e1805` in the same way, and an app that names one of its crates
+does the same.
 
 ## Host and platform
 
