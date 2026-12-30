@@ -268,6 +268,7 @@ impl<State: 'static, Action: 'static> View<State, Action, ViewCtx> for TextInput
     fn build(&self, ctx: &mut ViewCtx, _: &mut State) -> (Self::Element, Self::ViewState) {
         // TODO: Maybe we want a shared TextArea View?
         let mut text_area = widgets::TextArea::new_editable(&self.contents)
+            .with_tracked_changes()
             .with_protected(self.protected)
             .with_text_alignment(self.text_alignment)
             .with_insert_newline(self.insert_newline)
@@ -367,16 +368,7 @@ impl<State: 'static, Action: 'static> View<State, Action, ViewCtx> for TextInput
 
         let mut text_area = widgets::TextInput::text_mut(&mut element);
 
-        // Unlike the other properties, we don't compare to the previous value;
-        // instead, we compare directly to the element's text. This is to handle
-        // cases like "Previous data says contents is 'fooba', user presses 'r',
-        // now data and contents are both 'foobar' but previous data is 'fooba'"
-        // without calling `set_text`.
-
-        // This is probably not the right behaviour, but determining what is the right behaviour is hard
-        if text_area.widget.text() != &self.contents {
-            widgets::TextArea::reset_text(&mut text_area, &self.contents);
-        }
+        widgets::TextArea::sync_text(&mut text_area, &self.contents);
 
         if prev.text_size != self.text_size {
             super::text_size::update_area(&mut text_area, self.text_size);
@@ -418,7 +410,7 @@ impl<State: 'static, Action: 'static> View<State, Action, ViewCtx> for TextInput
         &self,
         _: &mut Self::ViewState,
         message: &mut MessageCtx,
-        _: Mut<'_, Self::Element>,
+        mut element: Mut<'_, Self::Element>,
         app_state: &mut State,
     ) -> MessageResult<Action> {
         debug_assert!(
@@ -428,6 +420,9 @@ impl<State: 'static, Action: 'static> View<State, Action, ViewCtx> for TextInput
         match message.take_message::<TextAction>() {
             Some(action) => match *action {
                 TextAction::Changed(text) => {
+                    widgets::TextArea::acknowledge_change(&mut widgets::TextInput::text_mut(
+                        &mut element,
+                    ));
                     MessageResult::Action((self.on_changed)(app_state, text))
                 }
                 TextAction::Entered(text) if self.on_enter.is_some() => {

@@ -43,8 +43,10 @@ mod one_of;
 
 mod any_view;
 mod masonry_root;
+mod mounted_view;
 mod pod;
 mod view_ctx;
+mod view_driver;
 mod widget_view;
 
 #[cfg(test)]
@@ -52,6 +54,9 @@ mod test_util;
 
 pub use any_view::*;
 pub use masonry_root::*;
+#[doc(hidden)]
+pub use mounted_view::MountedView;
 pub use pod::*;
 pub use view_ctx::*;
+pub use view_driver::{DriveResult, ViewDriver};
 pub use widget_view::*;

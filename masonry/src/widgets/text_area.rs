@@ -70,6 +70,7 @@ pub struct TextArea<const USER_EDITABLE: bool> {
     accessibility: PlainEditorAccessibility,
     history: History,
     composition_start: Option<Snapshot>,
+    pending_changes: Option<usize>,
     /// Placeholder text exposed to accessibility APIs by an editable text area.
     placeholder: ArcStr,
     /// The generation of `editor` which we have rendered.
@@ -120,6 +121,31 @@ impl TextArea<true> {
     /// To change the font size, use `with_style`, setting [`StyleProperty::FontSize`](crate::parley::StyleProperty::FontSize).
     pub fn new_editable(text: &str) -> Self {
         Self::new(text)
+    }
+
+    /// Tracks emitted changes for a controller that takes [`TextAction::Changed`] in order.
+    ///
+    /// Acknowledge each change with [`Self::acknowledge_change`] and apply the controller's
+    /// text with [`Self::sync_text`].
+    pub fn with_tracked_changes(mut self) -> Self {
+        self.pending_changes = Some(0);
+        self
+    }
+
+    /// Acknowledges delivery of one [`TextAction::Changed`].
+    pub fn acknowledge_change(this: &mut WidgetMut<'_, Self>) {
+        if let Some(pending) = &mut this.widget.pending_changes {
+            *pending = pending.saturating_sub(1);
+        }
+    }
+
+    /// Applies the controller's text once all tracked changes have been delivered.
+    ///
+    /// If the text already matches, retains the caret, selection, and undo history.
+    pub fn sync_text(this: &mut WidgetMut<'_, Self>, text: &str) {
+        if this.widget.pending_changes.unwrap_or(0) == 0 && this.widget.text() != text {
+            Self::reset_text(this, text);
+        }
     }
 
     /// Marks this text area as a protected (password) input.
@@ -178,6 +204,7 @@ impl<const EDITABLE: bool> TextArea<EDITABLE> {
             accessibility: PlainEditorAccessibility::default(),
             history: History::default(),
             composition_start: None,
+            pending_changes: None,
             placeholder: "".into(),
             rendered_generation: Generation::default(),
             word_wrap: true,
@@ -711,6 +738,13 @@ impl<const EDITABLE: bool> TextArea<EDITABLE> {
         }
     }
 
+    fn submit_change(&mut self, ctx: &mut EventCtx<'_>, text: String) {
+        if let Some(pending) = &mut self.pending_changes {
+            *pending += 1;
+        }
+        ctx.submit_action::<TextAction>(TextAction::Changed(text));
+    }
+
     fn finish_external_edit(&mut self, ctx: &mut EventCtx<'_>, before: Option<Snapshot>) {
         if let Some(masked) = &mut self.masked {
             masked.invalidate_sync();
@@ -722,7 +756,7 @@ impl<const EDITABLE: bool> TextArea<EDITABLE> {
         }
         let new_generation = self.editor.generation();
         if new_generation != self.rendered_generation {
-            ctx.submit_action::<TextAction>(TextAction::Changed(self.text().into_iter().collect()));
+            self.submit_change(ctx, self.text().into_iter().collect());
             ctx.request_layout();
             self.rendered_generation = new_generation;
         }
@@ -743,7 +777,7 @@ impl<const EDITABLE: bool> TextArea<EDITABLE> {
         driver.insert_or_replace_selection(&replay.text);
         driver.select_byte_range(replay.selection[0], replay.selection[1]);
         self.rendered_generation = self.editor.generation();
-        ctx.submit_action::<TextAction>(TextAction::Changed(self.editor.raw_text().to_owned()));
+        self.submit_change(ctx, self.editor.raw_text().to_owned());
         ctx.request_layout();
     }
 }
@@ -1191,9 +1225,7 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
                         if let Some(masked) = &mut self.masked {
                             masked.invalidate_sync();
                         }
-                        ctx.submit_action::<Self::Action>(TextAction::Changed(
-                            self.text().into_iter().collect(),
-                        ));
+                        self.submit_change(ctx, self.text().into_iter().collect());
                         ctx.request_layout();
                     } else {
                         ctx.request_render();
@@ -1254,7 +1286,7 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
                 ctx.set_handled();
                 if edited {
                     let text = self.text().into_iter().collect();
-                    ctx.submit_action::<Self::Action>(TextAction::Changed(text));
+                    self.submit_change(ctx, text);
                 }
 
                 let new_generation = self.editor.generation();

@@ -32,6 +32,12 @@ and the host use F11 and F12 (#33). The shortcuts are on by default in all build
 `toggle_widget_inspector` and `toggle_debug_paint` let a host put the same tools behind its own
 bindings.
 
+Hosts with their own event loop can mount a view with `xilem_masonry::ViewDriver` (#41).
+Create a `RenderRoot` with the returned widget and queue its action signals in order. Call
+`settle` after input or a task wakeup, and again on a later turn if it reaches the work limit.
+Use `state_mut` and `rebuild` for host-initiated changes, and call `teardown` before discarding
+the root. The host chooses when to redraw and how to route focus and other signals.
+
 Embedded hosts can use `RenderRoot::covers` to ask whether the UI covers a point in logical
 pixels. Transparent layout leaves the host's content available. Focusable controls and the
 rounded geometry of styled backgrounds and borders count. A gradient with any visible stop
@@ -425,14 +431,14 @@ linebender/xilem#1319 discusses the same need. Drop it when upstream Masonry bin
 ## Mounting views in tests
 
 `xilem::testing::ViewHarness`, behind the `testing` feature, mounts a view from app state in
-Masonry's `TestHarness` without a window (#15). `settle` delivers actions and task messages and
-rebuilds as `XilemApp` does until nothing new arrives. `get`, `try_get` and `all` find widgets
+Masonry's `TestHarness` without a window (#15). It uses `ViewDriver` to deliver actions and task
+messages, and redraws until nothing new arrives. `get`, `try_get` and `all` find widgets
 by an accessibility `Query`, and like Testing Library they treat several matches as an error.
 Dropping the harness drops queued messages so blocked workers can stop. Subsequent sends return
 `ProxyError::DriverFinished` without a payload, as in Xilem's winit proxy. `TestHarness::redraw`
 queues the actions its passes submit, and `accessibility_click_on` flushes its actions like every
-other input method. Upstream's `CoreTestHarness` serves the test views in `xilem_core`.
-`ViewHarness` drives live Masonry widgets with layout, redraw and accessibility queries.
+other input method. Revisit sharing the harness with upstream's `CoreTestHarness` when it
+accepts Masonry elements and actions. It still requires `TestElement` and `TestAction`.
 
 ## Widget lookup and paint history
 

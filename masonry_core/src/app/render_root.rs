@@ -426,8 +426,7 @@ impl RenderRoot {
     ///
     /// The provided root widget will always stay the root widget.
     /// (It cannot be changed later for another widget, only its children can change.)
-    /// In case no widget is focused the event pass will target text events
-    /// at the child of the root widget if it only has one child.
+    /// Text events that widgets leave unhandled are reported through the signal sink.
     ///
     /// Note that this doesn't create a window or start an event loop.
     /// The `masonry` crate doesn't provide a way to do that:

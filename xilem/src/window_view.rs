@@ -134,20 +134,23 @@ impl<State> View<State, (), ViewCtx> for WindowView<State> {
         window: Mut<'_, Self::Element>,
         app_state: &mut State,
     ) {
-        self.options.rebuild(&prev.options, window);
-        if self.base_color != prev.base_color
-            && let Some(base_color) = self.base_color
-        {
-            *window.base_color() = base_color;
-        }
+        // A request to rebuild the current view only updates the Masonry tree.
+        if !std::ptr::eq(self, prev) {
+            self.options.rebuild(&prev.options, window);
+            if self.base_color != prev.base_color
+                && let Some(base_color) = self.base_color
+            {
+                *window.base_color() = base_color;
+            }
 
-        if let Some(props) = &self.default_properties
-            && prev
-                .default_properties
-                .as_ref()
-                .is_none_or(|p| !Arc::ptr_eq(p, props))
-        {
-            window.render_root().set_default_properties(props.clone());
+            if let Some(props) = &self.default_properties
+                && prev
+                    .default_properties
+                    .as_ref()
+                    .is_none_or(|p| !Arc::ptr_eq(p, props))
+            {
+                window.render_root().set_default_properties(props.clone());
+            }
         }
 
         self.masonry_root.rebuild(
