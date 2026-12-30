@@ -1308,6 +1308,8 @@ impl RenderRoot {
     /// leaves it. If only empty space is left to scroll to, that and leaving are one step. What is
     /// further away than one step scrolls is scrolled to before it gets the focus. A widget can also
     /// [keep the direction for itself](Widget::direction_use).
+    /// If reading has scrolled the focus out of sight, a step back toward it brings it into view
+    /// without moving the focus.
     ///
     /// Only a new press goes round from one end of a row or column to the other, leads from a widget
     /// that lies over another one to that one, or starts to work a widget that keeps the direction.
@@ -1375,6 +1377,15 @@ impl RenderRoot {
                 Some(Next::Focus(id)) => {
                     self.move_focus_into_view(id);
                     return FocusOutcome::Moved(id);
+                }
+                Some(Next::Show { area, request }) => {
+                    let before = places_in(self, area);
+                    self.global_state.scroll_requests.push(request);
+                    self.run_rewrite_passes();
+                    if places_in(self, area) != before {
+                        return FocusOutcome::Scrolled(area);
+                    }
+                    area
                 }
                 Some(Next::Scroll(area)) => area,
                 None => return outcome,

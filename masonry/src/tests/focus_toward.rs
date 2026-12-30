@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::cell::Cell;
-use std::ops::RangeTo;
+use std::ops::{Range, RangeTo};
 use std::rc::Rc;
 
 use crate::app::{FocusOutcome, FocusStep};
@@ -15,11 +15,11 @@ use crate::core::{
 use crate::kurbo::{Axis, Point, Size};
 use crate::layout::{AsUnit, Length, UnitPoint};
 use crate::properties::types::CrossAxisAlignment;
-use crate::properties::{Background, BorderColor, BorderWidth, Dimensions, Gap};
+use crate::properties::{Background, BorderColor, BorderWidth, Dimensions, Gap, Padding};
 use crate::testing::{ModularWidget, TestHarness};
 use crate::theme::test_property_set;
 use crate::widgets::{
-    Divider, Flex, IndexedStack, Label, Portal, SizedBox, Slider, SliderMoved, Split,
+    Button, Divider, Flex, IndexedStack, Label, Portal, SizedBox, Slider, SliderMoved, Split,
     VirtualScroll, VirtualScrollAction, ZStack,
 };
 
@@ -363,6 +363,37 @@ fn a_step_costs_in_proportion_to_the_tree() {
     assert_eq!(passes(500), of_few);
 }
 
+#[test]
+fn revealing_focus_costs_the_same_in_a_longer_list() {
+    let passes = |rows: usize| {
+        let passed = Rc::new(Cell::new(0));
+        let page = WidgetTag::unique();
+        let mut content = Flex::column()
+            .with_fixed(stop("first", 60, 20))
+            .with_fixed(words(60, 220))
+            .with_fixed(milestone(passed.clone()));
+        for _ in 0..rows {
+            content = content.with_fixed(stop("row", 60, 20));
+        }
+        let mut harness = show(Flex::column().with_fixed(closed(content, 100).with_tag(page)));
+        focus(&mut harness, "first");
+        let page = harness.get_widget(page).id();
+        assert_eq!(harness.focus_toward(Down), FocusOutcome::Scrolled(page));
+        passed.set(0);
+        assert_eq!(harness.focus_toward(Up), FocusOutcome::Scrolled(page));
+        let count = passed.get();
+        assert_eq!(at(&harness), "first");
+        assert_eq!(
+            harness.focused_widget().unwrap().ctx().bounding_box().y0,
+            0.
+        );
+        count
+    };
+    let short = passes(5);
+    assert!(short <= 1);
+    assert_eq!(passes(500), short);
+}
+
 // --- MARK: SCROLLING
 
 fn scrolling(content: Flex, height: u32) -> NewWidget<Portal<Flex>> {
@@ -683,7 +714,7 @@ fn a_page_scrolls_before_the_area_in_it_whose_control_is_out_of_sight() {
     for (height, told, below, on_the_way) in [
         (400, 350, 0, vec!["page"]),
         // Neither hides a whole step, and both together do.
-        (200, 300, 0, vec!["page"]),
+        (200, 300, 0, vec!["page", "area"]),
         (200, 500, 0, vec!["page", "area", "area"]),
         // The page shows all of the area as it is.
         (100, 300, 200, vec!["area", "area"]),
@@ -708,6 +739,114 @@ fn a_page_scrolls_before_the_area_in_it_whose_control_is_out_of_sight() {
 }
 
 #[test]
+fn all_that_the_lists_on_a_page_tell_shows_on_the_way() {
+    /// The part of the words that shows, from the start of them.
+    fn shown(
+        harness: &TestHarness<Flex>,
+        told: WidgetTag<Label>,
+        around: [WidgetTag<Portal<Flex>>; 2],
+    ) -> Range<f64> {
+        let told = harness.get_widget(told).ctx().bounding_box();
+        let areas = around.map(|area| harness.get_widget(area).ctx().bounding_box());
+        let shown = areas
+            .into_iter()
+            .fold(told, |shown, area| shown.intersect(area));
+        shown.y0 - told.y0..shown.y1 - told.y0
+    }
+
+    for window in [150, 160, 200, 260] {
+        let page_tag = WidgetTag::unique();
+        let all = [(); 2].map(|()| (WidgetTag::unique(), WidgetTag::unique()));
+        let [first, second] = all.map(|(told, list_tag)| {
+            let told = words(60, 340).with_tag(told);
+            let list = Flex::column()
+                .with_fixed(stop("first", 60, 30))
+                .with_fixed(told)
+                .with_fixed(stop("last", 60, 30));
+            closed(list, 200).with_tag(list_tag)
+        });
+        let page = Flex::column()
+            .with_fixed(stop("above", 60, 30))
+            .with_fixed(first)
+            .with_fixed(second)
+            .with_fixed(stop("below", 60, 30));
+        let mut harness = show(Flex::column().with_fixed(closed(page, window).with_tag(page_tag)));
+        focus(&mut harness, "above");
+        for (direction, end) in [(Down, "below"), (Up, "above")] {
+            let mut seen =
+                all.map(|(told, list)| (told, list, vec![shown(&harness, told, [list, page_tag])]));
+            for _ in 0..40 {
+                if walk(&mut harness, &[direction]) == [end] {
+                    break;
+                }
+                for (told, list, seen) in &mut seen {
+                    seen.push(shown(&harness, *told, [*list, page_tag]));
+                }
+            }
+            assert_eq!(at(&harness), end);
+            for (list, (.., mut seen)) in seen.into_iter().enumerate() {
+                seen.retain(|part| part.start < part.end);
+                seen.sort_by(|a, b| a.start.total_cmp(&b.start));
+                let seen_to = seen.into_iter().fold(0., |to: f64, part| {
+                    let missed = part.start - to;
+                    assert!(missed < 1., "{direction:?} in {window}, list {list}: {to}");
+                    to.max(part.end)
+                });
+                assert!(seen_to > 339., "{direction:?} in {window}, list {list}");
+            }
+        }
+    }
+}
+
+#[test]
+fn reversing_shows_the_whole_padded_control_below_the_view() {
+    let (page, control) = (WidgetTag::unique(), WidgetTag::unique());
+    let button = stop("in it", 60, 30)
+        .with_props(Padding::all(12.px()))
+        .with_tag(control);
+    let content = Flex::column()
+        .with_fixed(words(60, 250))
+        .with_fixed(button)
+        .with_fixed(words(60, 30));
+    let mut harness = show(Flex::column().with_fixed(closed(content, 100).with_tag(page)));
+    harness.focus_on(control);
+    harness.edit_widget(page, |mut page| {
+        Portal::set_viewport_pos(&mut page, Point::ORIGIN);
+    });
+    let page_id = harness.get_widget(page).id();
+    assert_eq!(harness.focus_toward(Down), FocusOutcome::Scrolled(page_id));
+    assert_eq!(at(&harness), "in it");
+    let page = harness.get_widget(page).ctx().bounding_box();
+    let button = harness.get_widget(control).ctx().bounding_box();
+    assert!(
+        page.contains_rect(button),
+        "{page:?} should show {button:?}"
+    );
+}
+
+#[test]
+fn a_padded_list_is_shown_whole_before_its_text_scrolls() {
+    let (page, list) = (WidgetTag::unique(), WidgetTag::unique());
+    let content = Flex::column()
+        .with_fixed(words(60, 380))
+        .with_fixed(stop("last", 60, 20));
+    let list_widget = closed(content, 200)
+        .with_props(Padding::all(6.px()))
+        .with_tag(list);
+    let content = Flex::column()
+        .with_fixed(stop("above", 60, 30))
+        .with_fixed(list_widget)
+        .with_fixed(stop("below", 60, 30));
+    let mut harness = show(Flex::column().with_fixed(closed(content, 200).with_tag(page)));
+    focus(&mut harness, "above");
+    let page_id = harness.get_widget(page).id();
+    assert_eq!(harness.focus_toward(Down), FocusOutcome::Scrolled(page_id));
+    let page = harness.get_widget(page).ctx().bounding_box();
+    let list = harness.get_widget(list).ctx().bounding_box();
+    assert!(page.contains_rect(list), "{page:?} should show {list:?}");
+}
+
+#[test]
 fn a_control_that_sticks_out_of_its_box_is_not_out_of_sight() {
     let told = Flex::column()
         .with_fixed(words(60, 100))
@@ -723,23 +862,166 @@ fn a_control_that_sticks_out_of_its_box_is_not_out_of_sight() {
 }
 
 #[test]
-fn the_end_of_an_area_that_was_read_through_doesnt_lead_back_into_it() {
+fn reversing_at_the_end_of_a_page_first_shows_the_focused_control() {
+    let page = WidgetTag::unique();
+    let control = WidgetTag::unique();
+    let told = Flex::column()
+        .with_fixed(stop("above", 60, 20))
+        .with_fixed(
+            Button::with_text("Read")
+                .prepare()
+                .with_props(sized(60, 30))
+                .with_tag(control),
+        )
+        .with_fixed(words(60, 250));
+    let mut harness = show(Flex::column().with_fixed(closed(told, 100).with_tag(page)));
+    harness.focus_on(control);
+    let focused = harness.get_widget(control).id();
+    let page_id = harness.get_widget(page).id();
+    let control_bounds = |harness: &TestHarness<Flex>| {
+        let button = harness.get_widget(control);
+        let ctx = button.ctx();
+        ctx.window_transform().transform_rect_bbox(ctx.border_box())
+    };
+    let initial_top = control_bounds(&harness).y0;
+    for step in 1..=3 {
+        assert_eq!(harness.focus_toward(Down), FocusOutcome::Scrolled(page_id));
+        assert_eq!(
+            harness.focused_widget().map(|widget| widget.id()),
+            Some(focused)
+        );
+        let bounds = control_bounds(&harness);
+        if step < 3 {
+            assert_eq!(bounds.y0, initial_top - 80. * f64::from(step));
+        }
+        assert!(bounds.y1 <= 0.);
+    }
+    assert_eq!(harness.focus_toward(Down), FocusOutcome::Unmoved);
+
+    assert_eq!(harness.focus_toward(Up), FocusOutcome::Scrolled(page_id));
+    assert_eq!(
+        harness.focused_widget().map(|widget| widget.id()),
+        Some(focused)
+    );
+    let bounds = control_bounds(&harness);
+    let viewport = harness.get_widget(page).ctx().bounding_box();
+    assert!(viewport.contains_rect(bounds));
+    assert!(bounds.y0 > viewport.y0);
+    assert_eq!(walk(&mut harness, &[Up]), ["above"]);
+}
+
+#[test]
+fn a_control_that_still_shows_keeps_the_normal_reading_step_on_reversal() {
+    let page = WidgetTag::unique();
+    let control = WidgetTag::unique();
+    let told = Flex::column()
+        .with_fixed(words(60, 100))
+        .with_fixed(stop("in it", 60, 60).with_tag(control))
+        .with_fixed(words(60, 250));
+    let mut harness = show(Flex::column().with_fixed(closed(told, 100).with_tag(page)));
+    focus(&mut harness, "in it");
+    harness.edit_widget(page, |mut page| {
+        Portal::set_viewport_pos(&mut page, Point::new(0., 120.));
+    });
+    let page = harness.get_widget(page).id();
+    assert_eq!(top_of(&harness, control), -20.);
+    assert_eq!(harness.focus_toward(Up), FocusOutcome::Scrolled(page));
+    assert_eq!(at(&harness), "in it");
+    assert_eq!(top_of(&harness, control), 60.);
+}
+
+#[test]
+fn reversing_shows_the_focused_control_through_nested_clips() {
+    let (page, list, control) = (
+        WidgetTag::unique(),
+        WidgetTag::unique(),
+        WidgetTag::unique(),
+    );
+    let told = Flex::column()
+        .with_fixed(stop("in it", 60, 30).with_tag(control))
+        .with_fixed(words(60, 220));
+    let contents = Flex::column()
+        .with_fixed(closed(told, 140).with_tag(list))
+        .with_fixed(words(60, 220));
+    let mut harness = show(Flex::column().with_fixed(closed(contents, 100).with_tag(page)));
+    focus(&mut harness, "in it");
+    let page_id = harness.get_widget(page).id();
+    let list_id = harness.get_widget(list).id();
+    for (inner, outer, scrolled) in [(0., 90., page_id), (90., 190., list_id)] {
+        harness.edit_widget(list, |mut list| {
+            Portal::set_viewport_pos(&mut list, Point::new(0., inner));
+        });
+        harness.edit_widget(page, |mut page| {
+            Portal::set_viewport_pos(&mut page, Point::new(0., outer));
+        });
+        assert!(top_of(&harness, control) < -30.);
+        assert_eq!(harness.focus_toward(Up), FocusOutcome::Scrolled(scrolled));
+        assert_eq!(at(&harness), "in it");
+        let control = harness.get_widget(control).ctx().bounding_box();
+        assert!(
+            harness
+                .get_widget(list)
+                .ctx()
+                .bounding_box()
+                .contains_rect(control)
+        );
+        assert!(
+            harness
+                .get_widget(page)
+                .ctx()
+                .bounding_box()
+                .contains_rect(control)
+        );
+    }
+}
+
+#[test]
+fn a_side_turn_from_a_hidden_control_starts_at_the_visible_edge() {
+    let list = WidgetTag::unique();
     let told = Flex::column()
         .with_fixed(stop("in it", 60, 30))
         .with_fixed(words(60, 250));
-    let told = Portal::new(told.prepare().with_props(Gap::ZERO)).focusable(false);
-    let told = told.prepare().with_props(sized(200, 100));
-    let mut harness = show(Flex::column().with_fixed(told));
+    let beside = Flex::column()
+        .with_fixed(stop("at the edge", 60, 20))
+        .with_fixed(blank(60, 20))
+        .with_fixed(stop("at the middle", 60, 20));
+    let row = Flex::row()
+        .with_fixed(closed(told, 100).with_tag(list))
+        .with_fixed(beside.prepare().with_props(Gap::ZERO))
+        .cross_axis_alignment(CrossAxisAlignment::Start);
+    let mut harness = show(Flex::column().with_fixed(row.prepare().with_props(Gap::ZERO)));
     focus(&mut harness, "in it");
-    // Three to its end, as in each only a part of the view is new.
-    for _ in 0..3 {
-        assert!(matches!(
-            harness.focus_toward(Down),
-            FocusOutcome::Scrolled(_)
-        ));
-    }
-    assert_eq!(harness.focus_toward(Down), FocusOutcome::Unmoved);
-    assert_eq!(at(&harness), "in it");
+    let list = harness.get_widget(list).id();
+    assert_eq!(harness.focus_toward(Down), FocusOutcome::Scrolled(list));
+    assert_eq!(
+        walk(&mut harness, &[Right, Down]),
+        ["at the edge", "at the middle"]
+    );
+}
+
+#[test]
+fn a_side_turn_skips_a_row_hidden_by_an_outer_clip() {
+    let page = WidgetTag::unique();
+    let hidden = Flex::row()
+        .with_fixed(stop("in it", 60, 30))
+        .with_fixed(stop("hidden beside", 60, 30));
+    let visible = Flex::row()
+        .with_fixed(blank(60, 30))
+        .with_fixed(stop("visible beside", 60, 30));
+    let told = Flex::column()
+        .with_fixed(hidden.prepare().with_props(Gap::ZERO))
+        .with_fixed(words(60, 50))
+        .with_fixed(visible.prepare().with_props(Gap::ZERO))
+        .with_fixed(words(60, 200));
+    let contents = Flex::column()
+        .with_fixed(closed(told, 160))
+        .with_fixed(words(60, 60));
+    let mut harness = show(Flex::column().with_fixed(closed(contents, 100).with_tag(page)));
+    focus(&mut harness, "in it");
+    harness.edit_widget(page, |mut page| {
+        Portal::set_viewport_pos(&mut page, Point::new(0., 80.));
+    });
+    assert_eq!(walk(&mut harness, &[Right]), ["visible beside"]);
 }
 
 #[test]

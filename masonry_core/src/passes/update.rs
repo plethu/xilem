@@ -1043,11 +1043,8 @@ pub(crate) fn run_update_focus_pass(root: &mut RenderRoot) {
             // would move under the held button and turn the press into a
             // drag selection.
             if into_view {
-                let request = ScrollRequest {
-                    target: next_focused,
-                    rect: widget_state.border_box(),
-                    room: FOCUS_ROOM,
-                };
+                let request =
+                    ScrollRequest::focused(next_focused, widget_state.border_box().size());
                 root.global_state.scroll_requests.push(request);
             }
 
@@ -1089,6 +1086,14 @@ pub(crate) struct ScrollRequest {
 }
 
 impl ScrollRequest {
+    pub(crate) fn focused(target: WidgetId, size: Size) -> Self {
+        Self {
+            target,
+            rect: size.to_rect(),
+            room: FOCUS_ROOM,
+        }
+    }
+
     /// Adds the room to each side of `rect`, or as much of it as a view of this size can show.
     fn with_room(&self, rect: Rect, view: Size) -> Rect {
         let across = ((view.width - rect.width()) / 2.).clamp(0., self.room);
