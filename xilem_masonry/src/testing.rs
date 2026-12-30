@@ -696,13 +696,16 @@ fn describe(harness: &TestHarness<Passthrough>, widget: WidgetId) -> String {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::sync::Arc;
     use std::sync::mpsc::{self, RecvTimeoutError};
     use std::time::Duration;
 
-    use super::{NODES_WALKED, Query, ViewHarness};
+    use super::{NODES_WALKED, Query, QueueProxy, ViewHarness};
     use crate::accessibility::Accessibility as _;
     use crate::core::views::fork;
-    use crate::core::{MessageCtx, MessageResult, Mut, View, ViewMarker};
+    use crate::core::{
+        MessageCtx, MessageResult, Mut, ProxyError, RawProxy, SendMessage, View, ViewMarker,
+    };
     use crate::{Pod, ViewCtx};
     use masonry::accesskit::{Action, ActionRequest, Role, TreeId};
     use masonry::core::ChildrenIds;
@@ -1209,6 +1212,18 @@ mod tests {
         assert!(mounted.try_get("Loaded 7").is_some());
         // Its one message delivered, nothing more comes.
         assert!(!mounted.wait_for_message(Duration::from_millis(50)));
+    }
+
+    #[test]
+    fn a_proxy_send_after_drop_returns_driver_finished() {
+        let mounted = ViewHarness::new((), |_: &mut ()| label("Waiting"));
+        let proxy = QueueProxy(mounted.outbox.clone());
+        drop(mounted);
+
+        let (reply, replied) = mpsc::channel::<()>();
+        let result = proxy.send_message(Arc::new([]), SendMessage::new(reply));
+        assert!(matches!(result, Err(ProxyError::DriverFinished)));
+        assert_eq!(replied.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     }
 
     #[test]
