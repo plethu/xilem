@@ -1223,6 +1223,23 @@ mod tests {
     }
 
     #[test]
+    fn accesskit_reports_the_resting_offset_while_the_wheel_accumulates() {
+        let (mut harness, portal, _) = rows_with_hints();
+        harness.mouse_move((60., 60.));
+        for _ in 0..8 {
+            harness.mouse_wheel(Vec2::new(0., -7.));
+            let _ = harness.redraw();
+            let rest = harness.get_widget(portal).resting_viewport_pos().y;
+            let node = harness.access_node(portal).unwrap();
+            assert_eq!(node.data().scroll_y(), Some(rest));
+            assert_eq!(
+                node.data().supports_action(accesskit::Action::ScrollUp),
+                rest > 0.
+            );
+        }
+    }
+
+    #[test]
     fn a_hidden_row_cannot_be_pressed() {
         let (mut harness, portal, tags) = rows_with_hints();
         let row_under_pointer = |harness: &TestHarness<_>| {

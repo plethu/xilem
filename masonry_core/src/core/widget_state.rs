@@ -172,6 +172,8 @@ pub(crate) struct WidgetState {
     pub(crate) has_snap_areas: bool,
     /// A clip supplied by the parent in its aligned border-box space.
     pub(crate) parent_clip: Option<Box<Rect>>,
+    /// A changed clip can expose different pixels with the same window-space bounds.
+    pub(crate) parent_clip_changed: bool,
     /// The effective compose transform has changed because `transform`, `scroll_translation`, or
     /// `origin` has changed.
     pub(crate) transform_changed: bool,
@@ -366,9 +368,10 @@ impl WidgetState {
             accepts_focus: false,
             auto_focus: options.auto_focus,
             is_focus_scope: options.focus_scope,
-            is_snap_area: options.snap_area,
-            has_snap_areas: options.snap_area,
+            is_snap_area: false,
+            has_snap_areas: false,
             parent_clip: None,
+            parent_clip_changed: false,
             accepts_focus_changed: false,
             accepts_text_input: false,
             ime_purpose: ImePurpose::Normal,

@@ -216,10 +216,11 @@ fn paint_widget(
         }
         parent_state.merge_up(&mut node.item.state);
     });
+    let parent_clip_changed = std::mem::take(&mut parent_state.parent_clip_changed);
     damage.update_subtree(
         &mut parent_state.paint_record,
         subtree,
-        clip_changed,
+        clip_changed || parent_clip_changed,
         children_hash,
         || widget.children_ids().into_iter().collect(),
     );

@@ -37,6 +37,9 @@ fn compose_widget(
     state.parent_layout_position = parent_layout_position;
     state.align(grid);
 
+    if parent_transformed && state.parent_clip.is_some() {
+        state.parent_clip_changed = true;
+    }
     let moved_locally = state.transform_changed;
     let transformed = parent_transformed || moved_locally;
 

@@ -50,7 +50,7 @@ where
 
     fn build(&self, ctx: &mut ViewCtx, app_state: &mut State) -> (Self::Element, Self::ViewState) {
         let (mut pod, child_state) = self.child.build(ctx, app_state);
-        pod.new_widget.options.snap_area = true;
+        pod.new_widget = pod.new_widget.with_snap_area(true);
         (pod, child_state)
     }
 

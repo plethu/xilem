@@ -222,9 +222,10 @@ impl ScrollSnap {
         let index = self.rows.partition_point(|row| row.bottom < middle);
         let last = self.rows.len().saturating_sub(1);
         if let Some(row) = self.rows.get(index).filter(|row| row.top <= middle) {
-            let group = row
-                .group_top
-                .map_or(index, |top| self.rows.partition_point(|row| row.top < top));
+            // A transform can place the requested row above its group's origin.
+            let group = row.group_top.map_or(index, |top| {
+                self.rows[..index].partition_point(|row| row.top < top)
+            });
             let (before, after) = (index.saturating_sub(1), (index + 1).min(last));
             for (first, end, with_group) in [
                 (group.min(before), after, true),
@@ -457,6 +458,14 @@ mod tests {
         let shown = snap.shown(rest);
         assert!(rest + shown.start <= 145.);
         assert!(rest + shown.end >= 344.);
+    }
+
+    #[test]
+    fn a_transformed_row_can_start_above_its_group() {
+        let mut areas = row_areas(10);
+        areas[9].group = Some(Rect::new(0., 460., 300., 510.));
+        let snap = snap(areas, 90.);
+        assert_eq!(shown_rows(&snap, to_show_row(&snap, 0., 9)), [9]);
     }
 
     #[test]

@@ -40,6 +40,7 @@ pub struct NewWidget<W: ?Sized> {
 
     /// The options the widget will be created with.
     pub options: WidgetOptions,
+    pub(crate) snap_area: bool,
     /// The properties the widget will be created with.
     pub properties: PropertySet,
     /// The id of the cascading stack of properties that will be applied to this widget, if any.
@@ -100,10 +101,6 @@ pub struct WidgetOptions {
     ///
     /// [focus scope]: crate::doc::masonry_concepts#focus-scopes
     pub focus_scope: bool,
-    /// Whether the widget will be created as a [snap area].
-    ///
-    /// [snap area]: crate::doc::masonry_concepts#scroll-snapping
-    pub snap_area: bool,
 }
 
 // TODO - This is a simple state machine that lets users create WidgetPods
@@ -131,6 +128,7 @@ impl<W: Widget> NewWidget<W> {
             #[cfg(debug_assertions)]
             action_type_name: std::any::type_name::<W::Action>(),
             options: WidgetOptions::default(),
+            snap_area: false,
             properties: PropertySet::default(),
             property_stack_id: None,
             classes: HashSet::new(),
@@ -151,6 +149,7 @@ impl<W: Widget + ?Sized> NewWidget<W> {
             #[cfg(debug_assertions)]
             action_type_name: self.action_type_name,
             options: self.options,
+            snap_area: self.snap_area,
             properties: self.properties,
             property_stack_id: self.property_stack_id,
             tag: self.tag,
@@ -248,7 +247,7 @@ impl<W: Widget + ?Sized> NewWidget<W> {
     ///
     /// [snap area]: crate::doc::masonry_concepts#scroll-snapping
     pub fn with_snap_area(mut self, snap_area: bool) -> Self {
-        self.options.snap_area = snap_area;
+        self.snap_area = snap_area;
         self
     }
 

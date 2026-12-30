@@ -1320,6 +1320,10 @@ impl ComposeCtx<'_> {
             Rect::from_points(align(rect.origin()), align(Point::new(rect.x1, rect.y1)))
         });
         let state = self.get_child_state_mut(child);
+        if state.parent_clip.as_deref() == clip.as_ref() {
+            return;
+        }
+        state.parent_clip_changed = true;
         match (&mut state.parent_clip, clip) {
             (Some(current), Some(clip)) => **current = clip,
             (current, clip) => *current = clip.map(Box::new),
@@ -2487,6 +2491,7 @@ impl RegisterCtx<'_> {
             subwindow_id,
             id,
             options,
+            snap_area,
             properties,
             property_stack_id,
             classes,
@@ -2504,7 +2509,7 @@ impl RegisterCtx<'_> {
             self.registered_ids.push(id);
         }
 
-        let state = WidgetState::new(
+        let mut state = WidgetState::new(
             id,
             subwindow_id,
             widget.short_type_name(),
@@ -2514,6 +2519,8 @@ impl RegisterCtx<'_> {
             #[cfg(debug_assertions)]
             action_type_name,
         );
+
+        state.is_snap_area = snap_area;
 
         if let Some(tag) = tag {
             let entry = self.global_state.widget_tags.entry(tag);
