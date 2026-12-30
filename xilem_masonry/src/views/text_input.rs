@@ -91,7 +91,7 @@ where
         text_color: None,
         placeholder: ArcStr::default(),
         text_alignment: TextAlign::default(),
-        text_size: masonry::theme::TEXT_SIZE_NORMAL,
+        text_size: None,
         weight: FontWeight::NORMAL,
         line_height: masonry::theme::TEXT_LINE_HEIGHT,
         font: FontFamily::Single(FontFamilyName::Generic(GenericFamily::SystemUi)),
@@ -115,7 +115,7 @@ pub struct TextInput<State: 'static, Action> {
     text_color: Option<Color>,
     placeholder: ArcStr,
     text_alignment: TextAlign,
-    text_size: f32,
+    text_size: Option<f32>,
     weight: FontWeight,
     line_height: LineHeight,
     font: FontFamily<'static>,
@@ -166,10 +166,10 @@ impl<State: 'static, Action: 'static> TextInput<State, Action> {
         self
     }
 
-    /// Sets text size.
+    /// Sets an explicit text size in logical pixels. The theme supplies the size by default.
     #[doc(alias = "font_size")]
     pub fn text_size(mut self, text_size: f32) -> Self {
-        self.text_size = text_size;
+        self.text_size = Some(text_size);
         self
     }
 
@@ -267,14 +267,16 @@ impl<State: 'static, Action: 'static> View<State, Action, ViewCtx> for TextInput
 
     fn build(&self, ctx: &mut ViewCtx, _: &mut State) -> (Self::Element, Self::ViewState) {
         // TODO: Maybe we want a shared TextArea View?
-        let text_area = widgets::TextArea::new_editable(&self.contents)
+        let mut text_area = widgets::TextArea::new_editable(&self.contents)
             .with_protected(self.protected)
             .with_text_alignment(self.text_alignment)
             .with_insert_newline(self.insert_newline)
-            .with_style(StyleProperty::FontSize(self.text_size))
             .with_style(StyleProperty::FontWeight(self.weight))
             .with_style(StyleProperty::LineHeight(self.line_height))
             .with_style(StyleProperty::FontFamily(self.font.clone()));
+        if let Some(size) = self.text_size {
+            text_area = text_area.with_style(StyleProperty::FontSize(size));
+        }
 
         // TODO - Replace this with properties on the TextInput view
         // once we implement property inheritance or something like it.
@@ -283,15 +285,18 @@ impl<State: 'static, Action: 'static> View<State, Action, ViewCtx> for TextInput
             props.insert(ContentColor { color });
         }
 
-        let text_input =
+        let mut text_input =
             widgets::TextInput::from_text_area(NewWidget::new(text_area).with_props(props))
                 .with_text_alignment(self.text_alignment)
                 .with_clip(self.clip)
-                .with_placeholder_style(StyleProperty::FontSize(self.text_size))
                 .with_placeholder_style(StyleProperty::FontWeight(self.weight))
                 .with_placeholder_style(StyleProperty::LineHeight(self.line_height))
-                .with_placeholder_style(StyleProperty::FontFamily(self.font.clone()))
-                .with_placeholder(self.placeholder.clone());
+                .with_placeholder_style(StyleProperty::FontFamily(self.font.clone()));
+        if let Some(size) = self.text_size {
+            text_input = text_input.with_placeholder_style(StyleProperty::FontSize(size));
+        }
+
+        let text_input = text_input.with_placeholder(self.placeholder.clone());
 
         // Ensure that the actions from the *inner* TextArea get routed correctly.
         let id = text_input.area_pod().id();
@@ -338,10 +343,7 @@ impl<State: 'static, Action: 'static> View<State, Action, ViewCtx> for TextInput
         {
             let mut placeholder = widgets::TextInput::placeholder_mut(&mut element);
             if prev.text_size != self.text_size {
-                widgets::Label::insert_style(
-                    &mut placeholder,
-                    StyleProperty::FontSize(self.text_size),
-                );
+                super::text_size::update_label(&mut placeholder, self.text_size);
             }
             if prev.weight != self.weight {
                 widgets::Label::insert_style(
@@ -377,10 +379,7 @@ impl<State: 'static, Action: 'static> View<State, Action, ViewCtx> for TextInput
         }
 
         if prev.text_size != self.text_size {
-            widgets::TextArea::insert_style(
-                &mut text_area,
-                StyleProperty::FontSize(self.text_size),
-            );
+            super::text_size::update_area(&mut text_area, self.text_size);
         }
         if prev.weight != self.weight {
             widgets::TextArea::insert_style(&mut text_area, StyleProperty::FontWeight(self.weight));
@@ -485,39 +484,51 @@ mod tests {
 
     #[test]
     fn placeholder_takes_the_field_size_on_build_and_rebuild() {
-        let input = |size: f32| {
-            text_input(String::new(), |_: &mut (), _| {})
+        let input = |size: Option<f32>| {
+            let input = text_input(String::new(), |_: &mut (), _| {})
                 .placeholder("Search")
-                .text_size(size)
-                .line_height(LineHeight::FontSizeRelative(1.0))
+                .line_height(LineHeight::FontSizeRelative(1.0));
+            if let Some(size) = size {
+                input.text_size(size)
+            } else {
+                input
+            }
         };
         let mut ctx = view_ctx();
-        let first = input(TEXT_SIZE);
+        let first = input(None);
         let (pod, ()) = View::<(), (), _>::build(&first, &mut ctx, &mut ());
         let input_id = pod.new_widget.id();
+        let area = pod.new_widget.widget.area_pod().id();
         let root = NewWidget::new(Flex::column().with_fixed(pod.new_widget));
-        let mut harness = TestHarness::create(default_property_set(), root);
+        let mut theme = default_property_set();
+        masonry::theme::set_default_text_size(&mut theme, 26.0);
+        let mut harness = TestHarness::create(theme, root);
         let placeholder = harness.get_widget_with_id(input_id).children()[1].id();
+        let check_heights = |harness: &TestHarness<Flex>, expected: f64| {
+            for widget in [area, placeholder] {
+                let height = text_height(harness, widget);
+                assert!((height - expected).abs() < 0.5, "{height} != {expected}");
+            }
+        };
 
-        let height = text_height(&harness, placeholder);
-        assert!((height - f64::from(TEXT_SIZE)).abs() < 0.5, "{height}");
+        check_heights(&harness, 26.0);
 
-        let second = input(2.0 * TEXT_SIZE);
-        harness.edit_widget_with_id(input_id, |mut element| {
-            View::<(), (), _>::rebuild(
-                &second,
-                &first,
-                &mut (),
-                &mut ctx,
-                element.downcast::<widgets::TextInput>(),
-                &mut (),
-            );
-        });
-        let height = text_height(&harness, placeholder);
-        assert!(
-            (height - f64::from(2.0 * TEXT_SIZE)).abs() < 0.5,
-            "{height}"
-        );
+        let mut prev = first;
+        for (size, expected) in [(Some(15.0), 15.0), (Some(32.0), 32.0), (None, 26.0)] {
+            let next = input(size);
+            harness.edit_widget_with_id(input_id, |mut element| {
+                View::<(), (), _>::rebuild(
+                    &next,
+                    &prev,
+                    &mut (),
+                    &mut ctx,
+                    element.downcast::<widgets::TextInput>(),
+                    &mut (),
+                );
+            });
+            check_heights(&harness, expected);
+            prev = next;
+        }
     }
 
     #[test]

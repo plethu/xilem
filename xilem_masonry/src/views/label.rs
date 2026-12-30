@@ -38,7 +38,7 @@ pub fn label(label: impl Into<ArcStr>) -> Label {
     WidgetView::<()>::check_impl_widget_view(Label {
         label: label.into(),
         text_alignment: TextAlign::default(),
-        text_size: masonry::theme::TEXT_SIZE_NORMAL,
+        text_size: None,
         weight: FontWeight::NORMAL,
         enable_hinting: true,
         line_height: LineHeight::default(),
@@ -57,7 +57,7 @@ pub fn label(label: impl Into<ArcStr>) -> Label {
 pub struct Label {
     label: ArcStr,
     text_alignment: TextAlign,
-    text_size: f32,
+    text_size: Option<f32>,
     weight: FontWeight,
     enable_hinting: bool,
     line_height: LineHeight,
@@ -76,10 +76,10 @@ impl Label {
         self
     }
 
-    /// Sets text size.
+    /// Sets an explicit text size in logical pixels. The theme supplies the size by default.
     #[doc(alias = "font_size")]
     pub fn text_size(mut self, text_size: f32) -> Self {
-        self.text_size = text_size;
+        self.text_size = Some(text_size);
         self
     }
 
@@ -159,20 +159,20 @@ impl<State: 'static, Action> View<State, Action, ViewCtx> for Label {
     type ViewState = ();
 
     fn build(&self, ctx: &mut ViewCtx, _: &mut State) -> (Self::Element, Self::ViewState) {
-        let pod = ctx.create_pod(
-            widgets::Label::new(self.label.clone())
-                .with_text_alignment(self.text_alignment)
-                .with_style(StyleProperty::FontSize(self.text_size))
-                .with_style(StyleProperty::FontWeight(self.weight))
-                .with_style(StyleProperty::LineHeight(self.line_height))
-                .with_style(StyleProperty::FontFamily(self.font.clone()))
-                .with_style(StyleProperty::WordSpacing(self.word_spacing))
-                .with_style(StyleProperty::LetterSpacing(self.letter_spacing))
-                .with_style(StyleProperty::OverflowWrap(self.overflow_wrap))
-                .with_hint(self.enable_hinting)
-                .with_max_lines(self.max_lines),
-        );
-        (pod, ())
+        let mut label = widgets::Label::new(self.label.clone())
+            .with_text_alignment(self.text_alignment)
+            .with_style(StyleProperty::FontWeight(self.weight))
+            .with_style(StyleProperty::LineHeight(self.line_height))
+            .with_style(StyleProperty::FontFamily(self.font.clone()))
+            .with_style(StyleProperty::WordSpacing(self.word_spacing))
+            .with_style(StyleProperty::LetterSpacing(self.letter_spacing))
+            .with_style(StyleProperty::OverflowWrap(self.overflow_wrap))
+            .with_hint(self.enable_hinting)
+            .with_max_lines(self.max_lines);
+        if let Some(size) = self.text_size {
+            label = label.with_style(StyleProperty::FontSize(size));
+        }
+        (ctx.create_pod(label), ())
     }
 
     fn rebuild(
@@ -190,7 +190,7 @@ impl<State: 'static, Action> View<State, Action, ViewCtx> for Label {
             widgets::Label::set_text_alignment(&mut element, self.text_alignment);
         }
         if prev.text_size != self.text_size {
-            widgets::Label::insert_style(&mut element, StyleProperty::FontSize(self.text_size));
+            super::text_size::update_label(&mut element, self.text_size);
         }
         if prev.weight != self.weight {
             widgets::Label::insert_style(&mut element, StyleProperty::FontWeight(self.weight));

@@ -42,7 +42,7 @@ where
         label: label.into(),
         callback,
         checked,
-        text_size: masonry::theme::TEXT_SIZE_NORMAL,
+        text_size: None,
         weight: FontWeight::NORMAL,
         font: FontFamily::Single(FontFamilyName::Generic(GenericFamily::SystemUi)),
         disabled: false,
@@ -59,7 +59,7 @@ pub struct Checkbox<State, Action, F> {
     label: ArcStr,
     checked: bool,
     callback: F,
-    text_size: f32,
+    text_size: Option<f32>,
     weight: FontWeight,
     font: FontFamily<'static>,
     disabled: bool,
@@ -67,10 +67,10 @@ pub struct Checkbox<State, Action, F> {
 }
 
 impl<State, Action, F> Checkbox<State, Action, F> {
-    /// Sets text size of the checkbox label.
+    /// Sets an explicit text size in logical pixels. The theme supplies the size by default.
     #[doc(alias = "font_size")]
     pub fn text_size(mut self, text_size: f32) -> Self {
-        self.text_size = text_size;
+        self.text_size = Some(text_size);
         self
     }
 
@@ -107,10 +107,12 @@ where
     type ViewState = ();
 
     fn build(&self, ctx: &mut ViewCtx, _: &mut State) -> (Self::Element, Self::ViewState) {
-        let label = widgets::Label::new(self.label.clone())
-            .with_style(StyleProperty::FontSize(self.text_size))
+        let mut label = widgets::Label::new(self.label.clone())
             .with_style(StyleProperty::FontWeight(self.weight))
             .with_style(StyleProperty::FontFamily(self.font.clone()));
+        if let Some(size) = self.text_size {
+            label = label.with_style(StyleProperty::FontSize(size));
+        }
 
         let element = ctx.with_action_widget(|ctx| {
             let mut pod = ctx.create_pod(widgets::Checkbox::from_label(
@@ -143,7 +145,7 @@ where
 
         let mut label = widgets::Checkbox::label_mut(&mut element);
         if prev.text_size != self.text_size {
-            widgets::Label::insert_style(&mut label, StyleProperty::FontSize(self.text_size));
+            super::text_size::update_label(&mut label, self.text_size);
         }
         if prev.weight != self.weight {
             widgets::Label::insert_style(&mut label, StyleProperty::FontWeight(self.weight));

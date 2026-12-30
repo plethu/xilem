@@ -70,8 +70,12 @@ impl<State> WindowView<State> {
 
     /// Set tree-wide default properties for runtime theme swaps.
     ///
-    /// Applied on `Arc` identity change; cache the value so a new identity
-    /// only appears when the theme actually changes.
+    /// Set the initial theme with [`crate::XilemAppParams::with_default_properties`].
+    /// This method applies changes on rebuild when the `Arc` identity changes.
+    /// Reuse the same `Arc` while the theme stays the same.
+    ///
+    /// To change the default font size, use [`masonry::theme::set_default_text_size`]
+    /// on the new properties. Pass the original properties to reset the size.
     pub fn with_default_properties(mut self, default_properties: Arc<DefaultProperties>) -> Self {
         self.default_properties = Some(default_properties);
         self

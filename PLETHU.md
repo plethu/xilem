@@ -65,6 +65,16 @@ text areas for AT-SPI `EditableText.SetTextContents` (#21). `text_input` and `pr
 uses the field's own text style, as upstream's TODO asks. A wrapping `Label` can stop at `max_lines`
 with an ellipsis while its accessibility node keeps the whole text (#13).
 
+Set the app's text size with `masonry::theme::set_default_text_size(&mut properties, size)`,
+starting with `theme::default_property_set()` or the app's own look. This sets `TextSize` for
+`Label` and both kinds of `TextArea`, including text inside controls and input placeholders.
+Pass the properties at startup or replace them with `RenderRoot::set_default_properties` while
+the app runs. In Xilem, pass them through `XilemAppParams::with_default_properties` at startup
+or `WindowView::with_default_properties` when changing the look. An explicit `FontSize` style
+or `.text_size(…)` takes precedence. Reinstall the original properties to reset the app size.
+When setting or removing a font size, the previous value is `None` if the widget was using
+the theme size, even when the theme and the new size match.
+
 ## Protected text input
 
 ### IME purpose

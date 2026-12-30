@@ -36,6 +36,7 @@ mod svg;
 mod switch;
 mod task;
 mod text_input;
+mod text_size;
 mod transform;
 mod virtual_scroll;
 mod worker;

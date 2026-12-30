@@ -3,7 +3,7 @@
 
 use std::any::TypeId;
 use std::borrow::Cow;
-use std::mem::Discriminant;
+use std::mem::{Discriminant, discriminant};
 
 use accesskit::{Node, Role};
 use tracing::{Span, trace_span};
@@ -12,9 +12,9 @@ use crate::core::keyboard::{Key, KeyState, Modifiers, NamedKey};
 use crate::core::{
     AccessCtx, AccessEvent, ArcStr, BrushIndex, ChildrenIds, CursorIcon, EventCtx, Ime, ImePurpose,
     LayoutCtx, MeasureCtx, PaintCtx, PlainEditorAccessibility, PointerButton, PointerButtonEvent,
-    PointerEvent, PointerUpdate, PropertiesMut, PropertiesRef, QueryCtx, RegisterCtx,
-    StyleProperty, TextEvent, TimerKey, Update, UpdateCtx, Widget, WidgetId, WidgetMut,
-    render_text, set_accesskit_brush_properties,
+    PointerEvent, PointerUpdate, PropertiesMut, PropertiesRef, PropertyCache, QueryCtx,
+    RegisterCtx, StyleProperty, TextEvent, TimerKey, Update, UpdateCtx, UsesProperty, Widget,
+    WidgetId, WidgetMut, render_text, set_accesskit_brush_properties,
 };
 use crate::imaging::Painter;
 use crate::kurbo::{Affine, Axis, Point, Rect, Size};
@@ -24,7 +24,7 @@ use crate::parley::{FontContext, Layout, LayoutContext, PlainEditor};
 mod history;
 mod masked;
 use crate::parley::editing::{Generation, PlainEditorDriver, SplitString};
-use crate::properties::{CaretColor, ContentColor, SelectionColor};
+use crate::properties::{CaretColor, ContentColor, SelectionColor, TextSize};
 use crate::theme::default_text_styles;
 use crate::util::{Duration, Instant, bounding_box_to_rect, debug_panic};
 use crate::{TextAlign, theme};
@@ -52,6 +52,8 @@ const CURSOR_BLINK_TIMEOUT: Duration = Duration::from_secs(10);
 /// edited by the user of the app.
 /// This is true for `TextInput` and false for `Prose`.
 ///
+/// The [`TextSize`] property supplies the font size unless a font size style is set.
+///
 /// This widget emits [`TextAction`] only when `USER_EDITABLE` is true.
 ///
 /// The exact semantics of how much horizontal space this widget takes up has not been determined.
@@ -61,6 +63,9 @@ const CURSOR_BLINK_TIMEOUT: Duration = Duration::from_secs(10);
 pub struct TextArea<const USER_EDITABLE: bool> {
     /// The underlying `PlainEditor`, which provides a high-level interface for us to dispatch into.
     editor: PlainEditor<BrushIndex>,
+    font_size_override: Option<f32>,
+    /// Last effective size, to avoid dirtying Parley's styles on every measure.
+    editor_font_size: f32,
     /// Maps the editor's layout onto AccessKit nodes.
     accessibility: PlainEditorAccessibility,
     history: History,
@@ -168,6 +173,8 @@ impl<const EDITABLE: bool> TextArea<EDITABLE> {
         editor.set_text(text);
         Self {
             editor,
+            font_size_override: None,
+            editor_font_size: theme::TEXT_SIZE_NORMAL,
             accessibility: PlainEditorAccessibility::default(),
             history: History::default(),
             composition_start: None,
@@ -209,6 +216,8 @@ impl<const EDITABLE: bool> TextArea<EDITABLE> {
     }
 
     /// Sets a style property for the new text area, returning the old value.
+    ///
+    /// For a font size, the returned value is the previous explicit style, if any.
     ///
     /// Most users should prefer [`with_style`](Self::with_style) instead.
     pub fn try_with_style(
@@ -275,6 +284,12 @@ impl<const EDITABLE: bool> TextArea<EDITABLE> {
     /// Shared logic between `with_style` and `insert_style`
     #[track_caller]
     fn insert_style_inner(&mut self, property: StyleProperty) -> Option<StyleProperty> {
+        if let StyleProperty::FontSize(size) = property {
+            let old = self.font_size_override.replace(size);
+            self.apply_font_size(size);
+            return old.map(StyleProperty::FontSize);
+        }
+
         if let StyleProperty::Brush(idx @ BrushIndex(1..))
         | StyleProperty::UnderlineBrush(Some(idx @ BrushIndex(1..)))
         | StyleProperty::StrikethroughBrush(Some(idx @ BrushIndex(1..))) = &property
@@ -361,6 +376,8 @@ impl<const EDITABLE: bool> TextArea<EDITABLE> {
     /// [font weight]: crate::parley::StyleProperty::FontWeight
     /// [variable font parameters]: crate::parley::StyleProperty::FontVariations
     /// [`StyleProperty::Brush`]: crate::parley::StyleProperty::Brush
+    ///
+    /// For a font size, the returned value is the previous explicit style, if any.
     #[track_caller]
     pub fn insert_style(
         this: &mut WidgetMut<'_, Self>,
@@ -377,9 +394,19 @@ impl<const EDITABLE: bool> TextArea<EDITABLE> {
     /// Styles which are removed return to Parley's default values.
     /// In most cases, these are the defaults for this widget.
     ///
-    /// Of note, behaviour is unspecified for unsetting the [`FontSize`](crate::parley::StyleProperty::FontSize).
-    pub fn retain_styles(this: &mut WidgetMut<'_, Self>, f: impl FnMut(&StyleProperty) -> bool) {
-        this.widget.editor.edit_styles().retain(f);
+    /// Removing [`FontSize`](crate::parley::StyleProperty::FontSize) restores [`TextSize`].
+    pub fn retain_styles(
+        this: &mut WidgetMut<'_, Self>,
+        mut f: impl FnMut(&StyleProperty) -> bool,
+    ) {
+        this.widget
+            .editor
+            .edit_styles()
+            .retain(|style| matches!(style, StyleProperty::FontSize(_)) || f(style));
+        this.widget.font_size_override = this
+            .widget
+            .font_size_override
+            .filter(|size| f(&StyleProperty::FontSize(*size)));
         if let Some(masked) = &mut this.widget.masked {
             masked.mark_styles_dirty();
         }
@@ -396,11 +423,16 @@ impl<const EDITABLE: bool> TextArea<EDITABLE> {
     /// the desired property and passing it to [`core::mem::discriminant`].
     /// Getting this discriminant is usually possible in a `const` context.
     ///
-    /// Of note, behaviour is unspecified for unsetting the [`FontSize`](crate::parley::StyleProperty::FontSize).
+    /// Removing [`FontSize`](crate::parley::StyleProperty::FontSize) restores [`TextSize`].
     pub fn remove_style(
         this: &mut WidgetMut<'_, Self>,
         property: Discriminant<StyleProperty>,
     ) -> Option<StyleProperty> {
+        if property == discriminant(&StyleProperty::FontSize(0.0)) {
+            let old = this.widget.font_size_override.take();
+            this.ctx.request_layout();
+            return old.map(StyleProperty::FontSize);
+        }
         let old = this.widget.editor.edit_styles().remove(property);
         if let Some(masked) = &mut this.widget.masked {
             masked.mark_styles_dirty();
@@ -543,6 +575,24 @@ fn line_baselines(layout: &Layout<BrushIndex>) -> Option<(f64, f64)> {
 }
 
 impl<const USER_EDITABLE: bool> TextArea<USER_EDITABLE> {
+    fn apply_default_text_size(&mut self, props: &PropertiesRef<'_>, cache: &mut PropertyCache) {
+        if self.font_size_override.is_none() {
+            self.apply_font_size(props.get_copy::<TextSize>(cache).0);
+        }
+    }
+
+    fn apply_font_size(&mut self, size: f32) {
+        if self.editor_font_size != size {
+            self.editor_font_size = size;
+            self.editor
+                .edit_styles()
+                .insert(StyleProperty::FontSize(size));
+            if let Some(masked) = &mut self.masked {
+                masked.mark_styles_dirty();
+            }
+        }
+    }
+
     /// Returns what `f` reads from the editor's layout at `max_advance`, for measurement.
     fn speculative_layout<R>(
         &mut self,
@@ -715,6 +765,8 @@ fn is_ime_or_composition_key(key: NamedKey) -> bool {
             | NamedKey::ZenkakuHankaku
     )
 }
+
+impl<const EDITABLE: bool> UsesProperty<TextSize> for TextArea<EDITABLE> {}
 
 impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
     type Action = TextAction;
@@ -1316,6 +1368,9 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
         CaretColor::prop_changed(ctx, property_type);
         ContentColor::prop_changed(ctx, property_type);
         SelectionColor::prop_changed(ctx, property_type);
+        if property_type == TypeId::of::<TextSize>() && self.font_size_override.is_none() {
+            ctx.request_layout();
+        }
     }
 
     fn update(&mut self, ctx: &mut UpdateCtx<'_>, _props: &mut PropertiesMut<'_>, event: &Update) {
@@ -1371,11 +1426,12 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
     fn measure(
         &mut self,
         ctx: &mut MeasureCtx<'_>,
-        _props: &PropertiesRef<'_>,
+        props: &PropertiesRef<'_>,
         axis: Axis,
         len_req: LenReq,
         cross_length: Option<Length>,
     ) -> Length {
+        self.apply_default_text_size(props, ctx.property_cache());
         // Currently we only support the common horizontal-tb writing mode,
         // so we hardcode the assumption that inline axis is horizontal.
         let inline = Axis::Horizontal;
@@ -1426,14 +1482,16 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
     fn measure_baselines(
         &mut self,
         ctx: &mut MeasureCtx<'_>,
-        _props: &PropertiesRef<'_>,
+        props: &PropertiesRef<'_>,
         size: Size,
     ) -> Option<(f64, f64)> {
+        self.apply_default_text_size(props, ctx.property_cache());
         let max_advance = self.word_wrap.then_some(size.width as f32);
         self.speculative_layout(ctx, max_advance, line_baselines)
     }
 
-    fn layout(&mut self, ctx: &mut LayoutCtx<'_>, _props: &PropertiesRef<'_>, size: Size) {
+    fn layout(&mut self, ctx: &mut LayoutCtx<'_>, props: &PropertiesRef<'_>, size: Size) {
+        self.apply_default_text_size(props, ctx.property_cache());
         // Currently we only support the common horizontal-tb writing mode,
         // so we hardcode the assumption that inline axis is horizontal.
         let inline = Axis::Horizontal;

@@ -19,6 +19,7 @@ mod scroll_bar;
 mod selection;
 mod slider;
 mod step_input;
+mod text_size;
 mod track;
 
 pub mod types;
@@ -39,4 +40,5 @@ pub use self::scroll_bar::*;
 pub use self::selection::*;
 pub use self::slider::*;
 pub use self::step_input::*;
+pub use self::text_size::*;
 pub use self::track::*;
