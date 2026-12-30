@@ -299,7 +299,11 @@ pub(crate) fn run_on_pointer_event_pass(root: &mut RenderRoot, event: &PointerEv
 
 // --- MARK: TEXT EVENT
 /// See the [passes documentation](crate::doc::pass_system#event-passes).
-pub(crate) fn run_on_text_event_pass(root: &mut RenderRoot, event: &TextEvent) -> Handled {
+pub(crate) fn run_on_text_event_pass(
+    root: &mut RenderRoot,
+    event: &TextEvent,
+    target_if_unfocused: Option<WidgetId>,
+) -> Handled {
     if matches!(event, TextEvent::WindowFocusChange(false)) {
         run_on_pointer_event_pass(
             root,
@@ -329,13 +333,9 @@ pub(crate) fn run_on_text_event_pass(root: &mut RenderRoot, event: &TextEvent) -
     }
 
     let target = root.global_state.focused_widget.or_else(|| {
-        if let Some(focus_fallback) = root.global_state.focus_fallback
-            && root.is_still_interactive(focus_fallback)
-        {
-            Some(focus_fallback)
-        } else {
-            None
-        }
+        target_if_unfocused
+            .or(root.global_state.focus_fallback)
+            .filter(|&target| root.is_still_interactive(target))
     });
 
     let skip_if_disabled = !matches!(event, TextEvent::Ime(Ime::Disabled));

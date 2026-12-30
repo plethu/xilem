@@ -895,7 +895,7 @@ pub(crate) fn run_update_focus_pass(root: &mut RenderRoot) {
         if let Some(prev_focused) = prev_focused
             && root.has_widget(prev_focused)
         {
-            run_on_text_event_pass(root, &TextEvent::Ime(Ime::Disabled));
+            run_on_text_event_pass(root, &TextEvent::Ime(Ime::Disabled), None);
         }
 
         // Disable the IME, which was enabled specifically for this widget. Note that if the newly

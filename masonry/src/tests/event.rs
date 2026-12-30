@@ -5,11 +5,11 @@ use std::assert_matches;
 
 use accesskit::{ActionRequest, TreeId};
 
-use crate::core::keyboard::{Key, NamedKey};
+use crate::core::keyboard::{Key, KeyState, NamedKey};
 use crate::core::pointer::{PointerButton, PointerEvent, PointerInfo, PointerType};
 use crate::core::{
-    AccessEvent, NewWidget, PointerButtonEvent, PointerId, PointerState, PointerUpdate, TextEvent,
-    Update, Widget, WidgetId, WidgetTag,
+    AccessEvent, KeyboardEvent, NewWidget, PointerButtonEvent, PointerId, PointerState,
+    PointerUpdate, TextEvent, Update, Widget, WidgetId, WidgetTag,
 };
 use crate::dpi::PhysicalPosition;
 use crate::kurbo::Point;
@@ -565,6 +565,72 @@ fn text_event_fallback() {
     harness.flush_records_of(target_tag);
     harness.keyboard_type_chars("A");
     assert_matches!(harness.take_records_of(target_tag)[..], []);
+}
+
+#[test]
+fn a_targeted_key_bubbles_without_taking_focus() {
+    let target_tag = WidgetTag::named("target");
+    let parent_tag = WidgetTag::named("parent");
+    let other_tag = WidgetTag::named("other");
+
+    let target = ModularWidget::new(())
+        .accepts_focus(true)
+        .record()
+        .prepare()
+        .with_tag(target_tag);
+    let parent = ModularWidget::new_parent(target)
+        .record()
+        .prepare()
+        .with_tag(parent_tag);
+    let other = Button::with_text("other")
+        .record()
+        .prepare()
+        .with_tag(other_tag);
+    let root = Flex::row().with_fixed(parent).with_fixed(other).prepare();
+    let mut harness = TestHarness::create(test_property_set(), root);
+    let target = harness.get_widget(target_tag).id();
+    let other = harness.get_widget(other_tag).id();
+    let key = |key| KeyboardEvent {
+        key: Key::Named(key),
+        state: KeyState::Down,
+        ..KeyboardEvent::default()
+    };
+    let escape = |record| matches!(record, Record::TextEvent(TextEvent::Keyboard(event)) if event.key == Key::Named(NamedKey::Escape));
+
+    let handled = harness
+        .render_root()
+        .handle_keyboard_event_with_target(key(NamedKey::Escape), target);
+    assert!(!handled.is_handled());
+    assert_eq!(harness.focused_widget_id(), None);
+    assert_any(harness.take_records_of(target_tag), escape);
+    assert_any(harness.take_records_of(parent_tag), escape);
+    assert_none(harness.take_records_of(other_tag), escape);
+
+    harness.process_text_event(TextEvent::Keyboard(key(NamedKey::Escape)));
+    assert_none(harness.take_records_of(target_tag), escape);
+    assert_none(harness.take_records_of(parent_tag), escape);
+
+    harness.focus_on(other_tag);
+    harness
+        .render_root()
+        .handle_keyboard_event_with_target(key(NamedKey::Escape), target);
+    assert_eq!(harness.focused_widget_id(), Some(other));
+    assert_any(harness.take_records_of(other_tag), escape);
+    assert_none(harness.take_records_of(target_tag), escape);
+
+    harness.clear_focus();
+    harness.set_disabled(target_tag, true);
+    harness
+        .render_root()
+        .handle_keyboard_event_with_target(key(NamedKey::Escape), target);
+    assert_none(harness.take_records_of(target_tag), escape);
+    assert_none(harness.take_records_of(parent_tag), escape);
+
+    let handled = harness
+        .render_root()
+        .handle_keyboard_event_with_target(key(NamedKey::Tab), target);
+    assert!(handled.is_handled());
+    assert_eq!(harness.focused_widget_id(), Some(other));
 }
 
 #[test]
