@@ -40,9 +40,9 @@ pub(crate) use scene_diff::scene_bounds;
 /// The region of the window that changed since the previous frame.
 ///
 /// Returned with every [`VisualLayerPlan`](crate::app::VisualLayerPlan). A host that keeps the
-/// previous frame's pixels only needs to re-rasterise and present this region. Pixels outside it
-/// are identical to the previous frame, as long as the host also repaints everything after
-/// discarding or failing to present a frame.
+/// previous frame's pixels only needs to replace this region. Rendering those pixels may require
+/// [the whole scene](CullingSink::requires_unclipped_raster). Repaint everything after discarding
+/// or failing to present a frame.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Damage {
     /// The whole window must be repainted.
@@ -155,17 +155,32 @@ pub(crate) struct PaintRecord {
     /// Whether the widget's scenes were painted (it was not stashed).
     painted: bool,
     /// Content-box bounds of each slot's scene, `None` when empty.
-    bounds: [SlotBounds; SLOTS],
+    bounds: [Option<Effect>; SLOTS],
     /// Window-space rectangle covered by this widget's own content.
     rect: Option<Rect>,
-    /// Window-space output of this widget's backdrop filters.
-    backdrop: Option<Rect>,
+    /// Only widgets with backdrop filters need a second set of bounds.
+    backdrop: Option<Box<BackdropBounds>>,
     /// Window-space rectangle covered by this widget and its descendants.
     subtree: Option<Rect>,
     /// Hash of the child id sequence, `None` until the children are first recorded.
     children_hash: Option<u64>,
     /// Child ids in paint order.
     children: Vec<WidgetId>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct BackdropBounds {
+    slots: [Option<Effect>; SLOTS],
+    window: Option<Rect>,
+}
+
+impl PaintRecord {
+    fn slot_bounds(&self, slot: usize) -> SlotBounds {
+        SlotBounds {
+            output: self.bounds[slot],
+            backdrop: self.backdrop.as_ref().and_then(|bounds| bounds.slots[slot]),
+        }
+    }
 }
 
 /// The paint pass's view of a widget in the current frame.
@@ -382,16 +397,16 @@ impl DamageTracker {
         if let Some(previous) = in_place
             && changes.iter().all(Option::is_none)
         {
-            self.add_backdrop(previous.backdrop);
+            self.add_backdrop(previous.backdrop.as_ref().and_then(|bounds| bounds.window));
             return (previous.rect, false);
         }
 
         let scale_factor = self.last_frame.map_or(1., |(_, scale_factor)| scale_factor);
         let clip_changed = previous.is_some_and(|previous| {
-            // With the same projected clip, descendants cannot detect the change themselves.
-            previous.inner_clip == geometry.inner_clip
-                && (previous.local_clip != geometry.local_clip
-                    || (geometry.local_clip.is_some() && previous.transform != geometry.transform))
+            // A tighter descendant clip can keep its bounds even when the two
+            // clips share a different fraction of an edge pixel.
+            previous.local_clip != geometry.local_clip
+                || (geometry.local_clip.is_some() && previous.transform != geometry.transform)
         });
         let window = self.window;
         let window_rect = |slot, effect| geometry.window_rect(slot, effect, scale_factor, window);
@@ -399,7 +414,7 @@ impl DamageTracker {
         for (slot, bound) in bounds.iter_mut().enumerate() {
             *bound = match (changes[slot], previous) {
                 (Some(change), _) => change.bounds,
-                (None, Some(previous)) => previous.bounds[slot],
+                (None, Some(previous)) => previous.slot_bounds(slot),
                 (None, None) => cached(slot),
             };
         }
@@ -436,7 +451,7 @@ impl DamageTracker {
                 inner_clip: geometry.inner_clip,
                 painted: false,
                 local_clip: geometry.local_clip,
-                bounds: [SlotBounds::default(); SLOTS],
+                bounds: [None; SLOTS],
                 rect: None,
                 backdrop: None,
                 subtree: None,
@@ -449,9 +464,15 @@ impl DamageTracker {
         record.inner_clip = geometry.inner_clip;
         record.local_clip = geometry.local_clip;
         record.painted = geometry.painted;
-        record.bounds = bounds;
+        record.bounds = bounds.map(|slot| slot.output);
         record.rect = rect;
-        record.backdrop = backdrop;
+        if bounds.iter().any(|slot| slot.backdrop.is_some()) {
+            let saved = record.backdrop.get_or_insert_default();
+            saved.slots = bounds.map(|slot| slot.backdrop);
+            saved.window = backdrop;
+        } else {
+            record.backdrop = None;
+        }
         (rect, clip_changed)
     }
 
@@ -566,7 +587,52 @@ fn push_rect(rects: &mut Vec<Rect>, mut rect: Rect, max: usize) {
 mod tests {
     use kurbo::Rect;
 
-    use super::{Damage, clamp_to, push_rect, shared_pixels};
+    use super::{
+        Damage, DamageTracker, Effect, PaintGeometry, SLOTS, SlotBounds, clamp_to, push_rect,
+        shared_pixels,
+    };
+    use crate::dpi::PhysicalSize;
+    use crate::kurbo::Affine;
+
+    #[test]
+    fn idle_widgets_reuse_bounds_without_allocating_backdrop_history() {
+        let size = PhysicalSize::new(800, 600);
+        let window = Rect::new(0., 0., 800., 600.);
+        let geometry = PaintGeometry {
+            transform: Affine::IDENTITY,
+            outer_clip: window,
+            inner_clip: window,
+            local_clip: None,
+            painted: true,
+        };
+        let mut tracker = DamageTracker::default();
+        let mut records = vec![None; 4_000];
+        let rect = Rect::new(10., 12., 90., 32.);
+        tracker.begin_frame(size, 1., window, &[], false);
+        for record in &mut records {
+            tracker.update_widget(record, &geometry, [None; SLOTS], |_| SlotBounds {
+                output: Some(Effect::Bounded {
+                    rect,
+                    rotated: false,
+                }),
+                backdrop: None,
+            });
+        }
+        assert!(tracker.finish_frame().is_full());
+
+        tracker.begin_frame(size, 1., window, &[], false);
+        for record in &mut records {
+            let (output, changed) = tracker.update_widget(record, &geometry, [None; SLOTS], |_| {
+                panic!("an idle widget revisited its scene")
+            });
+            assert_eq!(output, Some(rect));
+            assert!(!changed);
+            let saved = record.as_deref().unwrap();
+            assert!(saved.backdrop.is_none());
+            assert!(size_of_val(saved) <= 408);
+        }
+        assert!(tracker.finish_frame().is_empty());
+    }
 
     #[test]
     fn rects_merge_when_overlapping_or_too_many() {

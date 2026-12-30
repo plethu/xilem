@@ -354,21 +354,43 @@ fn a_clip_that_shrinks_cuts_a_widget_with_a_smaller_clip() {
 }
 
 #[test]
-fn a_changed_clip_can_keep_the_same_window_bounds() {
+fn a_changed_clip_can_leave_descendant_bounds_unchanged() {
     let scaled_clip = [Rect::new(0., 0., 134., 80.), Rect::new(0., 0., 135., 80.)];
     let turned_clip = [Rect::new(20., 20., 60., 60.), Rect::new(10., 30., 70., 50.)];
-    for ([before, after], transform, outer_clip) in [
+    for ([before, after], transform, outer_clip, inner_clip) in [
         (
             scaled_clip,
             Affine::scale_non_uniform(0.3, 1.),
             Some(Rect::new(0., 0., 40., 100.)),
+            None,
         ),
-        (turned_clip, Affine::new([1., 1., -1., 1., 100., 20.]), None),
+        // Here the changed clip has different bounds, but a tighter clip below
+        // it still ends in the same pixel. Only the grandchild paints.
+        (
+            scaled_clip,
+            Affine::scale_non_uniform(0.3, 1.),
+            None,
+            Some(scaled_clip[0]),
+        ),
+        (
+            turned_clip,
+            Affine::new([1., 1., -1., 1., 100., 20.]),
+            None,
+            None,
+        ),
     ] {
         let tag = WidgetTag::unique();
         let draw = ModularWidget::new(())
             .paint_fn(|_, _, _, painter| painter.fill_rect(Rect::new(0., 0., 160., 100.), RED));
-        let clipped = ModularWidget::new((before, draw.prepare().to_pod()))
+        let inner =
+            ModularWidget::new_parent(draw.prepare()).layout_fn(move |child, ctx, _, size| {
+                if let Some(clip) = inner_clip {
+                    ctx.set_clip_path(clip);
+                }
+                ctx.run_layout(child, size);
+                ctx.place_child(child, Point::ORIGIN);
+            });
+        let clipped = ModularWidget::new((before, inner.prepare().to_pod()))
             .children_fn(|(_, child)| masonry::core::ChildrenIds::from_slice(&[child.id()]))
             .register_children_fn(|(_, child), ctx| ctx.register_child(child))
             .layout_fn(|(clip, child), ctx, _, size| {
