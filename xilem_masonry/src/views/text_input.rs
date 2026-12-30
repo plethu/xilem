@@ -410,9 +410,9 @@ impl<State: 'static, Action: 'static> View<State, Action, ViewCtx> for TextInput
         &self,
         _: &mut Self::ViewState,
         ctx: &mut ViewCtx,
-        element: Mut<'_, Self::Element>,
+        mut element: Mut<'_, Self::Element>,
     ) {
-        ctx.teardown_action_source(element);
+        ctx.teardown_action_source(widgets::TextInput::text_mut(&mut element));
     }
 
     fn message(
@@ -605,5 +605,30 @@ mod tests {
         let node = harness.access_node(area_tag).unwrap();
         assert_eq!(node.role(), Role::PasswordInput);
         assert_eq!(node.value().as_deref(), Some("•••••••"));
+    }
+
+    #[test]
+    fn teardown_removes_text_area_action_source() {
+        let mut ctx = view_ctx();
+        let view = text_input(String::new(), |_: &mut (), _| {});
+        let (pod, mut state) = View::<(), (), _>::build(&view, &mut ctx, &mut ());
+        let input_id = pod.new_widget.id();
+        let area_id = pod.new_widget.widget.area_pod().id();
+        assert!(ctx.get_id_path(area_id).is_some());
+        assert!(ctx.get_id_path(input_id).is_none());
+
+        let root = NewWidget::new(Flex::column().with_fixed(pod.new_widget));
+        let mut harness = TestHarness::create(default_property_set(), root);
+        harness.edit_widget_with_id(input_id, |mut element| {
+            View::<(), (), _>::teardown(
+                &view,
+                &mut state,
+                &mut ctx,
+                element.downcast::<widgets::TextInput>(),
+            );
+        });
+
+        assert!(ctx.get_id_path(area_id).is_none());
+        assert!(ctx.get_id_path(input_id).is_none());
     }
 }

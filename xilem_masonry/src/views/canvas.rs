@@ -101,7 +101,14 @@ where
         }
     }
 
-    fn teardown(&self, (): &mut Self::ViewState, _: &mut ViewCtx, _: Mut<'_, Self::Element>) {}
+    fn teardown(
+        &self,
+        (): &mut Self::ViewState,
+        ctx: &mut ViewCtx,
+        element: Mut<'_, Self::Element>,
+    ) {
+        ctx.teardown_action_source(element);
+    }
 
     fn message(
         &self,
@@ -121,5 +128,39 @@ where
                 MessageResult::Stale
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use masonry::core::NewWidget;
+    use masonry::testing::TestHarness;
+    use masonry::theme::default_property_set;
+    use masonry::widgets::{self, Flex};
+
+    use super::canvas;
+    use crate::core::View;
+    use crate::test_util::view_ctx;
+
+    #[test]
+    fn teardown_removes_canvas_action_source() {
+        let mut ctx = view_ctx();
+        let view = canvas(|_: &mut (), _, _, _| {});
+        let (pod, mut state) = View::<(), (), _>::build(&view, &mut ctx, &mut ());
+        let canvas_id = pod.new_widget.id();
+        assert!(ctx.get_id_path(canvas_id).is_some());
+
+        let root = NewWidget::new(Flex::column().with_fixed(pod.new_widget));
+        let mut harness = TestHarness::create(default_property_set(), root);
+        harness.edit_widget_with_id(canvas_id, |mut element| {
+            View::<(), (), _>::teardown(
+                &view,
+                &mut state,
+                &mut ctx,
+                element.downcast::<widgets::Canvas>(),
+            );
+        });
+
+        assert!(ctx.get_id_path(canvas_id).is_none());
     }
 }

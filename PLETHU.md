@@ -353,3 +353,5 @@ Removing a widget unregisters all of its `WidgetTag`s, including tags on removed
 tags can be reused and `edit_widget_with_tag` reports the missing tag cleanly (#27).
 `QueryCtx::get`, `WidgetRef::children`, and `MutateCtx::get_mut` resolve default properties for
 the child's widget type rather than inheriting the parent's default map (#29).
+`TextInput::teardown` removes its inner `TextArea`'s action source from `ViewCtx`, and
+`Canvas::teardown` removes its own, so torn-down views do not leak routing entries (#42).
