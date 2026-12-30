@@ -73,13 +73,13 @@ image = { version = "0.25.10", default-features = false }
 resvg = "0.47.0"
 usvg = "0.47.0"
 web-time = "1.1.0"
-accesskit = { git = "https://github.com/plethu/accesskit", rev = "9f3f38d2a0168a60b13b478a4a44d81bc37fabb4" }
-accesskit_winit = { git = "https://github.com/plethu/accesskit", rev = "9f3f38d2a0168a60b13b478a4a44d81bc37fabb4", default-features = false, features = [
+accesskit = { git = "https://github.com/plethu/accesskit", rev = "02c9cc8502018e501ca707cb29ea9d59e9129ddc" }
+accesskit_winit = { git = "https://github.com/plethu/accesskit", rev = "02c9cc8502018e501ca707cb29ea9d59e9129ddc", default-features = false, features = [
     "accesskit_unix",
     "tokio",
     "rwh_06",
 ] }
-accesskit_consumer = { git = "https://github.com/plethu/accesskit", rev = "9f3f38d2a0168a60b13b478a4a44d81bc37fabb4" }
+accesskit_consumer = { git = "https://github.com/plethu/accesskit", rev = "02c9cc8502018e501ca707cb29ea9d59e9129ddc" }
 time = "0.3.47"
 reqwest = { version = "0.13.5", default-features = false }
 divan = "0.1.21"
