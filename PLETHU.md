@@ -111,6 +111,9 @@ is half of the bar, so that it can be dragged; upstream's runs out of the bar.
 
 ## Buttons and choice controls
 
+A selector names each open option from the corresponding choice (#88).
+AccessKit does not derive a listbox option's name from its child label.
+
 `Button` reports expanded, selected and toggled state (`ButtonAccessState`) and can leave the Tab
 order while still taking focus by pointer or AccessKit, for roving-focus tab lists. Key activation
 on `Button`, `Switch`, `Checkbox`, `RadioButton`, `DisclosureButton`, and `Selector` requires both
