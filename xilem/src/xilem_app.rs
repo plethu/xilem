@@ -16,12 +16,11 @@ use masonry_winit::{
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use winit::error::EventLoopError;
 use winit::event_loop::{EventLoopClosed, EventLoopProxy};
+use xilem_masonry::MountedView;
 
-use crate::core::{
-    DynMessage, MessageCtx, MessageResult, SendMessage, View, ViewId, ViewPathTracker,
-};
+use crate::core::{MessageResult, SendMessage, ViewId};
 use crate::proxy::{ProxyFn, WindowProxy};
-use crate::window_view::{WindowView, WindowViewState};
+use crate::window_view::WindowView;
 use crate::{ViewCtx, XilemAppParams};
 
 /// The composition root of Xilem's Masonry backend.
@@ -31,7 +30,7 @@ use crate::{ViewCtx, XilemAppParams};
 pub struct XilemApp<State: 'static, Logic> {
     state: State,
     logic: Logic,
-    windows: HashMap<WindowId, Window<State>>,
+    windows: HashMap<WindowId, MountedView<WindowView<State>, State>>,
     wake_up_proxy: Arc<ProxyFn>,
     snd_async_action: UnboundedSender<AsyncAction>,
     rcv_async_action: UnboundedReceiver<AsyncAction>,
@@ -40,12 +39,6 @@ pub struct XilemApp<State: 'static, Logic> {
     // Optional callback invoked once on startup, after windows creation.
     start_callback: Option<Box<StartCallback>>,
     wgpu_ready_callback: Option<Box<WgpuReadyCallback>>,
-}
-
-struct Window<State: 'static> {
-    view: WindowView<State>,
-    view_ctx: ViewCtx,
-    view_state: WindowViewState,
 }
 
 /// The type used to send a message for async events.
@@ -139,16 +132,10 @@ where
             sender: self.snd_async_action.clone(),
             waker: self.wake_up_proxy.clone(),
         };
-        let mut view_ctx = ViewCtx::new(Arc::new(proxy), self.runtime.clone());
-        let (new_window, view_state) = window_view.build(&mut view_ctx, &mut self.state);
-        self.windows.insert(
-            window_view.id,
-            Window {
-                view: window_view,
-                view_ctx,
-                view_state,
-            },
-        );
+        let id = window_view.id;
+        let ctx = ViewCtx::new(Arc::new(proxy), self.runtime.clone());
+        let (window, new_window) = MountedView::build(window_view, ctx, &mut self.state);
+        self.windows.insert(id, window);
         new_window.0
     }
 
@@ -161,12 +148,10 @@ where
     }
 
     fn close_window(&mut self, window_id: WindowId, ctx: &mut DriverCtx<'_>) {
-        let window = self.windows.get_mut(&window_id).unwrap();
-        window.view.teardown(
-            &mut window.view_state,
-            &mut window.view_ctx,
-            ctx.window(window_id),
-        );
+        self.windows
+            .get_mut(&window_id)
+            .unwrap()
+            .teardown(ctx.window(window_id));
         self.windows.remove(&window_id);
         ctx.close_window(window_id);
     }
@@ -183,19 +168,9 @@ where
             }
 
             match self.windows.get_mut(&next_view.id) {
-                Some(Window {
-                    view,
-                    view_ctx,
-                    view_state,
-                }) => {
-                    next_view.rebuild(
-                        view,
-                        view_state,
-                        view_ctx,
-                        driver_ctx.window(next_view.id),
-                        &mut self.state,
-                    );
-                    *view = next_view;
+                Some(window) => {
+                    let id = next_view.id;
+                    window.rebuild(next_view, driver_ctx.window(id), &mut self.state);
                 }
                 None => self.create_window(driver_ctx, next_view),
             }
@@ -219,45 +194,12 @@ where
     Logic: FnMut(&mut State) -> WindowIter,
     WindowIter: Iterator<Item = WindowView<State>>,
 {
-    fn dispatch_message(
-        &mut self,
-        window_id: WindowId,
-        masonry_ctx: &mut DriverCtx<'_>,
-        id_path: Vec<ViewId>,
-        message: DynMessage,
-    ) -> MessageResult<()> {
-        let Some(window) = self.windows.get_mut(&window_id) else {
-            unreachable!("Already checked");
-        };
-
-        let mut message_context = MessageCtx::new(
-            std::mem::take(window.view_ctx.environment()),
-            id_path,
-            message,
-        );
-        let res = window.view.message(
-            &mut window.view_state,
-            &mut message_context,
-            masonry_ctx.window(window_id),
-            &mut self.state,
-        );
-        // TODO: Handle `_message` somehow?
-        let (env, _id_path, _message) = message_context.finish();
-        *window.view_ctx.environment() = env;
-
-        res
-    }
-
     fn handle_message_result(
         &mut self,
         window_id: WindowId,
         masonry_ctx: &mut DriverCtx<'_>,
         message_result: MessageResult<()>,
     ) {
-        let Some(window) = self.windows.get_mut(&window_id) else {
-            unreachable!("Already checked");
-        };
-
         match message_result {
             // The semantics here haven't exactly been worked out.
             // This version of the implementation is based on the assumptions that:
@@ -268,13 +210,10 @@ where
                 self.run_logic(masonry_ctx);
             }
             MessageResult::RequestRebuild => {
-                window.view.masonry_root.rebuild(
-                    &window.view.masonry_root,
-                    &mut window.view_state,
-                    &mut window.view_ctx,
-                    masonry_ctx.render_root(window_id),
-                    &mut self.state,
-                );
+                self.windows
+                    .get_mut(&window_id)
+                    .unwrap()
+                    .rebuild_current(masonry_ctx.window(window_id), &mut self.state);
             }
             MessageResult::Nop => {}
             MessageResult::Stale => {
@@ -305,37 +244,33 @@ where
             return;
         };
 
-        let Some(widget_path) = window.view_ctx.get_id_path(widget_id) else {
-            tracing::error!(
-                "Got action {action:?} for unknown widget. Did you forget to use `with_action_widget`?"
-            );
-            return;
-        };
-
-        let id_path = widget_path.clone();
-        let message = DynMessage(action);
-
-        let message_result = self.dispatch_message(window_id, masonry_ctx, id_path, message);
-        self.handle_message_result(window_id, masonry_ctx, message_result);
+        if let Some(result) = window.dispatch_action(
+            (action, widget_id),
+            masonry_ctx.window(window_id),
+            &mut self.state,
+        ) {
+            self.handle_message_result(window_id, masonry_ctx, result);
+        }
     }
 
     fn on_wake_up(&mut self, masonry_ctx: &mut DriverCtx<'_>) {
         while let Ok(async_action) = self.rcv_async_action.try_recv() {
             let AsyncAction(window_id, id_path, message) = async_action;
 
-            if self.windows.get_mut(&window_id).is_none() {
+            let Some(window) = self.windows.get_mut(&window_id) else {
                 tracing::warn!(
                     window_id = window_id.trace(),
                     "called on_async_action for unknown window"
                 );
-                return;
+                continue;
             };
 
-            // Dispatch this message using the path it contains.
-            let id_path = Vec::from(&*id_path);
-            let message = message.into();
-
-            let message_result = self.dispatch_message(window_id, masonry_ctx, id_path, message);
+            let message_result = window.dispatch_message(
+                id_path.to_vec(),
+                message.into(),
+                masonry_ctx.window(window_id),
+                &mut self.state,
+            );
             self.handle_message_result(window_id, masonry_ctx, message_result);
         }
     }
@@ -354,7 +289,7 @@ where
     }
 
     fn on_close_window_requested(&mut self, window_id: WindowId, ctx: &mut DriverCtx<'_>) {
-        let view = &self.windows.get(&window_id).unwrap().view;
+        let view = self.windows.get(&window_id).unwrap().view();
         let should_exit = view.exit_on_close;
         view.on_close(&mut self.state);
         self.run_logic(ctx);

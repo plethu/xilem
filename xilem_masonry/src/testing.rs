@@ -8,9 +8,9 @@
 //! it through [`harness`](ViewHarness::harness), find nodes by the name assistive technology
 //! hears with a [`Query`], and render frames at any size and scale.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use accesskit_consumer::{FullNodeId, NodeRef};
@@ -21,30 +21,10 @@ use masonry::testing::{TestHarness, TestHarnessParams};
 use masonry::theme::default_property_set;
 use masonry::widgets::Passthrough;
 
-use crate::core::{
-    DynMessage, MessageCtx, MessageResult, ProxyError, RawProxy, SendMessage, View, ViewId,
-    ViewPathTracker,
-};
-use crate::masonry_root::MasonryRootState;
-use crate::{MasonryRoot, ViewCtx, WidgetView};
+use crate::{ViewDriver, WidgetView};
 
-/// Messages a view's tasks and workers sent, waiting for [`ViewHarness::settle`], and the signal
-/// that wakes a test waiting for the next.
-#[derive(Debug)]
-struct Outbox {
-    /// `None` once the harness is gone, as an app's event loop ends.
-    messages: Mutex<Option<VecDeque<(Arc<[ViewId]>, SendMessage)>>>,
-    sent: Condvar,
-}
-
-impl Default for Outbox {
-    fn default() -> Self {
-        Self {
-            messages: Mutex::new(Some(VecDeque::new())),
-            sent: Condvar::new(),
-        }
-    }
-}
+const SETTLE_ROUND_LIMIT: usize = 64;
+const SETTLE_ITEM_LIMIT: usize = 65_536;
 
 /// What a [`settle`](ViewHarness::settle) did, for a test that bounds the work its input caused.
 #[derive(Debug)]
@@ -55,30 +35,6 @@ pub struct Settled {
     /// [`TestHarness::redraw`] returns them. A round that delivered anything is followed by one
     /// more rebuild and redraw, which finds nothing new.
     pub tree_updates: Vec<TreeUpdate>,
-}
-
-/// A proxy that keeps messages for the harness to deliver.
-#[derive(Debug)]
-struct QueueProxy(Arc<Outbox>);
-
-impl RawProxy for QueueProxy {
-    fn send_message(&self, path: Arc<[ViewId]>, message: SendMessage) -> Result<(), ProxyError> {
-        let mut messages = self
-            .0
-            .messages
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let Some(messages) = messages.as_mut() else {
-            return Err(ProxyError::DriverFinished);
-        };
-        messages.push_back((path, message));
-        self.0.sent.notify_all();
-        Ok(())
-    }
-
-    fn dyn_debug(&self) -> &dyn Debug {
-        self
-    }
 }
 
 /// The name assistive technology gives `node`: a label by its text, anything else by its label
@@ -282,30 +238,15 @@ impl Debug for Query<'_> {
 /// ```
 ///
 /// Dropping the harness ends it as an app's event loop ends: messages not yet delivered are
-/// dropped, and tasks that send later get [`ProxyError::DriverFinished`].
+/// dropped, and tasks that send later get [`ProxyError::DriverFinished`](crate::core::ProxyError::DriverFinished).
 pub struct ViewHarness<State: 'static, Logic> {
-    state: State,
-    logic: Logic,
-    view: MasonryRoot<State>,
-    view_state: MasonryRootState,
-    ctx: ViewCtx,
+    driver: ViewDriver<State, Logic>,
     harness: TestHarness<Passthrough>,
-    outbox: Arc<Outbox>,
 }
 
 impl<State: 'static, Logic> Drop for ViewHarness<State, Logic> {
     fn drop(&mut self) {
-        // As an app's event loop ends, undelivered messages go and later ones are refused. A task
-        // waiting on a reply that one of them carries then stops waiting, rather than keeping the
-        // runtime, which waits for its blocking tasks, from shutting down.
-        // Dropped once the lock is released, since their destructors may send.
-        let undelivered = self
-            .outbox
-            .messages
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        drop(undelivered);
+        self.driver.teardown_view(self.harness.render_root());
     }
 }
 
@@ -322,40 +263,28 @@ where
 
     /// Mounts the view `logic` builds from `state`, in a window with the given size, scale and
     /// background.
-    pub fn with_params(mut state: State, mut logic: Logic, params: TestHarnessParams) -> Self {
-        let outbox = Arc::<Outbox>::default();
-        // Tasks and workers run on their own thread, as in an app, and send their messages to
-        // the outbox for `settle` to deliver.
+    pub fn with_params(state: State, logic: Logic, params: TestHarnessParams) -> Self {
+        // Tasks and workers run on their own thread, as in an app.
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .build()
             .expect("a one-worker runtime builds");
-        let mut ctx = ViewCtx::new(Arc::new(QueueProxy(outbox.clone())), Arc::new(runtime));
-        let view = MasonryRoot::new(logic(&mut state));
-        let (root, view_state) = view.build(&mut ctx, &mut state);
-        let harness = TestHarness::create_with(default_property_set(), root.0.new_widget, params);
-        Self {
-            state,
-            logic,
-            view,
-            view_state,
-            ctx,
-            harness,
-            outbox,
-        }
+        let (driver, root) = ViewDriver::mount(state, logic, Arc::new(runtime), || {});
+        let harness = TestHarness::create_with(default_property_set(), root, params);
+        Self { driver, harness }
     }
 
     /// The app state.
     pub fn state(&self) -> &State {
-        &self.state
+        self.driver.state()
     }
 
     /// The app state, to change from outside the view as a loaded file or a timer would.
     ///
     /// The view reflects the change at the next [`settle`](Self::settle).
     pub fn state_mut(&mut self) -> &mut State {
-        &mut self.state
+        self.driver.state_mut()
     }
 
     /// The Masonry harness the view is mounted in, to inspect widgets and render.
@@ -382,7 +311,7 @@ where
     ///
     /// # Panics
     ///
-    /// If the view hasn't settled after 64 rounds, each raising more actions or messages.
+    /// If the view hasn't settled after 64 rounds, or a delivery round reaches 65,536 items.
     #[track_caller]
     pub fn settle(&mut self) -> Settled {
         self.settle_rounds(None)
@@ -399,8 +328,7 @@ where
     ///
     /// # Panics
     ///
-    /// If the view hasn't settled after 64 rounds, each raising more actions or messages, which
-    /// the upkeep may be what raises.
+    /// If the view hasn't settled after 64 rounds, or a delivery round reaches 65,536 items.
     #[track_caller]
     pub fn settle_with(&mut self, mut upkeep: impl FnMut(&mut RenderRoot)) -> Settled {
         self.settle_rounds(Some(&mut upkeep))
@@ -423,8 +351,8 @@ where
         // follows with one more.
         let mut before_rebuild = self.deliver_pending();
         settled.delivered += before_rebuild;
-        for _ in 0..64 {
-            self.run_logic();
+        for _ in 0..SETTLE_ROUND_LIMIT {
+            self.driver.rebuild(self.harness.render_root());
             settled.tree_updates.push(self.harness.redraw().1);
             keep_up(&mut self.harness, &mut settled);
             let raised = self.deliver_pending();
@@ -441,21 +369,7 @@ where
     /// sleeps until one wakes it, and returns whether one is waiting for
     /// [`settle`](Self::settle) to deliver.
     pub fn wait_for_message(&self, timeout: Duration) -> bool {
-        let messages = self
-            .outbox
-            .messages
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let (messages, _) = self
-            .outbox
-            .sent
-            .wait_timeout_while(messages, timeout, |messages| {
-                messages.as_ref().is_some_and(VecDeque::is_empty)
-            })
-            .unwrap_or_else(PoisonError::into_inner);
-        messages
-            .as_ref()
-            .is_some_and(|messages| !messages.is_empty())
+        self.driver.wait_for_message(timeout)
     }
 
     /// The widget the view built: the root of what `logic` returns, inside the root the harness
@@ -467,7 +381,7 @@ where
     /// Whether a view handles the actions `widget` sends, as it does for every control the app
     /// responds to.
     pub fn handles_actions(&self, widget: WidgetId) -> bool {
-        self.ctx.get_id_path(widget).is_some()
+        self.driver.handles_actions(widget)
     }
 
     /// The one shown node `query` matches.
@@ -584,70 +498,19 @@ where
             .collect()
     }
 
-    /// Delivers every queued widget action and task message; how many there were.
+    #[track_caller]
     fn deliver_pending(&mut self) -> usize {
-        let mut delivered = 0;
-        loop {
-            if let Some((action, widget)) = self.harness.pop_action_erased() {
-                let Some(path) = self.ctx.get_id_path(widget).cloned() else {
-                    tracing::error!("an action came from a widget no view built");
-                    continue;
-                };
-                self.deliver(path, DynMessage(action));
-            } else if let Some((path, message)) = self.next_message() {
-                self.deliver(Vec::from(&*path), message.into());
-            } else {
-                return delivered;
-            }
-            delivered += 1;
-        }
-    }
-
-    fn next_message(&self) -> Option<(Arc<[ViewId]>, SendMessage)> {
-        self.outbox
-            .messages
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_mut()?
-            .pop_front()
-    }
-
-    fn deliver(&mut self, path: Vec<ViewId>, message: DynMessage) {
-        let mut message_ctx =
-            MessageCtx::new(std::mem::take(self.ctx.environment()), path, message);
-        let result = self.view.message(
-            &mut self.view_state,
-            &mut message_ctx,
-            self.harness.render_root(),
-            &mut self.state,
+        let work = self.driver.settle_pending(
+            &mut self.harness,
+            TestHarness::pop_action_erased,
+            TestHarness::render_root,
+            SETTLE_ITEM_LIMIT,
         );
-        let (environment, _, _) = message_ctx.finish();
-        *self.ctx.environment() = environment;
-        match result {
-            MessageResult::Action(()) => self.run_logic(),
-            MessageResult::RequestRebuild => {
-                self.view.rebuild(
-                    &self.view,
-                    &mut self.view_state,
-                    &mut self.ctx,
-                    self.harness.render_root(),
-                    &mut self.state,
-                );
-            }
-            MessageResult::Nop | MessageResult::Stale => {}
-        }
-    }
-
-    fn run_logic(&mut self) {
-        let next = MasonryRoot::new((self.logic)(&mut self.state));
-        next.rebuild(
-            &self.view,
-            &mut self.view_state,
-            &mut self.ctx,
-            self.harness.render_root(),
-            &mut self.state,
+        assert!(
+            !work.limit_reached,
+            "the view did not settle: too many actions or messages in one round"
         );
-        self.view = next;
+        work.delivered
     }
 }
 
@@ -696,16 +559,13 @@ fn describe(harness: &TestHarness<Passthrough>, widget: WidgetId) -> String {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
-    use std::sync::Arc;
     use std::sync::mpsc::{self, RecvTimeoutError};
     use std::time::Duration;
 
-    use super::{NODES_WALKED, Query, QueueProxy, ViewHarness};
+    use super::{NODES_WALKED, Query, ViewHarness};
     use crate::accessibility::Accessibility as _;
     use crate::core::views::fork;
-    use crate::core::{
-        MessageCtx, MessageResult, Mut, ProxyError, RawProxy, SendMessage, View, ViewMarker,
-    };
+    use crate::core::{MessageCtx, MessageResult, Mut, View, ViewMarker};
     use crate::{Pod, ViewCtx};
     use masonry::accesskit::{Action, ActionRequest, Role, TreeId};
     use masonry::core::ChildrenIds;
@@ -1212,18 +1072,6 @@ mod tests {
         assert!(mounted.try_get("Loaded 7").is_some());
         // Its one message delivered, nothing more comes.
         assert!(!mounted.wait_for_message(Duration::from_millis(50)));
-    }
-
-    #[test]
-    fn a_proxy_send_after_drop_returns_driver_finished() {
-        let mounted = ViewHarness::new((), |_: &mut ()| label("Waiting"));
-        let proxy = QueueProxy(mounted.outbox.clone());
-        drop(mounted);
-
-        let (reply, replied) = mpsc::channel::<()>();
-        let result = proxy.send_message(Arc::new([]), SendMessage::new(reply));
-        assert!(matches!(result, Err(ProxyError::DriverFinished)));
-        assert_eq!(replied.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     }
 
     #[test]
