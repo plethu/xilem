@@ -326,9 +326,10 @@ ligatures ﷽ and `--->`.
 
 With `softbuffer_fallback`, `masonry_winit` presents through softbuffer when every wgpu adapter is a
 CPU implementation or wgpu can't present. It re-rasterises damaged regions through an
-`imaging::ImageRenderer`. Filtered and destination-changing groups require an unclipped
-raster before copying the damaged regions. `MASONRY_PRESENTER=softbuffer|wgpu` overrides the choice.
-Vello CPU reports backdrop filters as unsupported.
+`imaging::ImageRenderer`. When `CullingSink::requires_unclipped_raster` finds a filter or a group
+that can replace the destination, the presenter renders the whole scene once and copies only
+the damaged regions. Vello CPU reports backdrop filters as unsupported.
+`MASONRY_PRESENTER=softbuffer|wgpu` overrides the choice of presenter.
 
 ## External images
 
