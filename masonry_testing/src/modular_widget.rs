@@ -13,7 +13,7 @@ use masonry_core::core::{
     AccessCtx, AccessEvent, ActionCtx, ChildrenIds, ComposeCtx, CursorIcon, DirectionUse,
     ErasedAction, EventCtx, FocusDirection, ImePurpose, LayoutCtx, MeasureCtx, NewWidget, NoAction,
     PaintCtx, PointerEvent, PropertiesMut, PropertiesRef, QueryCtx, RegisterCtx, Subwindow,
-    TextEvent, Update, UpdateCtx, Widget, WidgetId, WidgetPod, WidgetRef,
+    TextEvent, Update, UpdateCtx, Widget, WidgetId, WidgetPod, WidgetRef, default_widget_coverage,
     find_widget_under_pointer, pre_paint,
 };
 use masonry_core::imaging::Painter;
@@ -656,6 +656,10 @@ impl<S: 'static> Widget for ModularWidget<S> {
 
     fn accepts_pointer_interaction(&self) -> bool {
         self.accepts_pointer_interaction
+    }
+
+    fn covers(&self, ctx: &QueryCtx<'_>, pos: Point) -> bool {
+        default_widget_coverage(ctx, pos)
     }
 
     fn accepts_tooltips(&self) -> bool {

@@ -16,7 +16,7 @@ use crate::core::{
     AccessCtx, AccessEvent, ActionCtx, ComposeCtx, CursorIcon, DirectionUse, ErasedAction,
     EventCtx, FocusDirection, ImePurpose, LayoutCtx, MeasureCtx, NewWidget, PaintCtx, PointerEvent,
     PropertiesMut, PropertiesRef, QueryCtx, RegisterCtx, Subwindow, TextEvent, Update, UpdateCtx,
-    WidgetMut, WidgetRef, pre_paint,
+    WidgetMut, WidgetRef, default_widget_coverage, pre_paint,
 };
 use crate::imaging::Painter;
 use crate::layout::{LenReq, Length};
@@ -521,6 +521,28 @@ pub trait Widget: AsDynWidget + Any {
     /// [hovered]: crate::doc::masonry_concepts#hovered
     fn accepts_pointer_interaction(&self) -> bool {
         true
+    }
+
+    /// Whether this widget covers a point for host input routing.
+    ///
+    /// [`RenderRoot::covers`](crate::app::RenderRoot::covers) calls this for widgets that
+    /// accept pointer interaction. `pos` is in content-box coordinates and lies within
+    /// the widget's border box and every applicable clip, including the widget's own.
+    /// The query uses this clip for all coverage, even though pre- and post-paint may draw
+    /// outside it.
+    ///
+    /// By default, a focusable widget covers its full border box. Other widgets cover
+    /// their visible background and border, following the rounded fill and snapped stroke
+    /// used by standard pre-paint. Disabled widgets follow the same rules and use their
+    /// resolved styling. Any positive alpha counts. A gradient with a visible stop counts
+    /// across its fill, without sampling individual points.
+    ///
+    /// Override this to include custom drawing, outlines, or shadows within the border box,
+    /// or to make a decorative scrim pass through. Use [`QueryCtx::get_prop`] for resolved
+    /// styling and [`default_widget_coverage`] to reuse the standard coverage. The hook
+    /// reports only this widget's coverage and runs on each query that reaches it.
+    fn covers(&self, ctx: &QueryCtx<'_>, pos: Point) -> bool {
+        default_widget_coverage(ctx, pos)
     }
 
     /// Whether this widget should get a tooltip when hovered long enough. False by default.

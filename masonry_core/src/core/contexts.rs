@@ -21,9 +21,9 @@ use tree_arena::{ArenaMut, ArenaMutList, ArenaRefList};
 use crate::app::{MutateCallback, RenderRootSignal, RenderRootState};
 use crate::core::{
     AllowRawMut, BrushIndex, ClassSet, ErasedAction, FromDynWidget, NewWidget, PropertiesMut,
-    PropertiesRef, PropertyArena, PropertyCache, PropertyStackId, ResizeDirection, SubwindowId,
-    SubwindowType, TimerKey, Widget, WidgetArenaNode, WidgetId, WidgetMut, WidgetPod, WidgetRef,
-    WidgetState,
+    PropertiesRef, Property, PropertyArena, PropertyCache, PropertyStackId, ResizeDirection,
+    SubwindowId, SubwindowType, TimerKey, Widget, WidgetArenaNode, WidgetId, WidgetMut, WidgetPod,
+    WidgetRef, WidgetState,
 };
 use crate::kurbo::{Affine, Axis, Insets, Point, Rect, Size, Vec2};
 use crate::layout::{LayoutSize, LenDef, Length, PixelGrid, SizeDef};
@@ -394,6 +394,15 @@ impl MutateCtx<'_> {
 // --- MARK: WIDGET_REF
 // Methods to get a child WidgetRef from a parent.
 impl<'w> QueryCtx<'w> {
+    /// Returns a resolved property of this widget without updating its property cache.
+    ///
+    /// Checks local properties, the active property stack, type defaults, then the
+    /// property's static default.
+    pub fn get_prop<P: Property>(&self) -> &P {
+        self.properties
+            .get_without_saving::<P>(self.property_cache())
+    }
+
     /// Returns a [`WidgetRef`] to a child widget.
     pub fn get(self, child: WidgetId) -> WidgetRef<'w, dyn Widget> {
         let child_node = self.children.item(child).expect("get_mut: child not found");

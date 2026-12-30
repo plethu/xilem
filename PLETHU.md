@@ -32,6 +32,11 @@ and the host use F11 and F12 (#33). The shortcuts are on by default in all build
 `toggle_widget_inspector` and `toggle_debug_paint` let a host put the same tools behind its own
 bindings.
 
+Embedded hosts can use `RenderRoot::covers` to ask whether the UI covers a point in logical
+pixels. Transparent layout leaves the host's content available. Focusable controls and the
+rounded geometry of styled backgrounds and borders count, and `Widget::covers` lets a custom
+canvas or scrim define its own coverage. Hosts still choose how to route modal and captured input.
+
 A test no longer writes a log of everything into the temporary folder, unless `MASONRY_TEST_LOG` is
 set, and an app in a debug build keeps its last five (linebender/xilem#1556).
 
