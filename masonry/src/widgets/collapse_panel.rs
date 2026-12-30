@@ -5,7 +5,7 @@ use std::any::TypeId;
 
 use crate::core::{
     AccessCtx, ArcStr, ChildrenIds, LayoutCtx, MeasureCtx, NewWidget, NoAction, PaintCtx,
-    PropertiesRef, Property, RegisterCtx, UpdateCtx, Widget, WidgetMut, WidgetPod,
+    PropertiesRef, Property, RegisterCtx, UpdateCtx, Widget, WidgetId, WidgetMut, WidgetPod,
 };
 use crate::imaging::Painter;
 use crate::kurbo::{Axis, Point, Rect, Size};
@@ -42,9 +42,11 @@ impl CollapsePanel {
         header_text: impl Into<ArcStr>,
         child: NewWidget<impl Widget + ?Sized>,
     ) -> Self {
+        let header_label = WidgetPod::new(Label::new(header_text));
+        let disclosure_button = Self::disclosure_button(collapse, header_label.id());
         Self {
-            disclosure_button: Self::disclosure_button(collapse),
-            header_label: WidgetPod::new(Label::new(header_text)),
+            disclosure_button,
+            header_label,
             separator_line_y: None,
             child: child.erased().to_pod(),
         }
@@ -56,16 +58,19 @@ impl CollapsePanel {
         header_label: NewWidget<Label>,
         child: NewWidget<impl Widget + ?Sized>,
     ) -> Self {
+        let header_label = header_label.to_pod();
+        let disclosure_button = Self::disclosure_button(collapse, header_label.id());
         Self {
-            disclosure_button: Self::disclosure_button(collapse),
-            header_label: header_label.to_pod(),
+            disclosure_button,
+            header_label,
             separator_line_y: None,
             child: child.erased().to_pod(),
         }
     }
 
-    fn disclosure_button(collapse: bool) -> WidgetPod<DisclosureButton> {
+    fn disclosure_button(collapse: bool, header_label_id: WidgetId) -> WidgetPod<DisclosureButton> {
         DisclosureButton::new(!collapse)
+            .with_labelled_by(header_label_id)
             .prepare()
             .with_props(
                 // TODO - Move to DefaultProperties
@@ -362,5 +367,72 @@ impl Widget for CollapsePanel {
             self.header_label.id(),
             self.child.id(),
         ])
+    }
+}
+
+// --- MARK: TESTS
+#[cfg(test)]
+mod tests {
+    use accesskit::Role;
+    use accesskit_consumer::NodeRef;
+
+    use super::*;
+    use crate::properties::AccessibleLabel;
+    use crate::testing::TestHarness;
+    use crate::theme::default_property_set;
+
+    fn find_disclosure_button(node: NodeRef<'_>) -> Option<NodeRef<'_>> {
+        (node.role() == Role::DisclosureTriangle)
+            .then_some(node)
+            .or_else(|| node.children().find_map(find_disclosure_button))
+    }
+
+    #[test]
+    fn a_collapse_panels_button_is_named_by_its_header() {
+        let inside = Label::new("words").prepare();
+        let panel = CollapsePanel::new(false, "Advanced", inside).prepare();
+        let mut harness = TestHarness::create(default_property_set(), panel);
+        let _ = harness.render();
+
+        let button = find_disclosure_button(harness.access_tree().state().root()).unwrap();
+        assert_eq!(button.label().as_deref(), Some("Advanced"));
+    }
+
+    #[test]
+    fn collapse_panel_button_name_tracks_header_updates_and_overrides() {
+        let panel = CollapsePanel::from_label(
+            true,
+            Label::new("Details").prepare(),
+            Label::new("body").prepare(),
+        )
+        .prepare();
+        let mut harness = TestHarness::create(default_property_set(), panel);
+        let _ = harness.render();
+
+        let button = find_disclosure_button(harness.access_tree().state().root()).unwrap();
+        assert_eq!(button.label().as_deref(), Some("Details"));
+
+        harness.edit_root_widget(|mut panel| {
+            CollapsePanel::set_text(&mut panel, "Network".into());
+        });
+        let _ = harness.render();
+        let button = find_disclosure_button(harness.access_tree().state().root()).unwrap();
+        assert_eq!(button.label().as_deref(), Some("Network"));
+
+        harness.edit_root_widget(|mut panel| {
+            Label::set_text(&mut CollapsePanel::header_label_mut(&mut panel), "Security");
+        });
+        let _ = harness.render();
+        let button = find_disclosure_button(harness.access_tree().state().root()).unwrap();
+        assert_eq!(button.label().as_deref(), Some("Security"));
+
+        // An explicit AccessibleLabel on the disclosure button overrides the header reference.
+        harness.edit_root_widget(|mut panel| {
+            CollapsePanel::disclosure_button_mut(&mut panel)
+                .insert_prop(AccessibleLabel::new("Toggle security settings"));
+        });
+        let _ = harness.render();
+        let button = find_disclosure_button(harness.access_tree().state().root()).unwrap();
+        assert_eq!(button.label().as_deref(), Some("Toggle security settings"));
     }
 }

@@ -104,9 +104,10 @@ is half of the bar, so that it can be dragged; upstream's runs out of the bar.
 `Button` reports expanded, selected and toggled state (`ButtonAccessState`) and can leave the Tab
 order while still taking focus by pointer or AccessKit, for roving-focus tab lists. Key activation
 requires both the key press and its release, so a release that arrives after a dialog opens can't
-confirm it. `DisclosureButton` reports `expanded`. `CheckmarkSize` replaces the indicator size
-constants. The checkbox centres its box and mark beside the label as upstream does, with the
-configured size and pixel snapping.
+confirm it. `DisclosureButton` reports `expanded`, and `CollapsePanel` labels its disclosure button
+from its header label (#47). `CheckmarkSize` replaces the indicator size constants. The checkbox
+centres its box and mark beside the label as upstream does, with the configured size and pixel
+snapping.
 
 A `Switch`'s track takes a `TrackLength`, or is twice as long as it is thick as upstream's is. Its
 thumb keeps as far from the track's ends as from its sides (#45), only the primary button presses

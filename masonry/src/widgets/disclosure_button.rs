@@ -9,14 +9,14 @@ use crate::core::keyboard::{Key, NamedKey};
 use crate::core::{
     AccessCtx, AccessEvent, ChildrenIds, EventCtx, LayoutCtx, MeasureCtx, NoAction, PaintCtx,
     PointerEvent, PropertiesMut, PropertiesRef, RegisterCtx, TextEvent, Update, UpdateCtx, Widget,
-    WidgetMut,
+    WidgetId, WidgetMut,
 };
 use crate::imaging::Painter;
 use crate::kurbo::{Affine, Axis, BezPath, Join, Size, Stroke};
 use crate::layout::{LenReq, Length};
 use crate::palette::css::LIGHT_BLUE;
 use crate::peniko::BrushRef;
-use crate::properties::ContentColor;
+use crate::properties::{AccessibleLabel, ContentColor};
 
 // Default size is a square
 const DEFAULT_LENGTH: Length = Length::const_px(8.);
@@ -28,6 +28,7 @@ const DEFAULT_LENGTH: Length = Length::const_px(8.);
 #[derive(Default)]
 pub struct DisclosureButton {
     is_disclosed: bool,
+    labelled_by: Option<WidgetId>,
 }
 
 // --- MARK: BUILDERS
@@ -35,7 +36,17 @@ impl DisclosureButton {
     /// Create a new [`DisclosureButton`] with
     /// an initial disclosed state.
     pub fn new(is_disclosed: bool) -> Self {
-        Self { is_disclosed }
+        Self {
+            is_disclosed,
+            labelled_by: None,
+        }
+    }
+
+    /// Reference another widget as this button's accessible label unless an explicit
+    /// [`AccessibleLabel`] property is set.
+    pub(super) fn with_labelled_by(mut self, label: WidgetId) -> Self {
+        self.labelled_by = Some(label);
+        self
     }
 
     /// Get the disclosed state of the button.
@@ -211,12 +222,20 @@ impl Widget for DisclosureButton {
 
     fn accessibility(
         &mut self,
-        _ctx: &mut AccessCtx<'_>,
-        _props: &PropertiesRef<'_>,
+        ctx: &mut AccessCtx<'_>,
+        props: &PropertiesRef<'_>,
         node: &mut accesskit::Node,
     ) {
         node.add_action(accesskit::Action::Click);
         node.set_expanded(self.is_disclosed);
+        if let Some(labelled_by) = self.labelled_by
+            && props
+                .get::<AccessibleLabel>(ctx.property_cache())
+                .label
+                .is_none()
+        {
+            node.push_labelled_by(labelled_by.into());
+        }
     }
 
     fn children_ids(&self) -> ChildrenIds {
