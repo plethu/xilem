@@ -105,7 +105,8 @@ where
     ///
     /// `wake` runs after a task's message is queued, possibly on a worker thread. It should
     /// schedule a call to [`Self::settle`] on the host loop and return promptly. It can be a
-    /// no-op if the host polls every frame. Keep the loop available until driver teardown.
+    /// no-op if the host polls every frame. A wake already in flight can finish after
+    /// teardown, so the callback should tolerate a closed event loop.
     pub fn mount(
         mut state: State,
         mut logic: Logic,
@@ -113,8 +114,10 @@ where
         wake: impl Fn() + Send + Sync + 'static,
     ) -> (Self, NewWidget<Passthrough>) {
         let inbox = Inbox(Arc::new(QueueProxy {
-            messages: Mutex::new(Some(VecDeque::new())),
-            wake: Box::new(wake),
+            queue: Mutex::new(Some(Queue {
+                messages: VecDeque::new(),
+                wake: Arc::new(wake),
+            })),
             #[cfg(feature = "testing")]
             sent: Condvar::new(),
         }));
@@ -235,23 +238,21 @@ where
 
     #[cfg(feature = "testing")]
     pub(crate) fn wait_for_message(&self, timeout: Duration) -> bool {
-        let messages = self
+        let queue = self
             .inbox
             .0
-            .messages
+            .queue
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let (messages, _) = self
+        let (queue, _) = self
             .inbox
             .0
             .sent
-            .wait_timeout_while(messages, timeout, |messages| {
-                messages.as_ref().is_some_and(VecDeque::is_empty)
+            .wait_timeout_while(queue, timeout, |queue| {
+                queue.as_ref().is_some_and(|q| q.messages.is_empty())
             })
             .unwrap_or_else(PoisonError::into_inner);
-        messages
-            .as_ref()
-            .is_some_and(|messages| !messages.is_empty())
+        queue.as_ref().is_some_and(|q| !q.messages.is_empty())
     }
 }
 
@@ -268,14 +269,14 @@ struct Inbox(Arc<QueueProxy>);
 
 impl Inbox {
     fn close(&self) {
-        // Payload destructors may send back to this queue.
-        let undelivered = self
+        // Drop the wake callback and payloads outside the lock. Destructors may send.
+        let closed = self
             .0
-            .messages
+            .queue
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        drop(undelivered);
+        drop(closed);
     }
 }
 
@@ -285,35 +286,41 @@ impl Drop for Inbox {
     }
 }
 
+struct Queue {
+    messages: VecDeque<QueuedMessage>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+}
+
 struct QueueProxy {
-    messages: Mutex<Option<VecDeque<QueuedMessage>>>,
-    wake: Box<dyn Fn() + Send + Sync>,
+    queue: Mutex<Option<Queue>>,
     #[cfg(feature = "testing")]
     sent: Condvar,
 }
 
 impl QueueProxy {
     fn pop(&self) -> Option<QueuedMessage> {
-        self.messages
+        self.queue
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_mut()?
+            .messages
             .pop_front()
     }
 }
 
 impl RawProxy for QueueProxy {
     fn send_message(&self, path: Arc<[ViewId]>, message: SendMessage) -> Result<(), ProxyError> {
-        {
-            let mut queue = self.messages.lock().unwrap_or_else(PoisonError::into_inner);
+        let wake = {
+            let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(queue) = queue.as_mut() else {
                 return Err(ProxyError::DriverFinished);
             };
-            queue.push_back((path, message));
-        }
+            queue.messages.push_back((path, message));
+            queue.wake.clone()
+        };
         #[cfg(feature = "testing")]
         self.sent.notify_one();
-        (self.wake)();
+        wake();
         Ok(())
     }
 

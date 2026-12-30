@@ -19,7 +19,7 @@ use masonry::core::{
 use masonry::peniko::Blob;
 use masonry::testing::ROBOTO;
 use masonry::theme::default_property_set;
-use masonry::widgets::{Label, Passthrough, TextInput};
+use masonry::widgets::{Label, Passthrough, TextArea, TextInput};
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::oneshot;
 use xilem_masonry::core::views::fork;
@@ -142,8 +142,22 @@ fn batched_edits_keep_the_caret_and_arrive_in_order() {
     click(&mut root, press);
     commit_text(&mut root, "X");
     commit_text(&mut root, "Y");
+    let field_text = |root: &RenderRoot| {
+        root.get_widget(area)
+            .unwrap()
+            .downcast::<TextArea<true>>()
+            .unwrap()
+            .inner()
+            .text()
+            .to_string()
+    };
+    let first = settle(&mut driver, &mut root, &signals, 2);
+    assert!(first.limit_reached);
+    assert_eq!(first.delivered, 2);
+    assert_eq!(driver.state().text, "aXb");
+    assert_eq!(field_text(&root), "aXYb");
     let work = settle(&mut driver, &mut root, &signals, 10);
-    assert_eq!(work.delivered, 3);
+    assert_eq!(work.delivered, 1);
     assert_eq!(driver.state().presses, 1);
     assert_eq!(driver.state().seen, ["aXb", "aXYb"]);
 
@@ -153,7 +167,9 @@ fn batched_edits_keep_the_caret_and_arrive_in_order() {
     assert_eq!(root.focused_widget(), Some(area));
 
     assert!(root.focus_on(None));
+    driver.state_mut().text = "host update".into();
     driver.rebuild(&mut root);
+    assert_eq!(field_text(&root), "host update");
     let left = KeyboardEvent {
         key: Key::Named(NamedKey::ArrowLeft),
         state: KeyState::Down,
@@ -324,7 +340,7 @@ fn async_delivery_wakes_the_host_and_teardown_closes_the_proxy() {
         Err(ProxyError::DriverFinished)
     ));
     assert_eq!(replied.try_recv(), Err(mpsc::TryRecvError::Disconnected));
-    assert_eq!(wakes.try_recv(), Err(mpsc::TryRecvError::Empty));
+    assert_eq!(wakes.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     runtime.block_on(async {
         assert!(
             tokio::time::timeout(Duration::from_secs(5), task_ended)

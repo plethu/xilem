@@ -437,8 +437,8 @@ by an accessibility `Query`, and like Testing Library they treat several matches
 Dropping the harness drops queued messages so blocked workers can stop. Subsequent sends return
 `ProxyError::DriverFinished` without a payload, as in Xilem's winit proxy. `TestHarness::redraw`
 queues the actions its passes submit, and `accessibility_click_on` flushes its actions like every
-other input method. Upstream's `CoreTestHarness` uses the test context and elements
-in `xilem_core`.
+other input method. Revisit sharing the harness with upstream's `CoreTestHarness` when it
+accepts Masonry elements and actions. It still requires `TestElement` and `TestAction`.
 
 ## Widget lookup and paint history
 
