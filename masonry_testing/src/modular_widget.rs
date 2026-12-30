@@ -49,6 +49,7 @@ pub(crate) type ComposeFn<S> = dyn FnMut(&mut S, &mut ComposeCtx<'_>);
 pub(crate) type PaintFn<S> =
     dyn FnMut(&mut S, &mut PaintCtx<'_>, &PropertiesRef<'_>, &mut Painter<'_>);
 pub(crate) type DirectionUseFn<S> = dyn Fn(&S, &QueryCtx<'_>, FocusDirection) -> DirectionUse;
+pub(crate) type LabelFn<S> = dyn Fn(&S, Role) -> Option<&str>;
 pub(crate) type RoleFn<S> = dyn Fn(&S) -> Role;
 pub(crate) type AccessFn<S> = dyn FnMut(&mut S, &mut AccessCtx<'_>, &PropertiesRef<'_>, &mut Node);
 pub(crate) type ChildrenFn<S> = dyn Fn(&S) -> ChildrenIds;
@@ -83,6 +84,7 @@ pub struct ModularWidget<S> {
     paint: Option<Box<PaintFn<S>>>,
     post_paint: Option<Box<PaintFn<S>>>,
     role: Option<Box<RoleFn<S>>>,
+    label: Option<Box<LabelFn<S>>>,
     access: Option<Box<AccessFn<S>>>,
     children: Option<Box<ChildrenFn<S>>>,
 }
@@ -119,6 +121,7 @@ impl<S> ModularWidget<S> {
             paint: None,
             post_paint: None,
             role: None,
+            label: None,
             access: None,
             children: None,
         }
@@ -438,6 +441,12 @@ impl<S> ModularWidget<S> {
         self
     }
 
+    /// See [`Widget::default_accessibility_label`]
+    pub fn default_label_fn(mut self, f: impl Fn(&S, Role) -> Option<&str> + 'static) -> Self {
+        self.label = Some(Box::new(f));
+        self
+    }
+
     /// See [`Widget::accessibility`]
     pub fn access_fn(
         mut self,
@@ -581,6 +590,10 @@ impl<S: 'static> Widget for ModularWidget<S> {
         } else {
             Role::Unknown
         }
+    }
+
+    fn default_accessibility_label(&self, role: Role) -> Option<&str> {
+        self.label.as_ref()?(&self.state, role)
     }
 
     fn accessibility(

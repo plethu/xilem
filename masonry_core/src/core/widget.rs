@@ -461,6 +461,15 @@ pub trait Widget: AsDynWidget + Any {
     /// Returns what kind of "thing" the widget fundamentally is.
     fn accessibility_role(&self) -> Role;
 
+    /// Returns a fallback label for the widget's effective accessibility role.
+    ///
+    /// Masonry uses this only if neither [`Widget::accessibility`] nor the
+    /// [`AccessibleLabel`](crate::properties::AccessibleLabel) property supplied a label or a label reference.
+    /// A widget may need a label for a role that cannot derive a name from its children.
+    fn default_accessibility_label(&self, role: Role) -> Option<&str> {
+        None
+    }
+
     /// Describes the widget's contents for accessibility APIs.
     ///
     /// This method takes a mutable reference to a node which is already initialized

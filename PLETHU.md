@@ -328,3 +328,11 @@ This costs a separate allocation and an indirection per painted widget. In retur
 slots in the arena and widgets awaiting paint no longer carry space for an entire record.
 Reconsider this layout when the arena or damage tracking changes. Check both the cost of
 opening a menu and the memory it retains while navigating.
+
+## Inspecting fallback labels
+
+`Widget::default_accessibility_label` lets a tool ask what a widget supplies for an effective
+role without enabling the platform accessibility tree or guessing from debug text. Masonry uses
+the same answer after applying the widget's own node and explicit properties. A label used as a
+heading keeps its words, while an explicit label still wins. Drop the hook when upstream offers
+an equivalent way to inspect a widget's accessible name.

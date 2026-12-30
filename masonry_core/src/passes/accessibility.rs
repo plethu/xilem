@@ -59,6 +59,12 @@ fn build_accessibility_tree(
         };
         widget.accessibility(&mut ctx, &props, &mut node);
         apply_accessibility_properties(&props, ctx.property_cache(), &mut node);
+        if node.label().is_none()
+            && node.labelled_by().is_empty()
+            && let Some(label) = widget.default_accessibility_label(node.role())
+        {
+            node.set_label(label);
+        }
 
         let id: NodeId = ctx.widget_state.id.into();
         if ctx.global_state.trace.access {

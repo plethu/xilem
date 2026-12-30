@@ -299,6 +299,10 @@ impl<W: Widget> Widget for Recorder<W> {
         self.child.accessibility_role()
     }
 
+    fn default_accessibility_label(&self, role: Role) -> Option<&str> {
+        self.child.default_accessibility_label(role)
+    }
+
     fn accessibility(
         &mut self,
         ctx: &mut AccessCtx<'_>,

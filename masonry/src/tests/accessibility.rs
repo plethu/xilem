@@ -146,6 +146,15 @@ fn a_container_can_be_a_heading_a_live_region_or_a_modal_dialog() {
     };
     use crate::widgets::{Flex, Label};
 
+    let label = Label::new("Act one");
+    assert_eq!(label.default_accessibility_label(Role::Label), None);
+    assert_eq!(
+        label.default_accessibility_label(Role::Heading),
+        Some("Act one")
+    );
+    let hidden = label.accessibility_hidden(true);
+    assert_eq!(hidden.default_accessibility_label(Role::Heading), None);
+
     let heading = WidgetTag::named("heading");
     let status = WidgetTag::named("status");
     let face = WidgetTag::named("face");
@@ -281,4 +290,30 @@ fn a_capped_label_keeps_its_full_text_under_a_role_override() {
         Some(FULL),
         "role-overridden capped label should still expose its full untruncated text"
     );
+}
+
+#[test]
+fn a_widget_label_takes_precedence_over_its_fallback() {
+    let widget = ModularWidget::new(String::from("fallback"))
+        .role_fn(|_| accesskit::Role::Heading)
+        .default_label_fn(|text, _| Some(text.as_str()))
+        .access_fn(|_, _, _, node| node.set_label("widget"))
+        .record();
+    let mut harness = TestHarness::create(test_property_set(), NewWidget::new(widget));
+    let _ = harness.render();
+    let root = harness.access_node(harness.root_tag()).unwrap();
+    assert_eq!(root.label().as_deref(), Some("widget"));
+}
+
+#[test]
+fn a_label_reference_takes_precedence_over_a_fallback() {
+    let words = crate::widgets::Label::new("referenced").prepare();
+    let widget = ModularWidget::new_parent(words)
+        .role_fn(|_| accesskit::Role::Heading)
+        .default_label_fn(|_, _| Some("fallback"))
+        .access_fn(|child, _, _, node| node.push_labelled_by(child.id().into()));
+    let mut harness = TestHarness::create(test_property_set(), NewWidget::new(widget));
+    let _ = harness.render();
+    let root = harness.access_node(harness.root_tag()).unwrap();
+    assert_eq!(root.label().as_deref(), Some("referenced"));
 }
