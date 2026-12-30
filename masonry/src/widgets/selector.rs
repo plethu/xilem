@@ -13,6 +13,7 @@ use crate::core::{
 use crate::imaging::Painter;
 use crate::kurbo::{Axis, Size, Vec2};
 use crate::layout::{AsUnit, LayoutSize, LenReq, Length, SizeDef};
+use crate::properties::AccessibleLabel;
 use crate::subwindows::SelectorMenu;
 use crate::theme;
 use crate::util::debug_panic;
@@ -136,7 +137,8 @@ impl Selector {
         for (i, option) in self.options.iter().enumerate() {
             let selected = i == self.selected_option;
             let mut item =
-                NewWidget::new(SelectorItem::new(option.clone()).with_selected(selected));
+                NewWidget::new(SelectorItem::new(option.clone()).with_selected(selected))
+                    .with_props(AccessibleLabel::new(option.as_str()));
             if selected {
                 item = item.with_auto_focus(true);
             }
@@ -966,11 +968,13 @@ mod tests {
             assert_eq!(menu_node.role(), Role::ListBox);
             assert_eq!(menu_node.data().size_of_set(), Some(3));
 
+            let labels = options();
             for (i, item_id) in item_ids.iter().copied().enumerate() {
                 let item_node = state
                     .node_by_tree_local_id(item_id.into(), TreeId::ROOT)
                     .unwrap();
                 assert_eq!(item_node.role(), Role::ListBoxOption);
+                assert_eq!(item_node.label().as_deref(), Some(labels[i].as_str()));
                 assert_eq!(item_node.data().is_selected(), Some(i == 0));
                 assert!(item_node.data().supports_action(Action::Click));
                 assert!(item_node.data().supports_action(Action::Focus));
