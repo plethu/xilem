@@ -245,6 +245,8 @@ pub(crate) struct RenderRootState {
     /// Kurbo coordinates are assumed to be in logical pixels
     pub(crate) scale_factor: f64,
 
+    pub(crate) debug_shortcuts_enabled: bool,
+
     /// Whether to paint widget's bounding boxes and other visual helpers.
     pub(crate) debug_paint: bool,
 }
@@ -502,6 +504,7 @@ impl RenderRoot {
                 timer_origin: timer_clock(),
                 timer_clock: Box::new(timer_clock),
                 scale_factor,
+                debug_shortcuts_enabled: true,
                 debug_paint,
             },
             property_arena: PropertyArena::new(default_properties),
@@ -716,6 +719,42 @@ impl RenderRoot {
         self.run_rewrite_passes();
 
         handled
+    }
+
+    /// Enables or disables this root's built-in F11 and F12 shortcuts.
+    ///
+    /// Both shortcuts are enabled by default in all builds and run after widget dispatch.
+    /// When disabled, unhandled presses reach the host as
+    /// [`RenderRootSignal::UnhandledTextEvent`].
+    ///
+    /// Call this after constructing the root to configure it before the first event.
+    /// The tools remain available through [`Self::toggle_widget_inspector`] and
+    /// [`Self::toggle_debug_paint`]. This setting only changes key handling.
+    pub fn set_debug_shortcuts_enabled(&mut self, enabled: bool) {
+        self.global_state.debug_shortcuts_enabled = enabled;
+    }
+
+    /// Toggles widget picking in the inspector and requests a redraw.
+    ///
+    /// While picking, moving the pointer highlights the widget underneath it.
+    /// Pressing a pointer button exits picking and emits
+    /// [`RenderRootSignal::WidgetSelectedInInspector`] if a widget was found.
+    pub fn toggle_widget_inspector(&mut self) {
+        let inspector = &mut self.global_state.inspector_state;
+        inspector.is_picking_widget = !inspector.is_picking_widget;
+        inspector.hovered_widget = None;
+        self.global_state
+            .emit_signal(RenderRootSignal::RequestRedraw);
+    }
+
+    /// Toggles debug painting and requests a redraw.
+    ///
+    /// Debug painting outlines widget bounds and draws their baselines.
+    /// Its initial state is enabled when `MASONRY_DEBUG_PAINT` is set to a nonempty value.
+    pub fn toggle_debug_paint(&mut self) {
+        self.global_state.debug_paint = !self.global_state.debug_paint;
+        // Cached widget scenes may depend on PaintCtx::debug_paint_enabled.
+        self.request_render_all();
     }
 
     /// Handles a text event.

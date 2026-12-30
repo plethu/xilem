@@ -336,9 +336,10 @@ impl DamageTracker {
         self.window = window;
         self.rects.clear();
         self.backdrops.clear();
+        let overlays_were_active = std::mem::replace(&mut self.last_always_full, always_full);
         self.full = std::mem::take(&mut self.force_full)
             || always_full
-            || std::mem::replace(&mut self.last_always_full, always_full)
+            || overlays_were_active
             || self.last_frame != Some((size, scale_factor))
             || reordered(&self.last_subwindows, subwindows);
         self.last_frame = Some((size, scale_factor));

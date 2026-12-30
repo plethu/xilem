@@ -1201,13 +1201,12 @@ pub(crate) fn run_update_pointer_pass(root: &mut RenderRoot) {
         .map(|pos| (pos.x, pos.y).into());
 
     if root.global_state.inspector_state.is_picking_widget {
-        if let Some(pos) = pointer_pos {
-            root.global_state.inspector_state.hovered_widget = root
-                .get_widget(root.root_id())
+        root.global_state.inspector_state.hovered_widget = pointer_pos.and_then(|pos| {
+            root.get_widget(root.root_id())
                 .expect("root widget not in widget tree")
                 .find_widget_under_pointer(pos)
-                .map(|widget| widget.id());
-        }
+                .map(|widget| widget.id())
+        });
         root.root_state_mut().needs_paint = true;
         return;
     }

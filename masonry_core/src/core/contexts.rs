@@ -2504,7 +2504,8 @@ impl PaintCtx<'_> {
     /// Please note that when debug painting is enabled, each widget's layout boundaries are
     /// outlined by Masonry, so you should avoid duplicating that.
     ///
-    /// Debug paint can be enabled by setting the environment variable `MASONRY_DEBUG_PAINT`.
+    /// Debug paint can be enabled with the environment variable `MASONRY_DEBUG_PAINT` or toggled
+    /// at runtime with [`RenderRoot::toggle_debug_paint`](crate::app::RenderRoot::toggle_debug_paint).
     pub fn debug_paint_enabled(&self) -> bool {
         self.global_state.debug_paint
     }
