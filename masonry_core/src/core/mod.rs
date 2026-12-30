@@ -22,6 +22,7 @@ mod text_accessibility;
 mod timer_data;
 mod widget;
 mod widget_arena;
+mod widget_coverage;
 mod widget_mut;
 mod widget_paint;
 mod widget_pod;
@@ -46,6 +47,7 @@ pub use text::*;
 pub use text_accessibility::*;
 pub use timer_data::*;
 pub use widget::*;
+pub use widget_coverage::default_widget_coverage;
 pub use widget_mut::*;
 pub use widget_paint::*;
 pub use widget_pod::*;
@@ -62,6 +64,7 @@ pub use ui_events::{ScrollDelta, keyboard, pointer};
 
 pub(crate) use class_set::*;
 pub(crate) use widget_arena::*;
+pub(crate) use widget_coverage::subtree_covers;
 pub(crate) use widget_state::*;
 
 use anymore::AnyDebug;

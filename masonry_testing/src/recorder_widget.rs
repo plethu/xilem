@@ -325,6 +325,10 @@ impl<W: Widget> Widget for Recorder<W> {
         self.child.accepts_pointer_interaction()
     }
 
+    fn covers(&self, ctx: &QueryCtx<'_>, pos: Point) -> bool {
+        self.child.covers(ctx, pos)
+    }
+
     fn accepts_tooltips(&self) -> bool {
         self.child.accepts_tooltips()
     }

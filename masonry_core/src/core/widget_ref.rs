@@ -91,15 +91,9 @@ impl<'w, W: Widget + ?Sized> WidgetRef<'w, W> {
         self.ctx.properties.contains::<T>()
     }
 
-    /// Gets value of property `P`.
-    ///
-    /// If the widget has an entry for `P`, returns that entry.
-    /// If the default property set has an entry for `P`, returns that entry.
-    /// Otherwise returns [`Property::static_default()`].
+    /// Returns a resolved property. See [`QueryCtx::get_prop`] for the lookup order.
     pub fn get_prop<T: Property>(&self) -> &T {
-        self.ctx
-            .properties
-            .get_without_saving::<T>(self.ctx.property_cache())
+        self.ctx.get_prop::<T>()
     }
 
     /// Attempts to downcast to `WidgetRef` of concrete widget type.

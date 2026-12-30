@@ -28,6 +28,7 @@ use crate::core::{
     PropertyArena, PropertyStack, PropertyStackId, QueryCtx, ResizeDirection, SubwindowId,
     SubwindowType, TextEvent, TimerData, TimerKey, Widget, WidgetArena, WidgetArenaNode, WidgetId,
     WidgetMut, WidgetPod, WidgetRef, WidgetState, WidgetTag, WidgetTagInner, WindowEvent,
+    subtree_covers,
 };
 use crate::imaging::record::Scene;
 use crate::passes::accessibility::run_accessibility_pass;
@@ -891,6 +892,28 @@ impl RenderRoot {
     }
 
     // --- MARK: ACCESS WIDGETS
+    /// Whether the UI covers a point in window-relative logical pixels.
+    ///
+    /// The query uses the latest layout and composition. It visits subwindows and siblings
+    /// from top to bottom and stops at the first covering widget. A non-covering widget
+    /// leaves widgets below it eligible. Stashed subtrees and points outside the window or
+    /// the applicable widget clips are skipped.
+    ///
+    /// A widget's own coverage requires [`Widget::accepts_pointer_interaction`]. Its children
+    /// are independently eligible when [`Widget::propagates_pointer_interaction`] is true.
+    /// See [`Widget::covers`] for the default geometry and custom painting.
+    ///
+    /// This is a read-only geometry query. Event dispatch handles pointer capture and modal
+    /// routing separately.
+    pub fn covers(&self, pos: Point) -> bool {
+        self.get_kurbo_size().to_rect().contains(pos)
+            && subtree_covers(
+                self.get_widget(self.root_id())
+                    .expect("root widget not in widget tree"),
+                pos,
+            )
+    }
+
     /// Returns a [`WidgetRef`] to the root widget of the given [subwindow](crate::doc::masonry_concepts#subwindows).
     pub fn get_subwindow_root(&self, subwindow_idx: usize) -> WidgetRef<'_, dyn Widget> {
         self.get_widget(self.subwindow_root_id(subwindow_idx))

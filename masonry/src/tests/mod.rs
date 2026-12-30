@@ -11,6 +11,7 @@ mod accessibility;
 mod action;
 mod anim;
 mod compose;
+mod coverage;
 mod damage;
 mod debug_tools;
 mod event;
