@@ -1096,7 +1096,8 @@ impl<T: Steppable> Widget for StepInput<T> {
     ) {
         match event {
             PointerEvent::Down(pbe)
-                if pbe.button.is_none_or(|btn| btn == PointerButton::Primary) =>
+                if pbe.button.is_none_or(|btn| btn == PointerButton::Primary)
+                    && (!ctx.has_pointer_capture() || ctx.is_pointer_capture_target()) =>
             {
                 // TODO: Once we get editable input support,
                 //       stop starting the slide from the edit area.
@@ -1111,7 +1112,7 @@ impl<T: Steppable> Widget for StepInput<T> {
             }
             PointerEvent::Move(pu) => {
                 // If we're hovered, highlight the correct side's button.
-                if ctx.is_hovered() {
+                if ctx.is_pointer_hovered() {
                     let content_box_center_x = ctx.content_box().center().x;
                     let local_x = ctx.local_position(pu.current.position).x;
                     let hover_backward = local_x <= content_box_center_x;
@@ -1119,6 +1120,10 @@ impl<T: Steppable> Widget for StepInput<T> {
                         self.hover_backward = hover_backward;
                         ctx.request_paint_only();
                     }
+                }
+
+                if !ctx.is_pointer_capture_target() {
+                    return;
                 }
 
                 // Unless a drag is in progress we can return early.
@@ -1208,18 +1213,21 @@ impl<T: Steppable> Widget for StepInput<T> {
                 // Always request paint during slide to update the visual speed indicator.
                 ctx.request_paint_only();
             }
-            PointerEvent::Cancel(_pi) => {
+            PointerEvent::Cancel(_) if ctx.is_pointer_capture_target() => {
                 self.slide_last = None;
                 self.drag_start = None;
                 ctx.request_paint_only();
             }
             // We only care about primary button and touch
-            PointerEvent::Up(pbe) if pbe.button.is_none_or(|btn| btn == PointerButton::Primary) => {
+            PointerEvent::Up(pbe)
+                if ctx.is_pointer_capture_target()
+                    && pbe.button.is_none_or(|btn| btn == PointerButton::Primary) =>
+            {
                 // Regular click handling happens only if:
                 // * There is no slide in progress
                 // * The button was previously pressed down on us (active)
                 // * The pointer is still on us (hovered)
-                if self.slide_last.is_none() && ctx.is_active() && ctx.is_hovered() {
+                if self.slide_last.is_none() && ctx.is_pointer_hovered() {
                     let content_box_center_x = ctx.content_box().center().x;
                     let local_x = ctx.local_position(pbe.state.position).x;
 

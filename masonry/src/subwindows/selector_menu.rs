@@ -255,7 +255,8 @@ impl Widget for SelectorMenu {
             button: None | Some(PointerButton::Primary),
             ..
         }) = event
-            && ctx.has_hovered()
+            && ctx.is_pointer_over_target()
+            && ctx.pointer_capture_target_id() == Some(ctx.target())
             && let Some(index) = self.child_index(ctx.target())
         {
             self.select_and_close(ctx, index);

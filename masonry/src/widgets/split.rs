@@ -478,7 +478,9 @@ where
     ) {
         if self.draggable {
             match event {
-                PointerEvent::Down(PointerButtonEvent { state, .. }) => {
+                PointerEvent::Down(PointerButtonEvent { state, .. })
+                    if !ctx.has_pointer_capture() || ctx.is_pointer_capture_target() =>
+                {
                     let pos = ctx
                         .local_position(state.position)
                         .get_coord(self.split_axis);
@@ -491,7 +493,9 @@ where
                         self.click_offset = pos - self.bar_center(length);
                     }
                 }
-                PointerEvent::Move(PointerUpdate { current, .. }) if ctx.is_active() => {
+                PointerEvent::Move(PointerUpdate { current, .. })
+                    if ctx.is_pointer_capture_target() =>
+                {
                     let pos = ctx
                         .local_position(current.position)
                         .get_coord(self.split_axis);
@@ -501,7 +505,9 @@ where
                     self.update_split_point_from_bar_center(length, effective_center);
                     ctx.request_layout();
                 }
-                PointerEvent::Up(..) | PointerEvent::Cancel(..) => {
+                PointerEvent::Up(..) | PointerEvent::Cancel(..)
+                    if ctx.is_pointer_capture_target() =>
+                {
                     self.click_offset = 0.0;
                 }
                 _ => {}

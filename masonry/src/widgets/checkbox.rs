@@ -116,7 +116,9 @@ impl Widget for Checkbox {
                 ctx.capture_pointer();
                 trace!("Checkbox {:?} pressed", ctx.widget_id());
             }
-            PointerEvent::Up { .. } if ctx.is_pointer_capture_target() && ctx.is_hovered() => {
+            PointerEvent::Up { .. }
+                if ctx.is_pointer_capture_target() && ctx.is_pointer_hovered() =>
+            {
                 ctx.submit_action::<Self::Action>(CheckboxToggled(!self.checked));
                 trace!("Checkbox {:?} released", ctx.widget_id());
             }

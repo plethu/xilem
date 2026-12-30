@@ -845,7 +845,7 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
                 button: None | Some(PointerButton::Primary),
                 state,
                 ..
-            }) => {
+            }) if !ctx.has_pointer_capture() || ctx.is_pointer_capture_target() => {
                 let cursor_pos = ctx.local_position(state.position);
                 let (fctx, lctx) = ctx.text_contexts();
                 if let Some(masked) = &mut self.masked {
@@ -892,7 +892,9 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
                 ctx.request_focus();
                 ctx.capture_pointer();
             }
-            PointerEvent::Move(PointerUpdate { current, .. }) if ctx.is_active() => {
+            PointerEvent::Move(PointerUpdate { current, .. })
+                if ctx.is_pointer_capture_target() =>
+            {
                 let cursor_pos = ctx.local_position(current.position);
                 let (fctx, lctx) = ctx.text_contexts();
                 if let Some(masked) = &mut self.masked {

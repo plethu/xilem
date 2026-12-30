@@ -20,16 +20,17 @@ use tree_arena::{ArenaMut, ArenaMutList, ArenaRefList};
 
 use crate::app::{MutateCallback, RenderRootSignal, RenderRootState};
 use crate::core::{
-    AllowRawMut, BrushIndex, ClassSet, ErasedAction, FromDynWidget, NewWidget, PropertiesMut,
-    PropertiesRef, Property, PropertyArena, PropertyCache, PropertyStackId, ResizeDirection,
-    SnapArea, SubwindowId, SubwindowType, TimerKey, Widget, WidgetArenaNode, WidgetId, WidgetMut,
-    WidgetPod, WidgetRef, WidgetState, collect_snap_areas,
+    AllowRawMut, BrushIndex, ClassSet, ErasedAction, FromDynWidget, NewWidget, PointerId,
+    PropertiesMut, PropertiesRef, Property, PropertyArena, PropertyCache, PropertyStackId,
+    ResizeDirection, SnapArea, SubwindowId, SubwindowType, TimerKey, Widget, WidgetArenaNode,
+    WidgetId, WidgetMut, WidgetPod, WidgetRef, WidgetState, collect_snap_areas,
 };
 use crate::kurbo::{Affine, Axis, Insets, Point, Rect, Size, Vec2};
 use crate::layout::{LayoutSize, LenDef, Length, PixelGrid, SizeDef};
 use crate::passes::layout::{
     place_widget, resolve_baselines, resolve_length, resolve_size, run_layout_on,
 };
+use crate::passes::pointer::PointerDispatch;
 use crate::passes::update::ScrollRequest;
 use crate::peniko::Color;
 use crate::util::{Duration, Instant, ParentLinkedList, get_debug_color};
@@ -104,7 +105,7 @@ pub struct EventCtx<'a> {
     pub(crate) children: ArenaMutList<'a, WidgetArenaNode>,
     pub(crate) property_arena: &'a PropertyArena,
     pub(crate) target: WidgetId,
-    pub(crate) allow_pointer_capture: bool,
+    pub(crate) pointer: Option<PointerDispatch>,
     pub(crate) is_handled: bool,
 }
 
@@ -521,7 +522,7 @@ impl EventCtx<'_> {
     ///
     /// # Releasing the pointer
     ///
-    /// Any widget can [`release`] the pointer during any event.
+    /// The capturing widget can [`release`] the pointer during its event.
     /// The pointer is automatically released after handling of a [`Up`] or [`Cancel`] event completes.
     /// A widget holding the pointer capture will be the target of these events.
     ///
@@ -536,31 +537,104 @@ impl EventCtx<'_> {
     #[track_caller]
     pub fn capture_pointer(&mut self) {
         let id = self.widget_id();
-        if !self.allow_pointer_capture {
+        let Some(pointer) = self.pointer.filter(|pointer| pointer.allow_capture) else {
             debug_panic!("capture_pointer - '{id}': event does not allow pointer capture");
             return;
-        }
+        };
         // TODO: plumb pointer capture through to platform (through winit)
-        self.global_state.pointer_capture_target = Some(id);
-        self.global_state.needs_pointer_pass = true;
+        let tracked = self.global_state.pointers.get_mut(&pointer.id).unwrap();
+        tracked.capture = Some(id);
+        tracked.hover_dirty = true;
+        self.global_state.pointer_state_changed = true;
     }
 
-    /// Releases the pointer previously [captured] through [`capture_pointer`].
+    /// Releases this event's pointer if the current widget captured it.
     ///
-    /// [captured]: crate::doc::masonry_concepts#pointer-capture
-    /// [`capture_pointer`]: EventCtx::capture_pointer
+    /// In a non-pointer event, releases the capture if the widget holds exactly one.
     pub fn release_pointer(&mut self) {
         let id = self.widget_id();
-        if self.global_state.pointer_capture_target.is_none() {
-            warn!("release_pointer - '{id}': no widget is captured");
+        let pointer = if let Some(pointer) = self.pointer {
+            Some(pointer.id)
+        } else {
+            let mut owned = self
+                .global_state
+                .pointers
+                .iter()
+                .filter(|(_, pointer)| pointer.capture == Some(id));
+            let first = owned.next().map(|(&id, _)| id);
+            first.filter(|_| owned.next().is_none())
+        };
+        let Some(tracked) = pointer
+            .and_then(|pointer| self.global_state.pointers.get_mut(&pointer))
+            .filter(|pointer| pointer.capture == Some(id))
+        else {
+            warn!("release_pointer - '{id}': no matching capture");
             return;
+        };
+        tracked.capture = None;
+        tracked.hover_dirty = true;
+        self.global_state.pointer_state_changed = true;
+    }
+
+    /// Releases all pointers captured by this widget without sending cancellation events.
+    ///
+    /// Use when completing a single activation makes the other pending activations redundant.
+    pub fn release_all_pointers(&mut self) {
+        let id = self.widget_id();
+        for pointer in self.global_state.pointers.values_mut() {
+            if pointer.capture == Some(id) {
+                pointer.capture = None;
+                pointer.hover_dirty = true;
+                self.global_state.pointer_state_changed = true;
+            }
         }
-        if self.global_state.pointer_capture_target != Some(self.widget_state.id) {
-            warn!("release_pointer - '{id}': widget does not have pointer capture");
-            return;
+    }
+
+    /// Whether this event's pointer hovers this widget, taking capture into account.
+    ///
+    /// Uses the position and capture at the start of dispatch, including on release. Returns false during non-pointer events.
+    /// For styling, use [`Self::is_hovered`].
+    pub fn is_pointer_hovered(&self) -> bool {
+        self.pointer.and_then(|pointer| pointer.hovered) == Some(self.widget_id())
+    }
+
+    /// Whether this event's pointer hovers the original event target, taking capture into account.
+    ///
+    /// This is useful for a parent that handles a child's pointer event.
+    pub fn is_pointer_over_target(&self) -> bool {
+        self.pointer.and_then(|pointer| pointer.hovered) == Some(self.target())
+    }
+
+    /// Whether this event originated from the pointer that drives the window cursor.
+    pub fn is_cursor_pointer(&self) -> bool {
+        self.pointer.is_some_and(|pointer| pointer.drives_cursor)
+    }
+
+    /// Whether this widget holds any pointer capture.
+    pub fn has_pointer_capture(&self) -> bool {
+        self.global_state.widget_has_capture(self.widget_id())
+    }
+
+    /// The capture target for this event's pointer, if any.
+    ///
+    /// During a non-pointer event, uses the same precedence as
+    /// [`RenderRoot::pointer_capture_target`](crate::app::RenderRoot::pointer_capture_target).
+    pub fn pointer_capture_target_id(&self) -> Option<WidgetId> {
+        match self.pointer {
+            Some(pointer) => self.global_state.capture_target(pointer.id),
+            None => self.global_state.any_pointer_capture(),
         }
-        self.global_state.pointer_capture_target = None;
-        self.global_state.needs_pointer_pass = true;
+    }
+
+    /// Whether this widget captures the pointer associated with this event.
+    ///
+    /// During non-pointer events, checks whether this widget holds any capture.
+    pub fn is_pointer_capture_target(&self) -> bool {
+        if self.pointer.is_some() {
+            self.pointer_capture_target_id() == Some(self.widget_id())
+        } else {
+            self.has_pointer_capture()
+        }
     }
 
     /// The widget originally targeted by the event.
@@ -1578,6 +1652,29 @@ impl_context_method!(
 
 // --- MARK: GET STATUS
 
+impl_context_method!(
+    MutateCtx<'_>,
+    ActionCtx<'_>,
+    QueryCtx<'_>,
+    UpdateCtx<'_>,
+    MeasureCtx<'_>,
+    LayoutCtx<'_>,
+    ComposeCtx<'_>,
+    PaintCtx<'_>,
+    AccessCtx<'_>,
+    {
+        /// Whether this widget holds any [pointer capture](crate::doc::masonry_concepts#pointer-capture).
+        pub fn is_pointer_capture_target(&self) -> bool {
+            self.global_state.widget_has_capture(self.widget_id())
+        }
+
+        /// Returns a capture target, preferring the primary pointer, then the lowest captured ID.
+        pub fn pointer_capture_target_id(&self) -> Option<WidgetId> {
+            self.global_state.any_pointer_capture()
+        }
+    }
+);
+
 // Methods on all context types
 // Access status information (hovered/pointer captured/disabled/etc).
 impl_context_method!(
@@ -1598,9 +1695,8 @@ impl_context_method!(
         /// Widgets will often change their appearance as a visual indication that they
         /// will respond to pointer (usually mouse) interaction.
         ///
-        /// If the pointer is [captured], then only the capturing widget can have hovered
-        /// status. If the pointer is captured but not hovering over the captured
-        /// widget, then no widget has the hovered status.
+        /// Each [captured] pointer can hover its own capture target. Other pointers
+        /// contribute hover independently.
         ///
         /// [captured]: crate::doc::masonry_concepts#pointer-capture
         pub fn is_hovered(&self) -> bool {
@@ -1632,16 +1728,6 @@ impl_context_method!(
             self.widget_state.has_active
         }
 
-        /// Whether a pointer is [captured] by this widget.
-        ///
-        /// The pointer will usually be the mouse. In future versions, this
-        /// function will take a pointer id as input to test a specific pointer.
-        ///
-        /// [captured]: crate::doc::masonry_concepts#pointer-capture
-        pub fn is_pointer_capture_target(&self) -> bool {
-            self.global_state.pointer_capture_target == Some(self.widget_state.id)
-        }
-
         /// The [text focus] status of a widget.
         ///
         /// The focused widget is the one that receives keyboard events.
@@ -1667,14 +1753,12 @@ impl_context_method!(
             self.global_state.window_focused
         }
 
-        /// The widget, if any, which has [pointer capture].
+        /// The widget which captures the given pointer, if any.
         ///
-        /// The pointer will usually be the mouse. In future versions, this
-        /// function will take a pointer id as input to test a specific pointer.
-        ///
-        /// [pointer capture]: crate::doc::masonry_concepts#pointer-capture
-        pub fn pointer_capture_target_id(&self) -> Option<WidgetId> {
-            self.global_state.pointer_capture_target
+        /// Pass `None` to query the primary stream used by events without an ID.
+        pub fn pointer_capture_target_for(&self, pointer: Option<PointerId>) -> Option<WidgetId> {
+            self.global_state
+                .capture_target(pointer.unwrap_or(PointerId::PRIMARY))
         }
 
         /// The widget, if any, which has [text focus].
@@ -2017,7 +2101,7 @@ impl_context_method!(
                     .explicit_active_widgets
                     .retain(|&w| w != id);
             }
-            self.global_state.needs_pointer_pass = true;
+            self.global_state.pointer_state_changed = true;
         }
 
         /// Sets the disabled state for this widget.

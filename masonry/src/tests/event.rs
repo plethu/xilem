@@ -20,6 +20,8 @@ use crate::testing::{
 use crate::theme::test_property_set;
 use crate::widgets::{Button, ButtonPress, Flex, SizedBox, TextArea};
 
+mod touch;
+
 // POINTER EVENTS
 
 fn create_capture_target() -> ModularWidget<()> {
@@ -345,9 +347,7 @@ fn pointer_release(pos: impl Into<Point>, id: u64) -> PointerEvent {
     })
 }
 
-// TODO - Implement multi-pointer hover
 #[test]
-#[ignore]
 fn multi_pointers_hover() {
     let button_1_tag = WidgetTag::named("button_1");
     let button_2_tag = WidgetTag::named("button_2");
@@ -434,9 +434,7 @@ fn multi_pointers_hover() {
     assert!(harness.get_widget(flex_tag).ctx().has_hovered());
 }
 
-// TODO - Implement multi-pointer capture
 #[test]
-#[ignore]
 fn multi_pointers_capture() {
     let button_1_tag = WidgetTag::named("button_1");
     let button_2_tag = WidgetTag::named("button_2");
@@ -462,14 +460,13 @@ fn multi_pointers_capture() {
     let button_1_rect = harness.get_widget(button_1_tag).ctx().bounding_box();
     let button_2_rect = harness.get_widget(button_2_tag).ctx().bounding_box();
     let button_1_id = harness.get_widget(button_1_tag).id();
+    let button_2_id = harness.get_widget(button_2_tag).id();
 
-    fn assert_captured_by(
-        harness: &TestHarness<impl Widget>,
-        _pointer_id: PointerId,
-        id: WidgetId,
-    ) {
-        #![allow(unused, reason = "Placeholder code")]
-        unimplemented!("Per-pointer capture check is unimplemented");
+    fn assert_captured_by(harness: &TestHarness<impl Widget>, pointer_id: PointerId, id: WidgetId) {
+        assert_eq!(
+            harness.pointer_capture_target_id_for(Some(pointer_id)),
+            Some(id)
+        );
     }
 
     // Move mouse to button 1, mouse press
@@ -488,6 +485,7 @@ fn multi_pointers_capture() {
     assert_captured_by(&harness, PointerId::PRIMARY, button_1_id);
     assert!(harness.get_widget(button_1_tag).ctx().is_active());
     assert!(harness.get_widget(button_2_tag).ctx().is_active());
+    assert_captured_by(&harness, PointerId::new(22).unwrap(), button_2_id);
 
     // Release pointer 22
     // Check mouse is still captured, button 1 is active, button 2 is not active, action was emitted
@@ -506,12 +504,24 @@ fn multi_pointers_capture() {
     assert!(harness.get_widget(button_1_tag).ctx().is_active());
     assert_matches!(harness.pop_action::<ButtonPress>(), None);
 
+    assert_captured_by(&harness, PointerId::PRIMARY, button_1_id);
+
     // Press and release pointer 22 on button 1
     // Check mouse is no longer captured, button 1 is not active, action was emitted
-    // This is because clicking a button should clear all captured pointers, even from other pointers.
+    // Completing an activation releases all captures held by that button.
     harness.process_pointer_event(pointer_press(button_1_rect.center(), 22));
+    assert_captured_by(&harness, PointerId::PRIMARY, button_1_id);
+    assert_captured_by(&harness, PointerId::new(22).unwrap(), button_1_id);
     harness.process_pointer_event(pointer_release(button_1_rect.center(), 22));
 
+    assert_eq!(
+        harness.pointer_capture_target_id_for(Some(PointerId::PRIMARY)),
+        None
+    );
+    assert_eq!(
+        harness.pointer_capture_target_id_for(PointerId::new(22)),
+        None
+    );
     assert!(!harness.get_widget(button_1_tag).ctx().is_active());
     assert_matches!(harness.pop_action::<ButtonPress>(), Some((_, _)));
 }

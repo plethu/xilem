@@ -93,7 +93,9 @@ impl Widget for DisclosureButton {
                 ctx.request_render();
             }
             PointerEvent::Up { .. }
-                if ctx.is_pointer_capture_target() && ctx.is_hovered() && !ctx.is_disabled() =>
+                if ctx.is_pointer_capture_target()
+                    && ctx.is_pointer_hovered()
+                    && !ctx.is_disabled() =>
             {
                 self.switch_disclosed_state();
                 ctx.request_layout();

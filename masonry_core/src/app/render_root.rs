@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::any::{Any, TypeId};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -25,11 +25,11 @@ use crate::app::{DamageTracker, FocusOutcome, FocusStep, VisualLayerPlan};
 use crate::core::keyboard::Key;
 use crate::core::{
     AccessCtx, AccessEvent, BrushIndex, CursorIcon, DefaultProperties, DirectionUse, ErasedAction,
-    FromDynWidget, Handled, Ime, ImePurpose, KeyboardEvent, NewWidget, PointerEvent, PropertiesRef,
-    PropertyArena, PropertyStack, PropertyStackId, QueryCtx, ResizeDirection, SubwindowId,
-    SubwindowType, TextEvent, TimerData, TimerKey, Widget, WidgetArena, WidgetArenaNode, WidgetId,
-    WidgetMut, WidgetPod, WidgetRef, WidgetState, WidgetTag, WidgetTagInner, WindowEvent,
-    subtree_covers,
+    FromDynWidget, Handled, Ime, ImePurpose, KeyboardEvent, NewWidget, PointerEvent, PointerId,
+    PropertiesRef, PropertyArena, PropertyStack, PropertyStackId, QueryCtx, ResizeDirection,
+    SubwindowId, SubwindowType, TextEvent, TimerData, TimerKey, Widget, WidgetArena,
+    WidgetArenaNode, WidgetId, WidgetMut, WidgetPod, WidgetRef, WidgetState, WidgetTag,
+    WidgetTagInner, WindowEvent, subtree_covers,
 };
 use crate::imaging::record::Scene;
 use crate::passes::accessibility::run_accessibility_pass;
@@ -43,12 +43,12 @@ use crate::passes::event::{
 use crate::passes::layout::run_layout_pass;
 use crate::passes::mutate::{mutate_widget, run_mutate_pass};
 use crate::passes::paint::run_paint_pass;
+use crate::passes::pointer::{TrackedPointer, run_update_pointer_pass};
 use crate::passes::timers::{duration_to_timer_ticks, run_timers_pass};
 use crate::passes::update::{
     FocusScope, ScrollRequest, get_id_path, run_update_disabled_pass, run_update_focus_pass,
-    run_update_focusable_pass, run_update_fonts_pass, run_update_pointer_pass,
-    run_update_props_pass, run_update_scroll_pass, run_update_stashed_pass,
-    run_update_widget_tree_pass,
+    run_update_focusable_pass, run_update_fonts_pass, run_update_props_pass,
+    run_update_scroll_pass, run_update_stashed_pass, run_update_widget_tree_pass,
 };
 use crate::passes::{PassTracing, recurse_on_children};
 use crate::properties::Dimensions;
@@ -100,8 +100,8 @@ pub(crate) struct RenderRootState {
     /// Current size of the window.
     pub(crate) size: PhysicalSize<u32>,
 
-    /// Last mouse position. Updated by `on_pointer_event` pass, used by other passes.
-    pub(crate) last_mouse_pos: Option<LogicalPosition<f64>>,
+    /// Live pointer streams, including the primary stream used by events without an ID.
+    pub(crate) pointers: BTreeMap<PointerId, TrackedPointer>,
 
     /// Currently focused widget.
     pub(crate) focused_widget: Option<WidgetId>,
@@ -146,20 +146,14 @@ pub(crate) struct RenderRootState {
     /// Widgets that have requested to be scrolled into view.
     pub(crate) scroll_requests: Vec<ScrollRequest>,
 
-    /// List of ancestors of the currently hovered widget.
+    /// Hovered widgets and their ancestors, in descendants-first order.
     pub(crate) hovered_path: Vec<WidgetId>,
 
     /// List of ancestors of the currently active widgets.
     pub(crate) active_path: Vec<WidgetId>,
 
-    /// Widgets that currently have `is_active == true`.
-    pub(crate) active_widgets: Vec<WidgetId>,
-
     /// Widgets explicitly marked active (e.g. while a key is held down).
     pub(crate) explicit_active_widgets: Vec<WidgetId>,
-
-    /// Widget that currently has pointer capture.
-    pub(crate) pointer_capture_target: Option<WidgetId>,
 
     /// Current cursor icon. Is `None` if hidden.
     pub(crate) cursor_icon: Option<CursorIcon>,
@@ -206,6 +200,9 @@ pub(crate) struct RenderRootState {
     /// Whether data set in the pointer pass has been invalidated.
     pub(crate) needs_pointer_pass: bool,
 
+    /// Pointer input changed without invalidating the geometry of other pointers.
+    pub(crate) pointer_state_changed: bool,
+
     /// Pass tracing configuration, used to skip tracing to limit overhead.
     pub(crate) trace: PassTracing,
 
@@ -230,6 +227,9 @@ pub(crate) struct RenderRootState {
 
     /// Queue ID for the timer that fires for tooltip events.
     pub(crate) tooltip_timer_id: Option<TimerId>,
+
+    /// The cursor pointer and widget associated with the current dwell.
+    pub(crate) tooltip_hover: Option<(PointerId, WidgetId)>,
 
     // TODO - Add getter for this value?
     /// Delay between hovering on a tooltip and the tooltip showing up.
@@ -475,7 +475,7 @@ impl RenderRoot {
                 window_title,
                 size_policy,
                 size,
-                last_mouse_pos: None,
+                pointers: BTreeMap::new(),
                 focused_widget: None,
                 focused_path: Vec::new(),
                 next_focused_widget: None,
@@ -490,9 +490,7 @@ impl RenderRoot {
                 scroll_requests: Vec::new(),
                 hovered_path: Vec::new(),
                 active_path: Vec::new(),
-                active_widgets: Vec::new(),
                 explicit_active_widgets: Vec::new(),
-                pointer_capture_target: None,
                 cursor_icon: Some(CursorIcon::Default),
                 font_context: FontContext {
                     collection: Collection::new(CollectionOptions {
@@ -513,6 +511,7 @@ impl RenderRoot {
                 attached_subwindows_rev: HashMap::new(),
                 removing_subwindows: HashMap::new(),
                 needs_pointer_pass: false,
+                pointer_state_changed: false,
                 trace: PassTracing::from_env(),
                 inspector_state: InspectorState {
                     is_picking_widget: false,
@@ -524,6 +523,7 @@ impl RenderRoot {
                 timers: TimerQueue::new(),
                 timer_ids: HashMap::new(),
                 tooltip_timer_id: None,
+                tooltip_hover: None,
                 tooltip_delay: Duration::from_millis(600),
                 tooltip_already_fired: false,
                 timer_origin: timer_clock(),
@@ -1430,9 +1430,38 @@ impl RenderRoot {
         self.global_state.focused_widget
     }
 
-    /// Returns the [`WidgetId`] of the widget which [captures pointer events](crate::doc::masonry_concepts#pointer-capture).
+    /// Returns a [pointer capture target](crate::doc::masonry_concepts#pointer-capture), if any.
+    ///
+    /// Prefers the primary pointer, then the lowest captured ID.
+    /// Hosts routing an individual event should use [`Self::pointer_capture_target_for`].
     pub fn pointer_capture_target(&self) -> Option<WidgetId> {
-        self.global_state.pointer_capture_target
+        self.global_state.any_pointer_capture()
+    }
+
+    /// Returns the widget capturing this pointer. Pass `None` for the primary stream used by events without an ID.
+    pub fn pointer_capture_target_for(&self, pointer: Option<PointerId>) -> Option<WidgetId> {
+        self.global_state
+            .capture_target(pointer.unwrap_or(PointerId::PRIMARY))
+    }
+
+    /// Returns this pointer's most recent position in logical window coordinates.
+    ///
+    /// Leaving, cancelling or lifting a touch removes its position. `None` selects the primary stream.
+    pub fn pointer_position(&self, pointer: Option<PointerId>) -> Option<LogicalPosition<f64>> {
+        self.global_state
+            .pointers
+            .get(&pointer.unwrap_or(PointerId::PRIMARY))?
+            .position
+    }
+
+    /// Returns the widget hovered by this pointer, taking capture into account.
+    ///
+    /// Pass `None` for the primary stream.
+    pub fn pointer_hover_target(&self, pointer: Option<PointerId>) -> Option<WidgetId> {
+        self.global_state
+            .pointers
+            .get(&pointer.unwrap_or(PointerId::PRIMARY))?
+            .hovered
     }
 
     /// Sets the [focused widget](crate::doc::masonry_concepts#text-focus)
@@ -1806,6 +1835,7 @@ impl RenderRootState {
     /// All passes have a fast-path exit check; these together are the union of those checks.
     pub(crate) fn needs_rewrite_passes(&self) -> bool {
         self.needs_pointer_pass
+            || self.pointer_state_changed
             || self.focused_widget != self.next_focused_widget
             || !self.mutate_callbacks.is_empty()
             || !self.actions.is_empty()

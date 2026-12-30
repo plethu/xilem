@@ -82,6 +82,7 @@
 mod app_driver;
 mod clipboard;
 mod convert_winit_event;
+mod event_reducer;
 mod external_images;
 mod masonry_app;
 #[cfg(feature = "softbuffer_fallback")]

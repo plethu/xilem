@@ -193,7 +193,7 @@ impl Widget for Selector {
                 ctx.capture_pointer();
             }
             PointerEvent::Up(PointerButtonEvent { .. })
-                if ctx.is_pointer_capture_target() && ctx.is_hovered() =>
+                if ctx.is_pointer_capture_target() && ctx.is_pointer_hovered() =>
             {
                 self.toggle_selector_subwindow(ctx);
             }

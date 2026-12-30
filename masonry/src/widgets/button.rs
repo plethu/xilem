@@ -206,7 +206,8 @@ impl Widget for Button {
                 trace!("Button {:?} pressed", ctx.widget_id());
             }
             PointerEvent::Up(PointerButtonEvent { button, .. }) => {
-                if ctx.is_pointer_capture_target() && ctx.is_hovered() {
+                if ctx.is_pointer_capture_target() && ctx.is_pointer_hovered() {
+                    ctx.release_all_pointers();
                     ctx.submit_action::<Self::Action>(ButtonPress { button: *button });
                     trace!("Button {:?} released", ctx.widget_id());
                 }

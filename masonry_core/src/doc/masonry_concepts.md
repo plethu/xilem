@@ -50,17 +50,20 @@ A widget is "hovered" when a pointer is placed in the widget's hitbox, but not i
 
 When a user starts a pointer click on a widget, the widget can "capture" the pointer.
 
-Pointer capture has a few implications:
+Each pointer can be captured by one widget at a time. Events from that pointer go to its
+capturing widget and bubble to its ancestors, including when the pointer moves outside.
+The captured pointer only contributes hover when it is over that widget or one of its
+descendants. Other pointers remain free to hover or capture independently. The mouse's cursor
+follows its capture target while the mouse is in the window.
 
-- When a widget has captured a pointer, all events from that pointer will be sent to the widget, even if the pointer isn't in the widget's hitbox.
-Conversely, no other widget can get events from the pointer (outside of bubbling).
-- The "hovered" status of other widgets won't be updated even if the pointer is over them.
-The hovered status of the capturing widget will be updated, meaning a widget that captured a pointer can still lose the "hovered" status.
-- The pointer's cursor icon will be updated as if the pointer stayed over the capturing widget.
-- If the widget loses pointer capture for some reason (e.g. the pointer is disconnected), the widget will get a [`Cancel`] event.
+Release and cancellation end a pointer's capture after dispatch. Leaving the window also ends
+that stream's capture. An interrupted capture receives a [`Cancel`] event if its widget is still
+in the tree. Window focus loss interrupts all streams. A touch stops contributing hover when
+it lifts. Events without an ID use the primary pointer stream.
 
-Masonry should guarantee that pointers can only be captured by one widget at a time.
-Masonry should force the widget to lose pointer capture when some events occur; not just "mouse leave", but also `Tab` being pressed, the window losing focus, the widget being disabled, etc.
+Use [`EventCtx::is_pointer_hovered`](crate::core::EventCtx::is_pointer_hovered) to check
+whether the pointer involved in an event is over the widget. The widget's aggregate hover
+state stays set as long as any pointer hovers it.
 
 Examples of use cases for pointer capture include selecting text, dragging a slider, or long-pressing a button.
 
@@ -71,7 +74,7 @@ An "active" widget is one that the user is currently interacting with.
 
 This is similar to the `:active` CSS pseudo-class, though Masonry doesn't guarantee it behaves the same.
 
-A widget is active while it has pointer capture or while it is explicitly marked active with [`EventCtx::set_active`](crate::core::EventCtx::set_active) (for example, while a keyboard user holds Enter or Space on a focused button).
+A widget is active while it captures any pointer or while it is explicitly marked active with [`EventCtx::set_active`](crate::core::EventCtx::set_active) (for example, while a keyboard user holds Enter or Space on a focused button).
 
 Interactive widgets (e.g. buttons) should have a way to indicate when they are active.
 

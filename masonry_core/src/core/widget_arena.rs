@@ -1,7 +1,7 @@
 // Copyright 2024 the Xilem Authors
 // SPDX-License-Identifier: Apache-2.0
 
-use tree_arena::{ArenaMut, ArenaRef, TreeArena};
+use tree_arena::{ArenaMut, TreeArena};
 
 use crate::core::{ClassSet, PropertySet, Widget, WidgetId, WidgetState};
 
@@ -30,13 +30,6 @@ impl WidgetArena {
 
         let id = widget_ref.parent_id?;
         Some(WidgetId(id.try_into().unwrap()))
-    }
-
-    #[track_caller]
-    pub(crate) fn get_node(&self, widget_id: WidgetId) -> ArenaRef<'_, WidgetArenaNode> {
-        self.nodes
-            .find(widget_id)
-            .expect("get_pair: widget not in widget tree")
     }
 
     #[track_caller]
