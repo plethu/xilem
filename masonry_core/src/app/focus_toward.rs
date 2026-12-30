@@ -13,7 +13,7 @@ use crate::core::{
     DirectionUse, FocusDirection, Handled, Widget, WidgetId, WidgetRef, scroll_step,
 };
 use crate::kurbo::{Axis, Point, Rect, Vec2};
-use crate::passes::update::{find_first_focusable, get_id_path};
+use crate::passes::update::{ScrollRequest, find_first_focusable, get_id_path};
 
 /// Further than any area scrolls, in logical pixels.
 const FAR: f64 = 1e9;
@@ -99,16 +99,14 @@ impl FocusOutcome {
 
 type Node<'a> = WidgetRef<'a, dyn Widget>;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum Next {
     Focus(WidgetId),
     Scroll(WidgetId),
-    /// Scroll `area` until it shows `part` of the widget `inner` in it.
+    /// Scroll `area` until it shows the requested part of a widget in it.
     Show {
         area: WidgetId,
-        inner: WidgetId,
-        /// In the border-box space of `inner`.
-        part: Rect,
+        request: ScrollRequest,
     },
 }
 
@@ -145,10 +143,27 @@ pub(crate) fn find_next(
     let enter = |next, start| enter(root, next, start, direction, within, &path);
     let approach = |next, start| approach(root, enter(next, start)?, direction, within);
     let around = path[1..].iter().filter_map(|&id| root.get_widget(id));
-
-    // `from` is entered by the edge that comes first.
-    let mut start = direction.opposite().last_edge(view(focused));
-    for area in std::iter::once(focused).chain(around) {
+    let window = root.get_kurbo_size().to_rect();
+    let (origin, search_from) =
+        match search_origin(focused, around.clone(), scope, window, direction) {
+            Origin::Control(rect) => (rect, from),
+            Origin::Clip { rect, area } => (rect, area),
+            Origin::Reveal(area) => {
+                return Some(Next::Show {
+                    area,
+                    request: ScrollRequest::focused(from, focused.ctx().border_box()),
+                });
+            }
+        };
+    let mut start = if search_from == from {
+        direction.opposite().last_edge(view(focused))
+    } else {
+        origin
+    };
+    let areas = std::iter::once(focused)
+        .chain(around)
+        .skip_while(|area| area.id() != search_from);
+    for area in areas {
         let view = view(area);
         if area.id() != from && !is_scrollable(area) {
             // As the stops are cut off too, `from` would else lie ahead of itself.
@@ -168,7 +183,7 @@ pub(crate) fn find_next(
         for child in area.children() {
             collect_stops(child, Some(reach), None, &mut stops);
         }
-        stops.retain(|stop| !is_left(stop));
+        stops.retain(|stop| stop.widget != from && !is_left(stop));
         if let Some(next) = nearest(&stops, start) {
             return approach(next, start);
         }
@@ -184,13 +199,12 @@ pub(crate) fn find_next(
         }
         // From here on, it is this area that is being left.
         start = if area.id() == from {
-            view
+            origin
         } else {
             direction.leave(start, view)
         };
     }
 
-    let window = root.get_kurbo_size().to_rect();
     let mut stops = Vec::new();
     collect_stops(scope, Some(window), None, &mut stops);
     stops.retain(|stop| !is_left(stop));
@@ -218,6 +232,61 @@ pub(crate) fn find_next(
     } else {
         let other_end = other_end(scope, &stops, from, direction)?;
         enter(other_end, direction.opposite().last_edge(view(scope))).map(Next::Focus)
+    }
+}
+
+enum Origin {
+    Control(Rect),
+    Clip { rect: Rect, area: WidgetId },
+    Reveal(WidgetId),
+}
+
+fn search_origin<'a>(
+    focused: Node<'_>,
+    ancestors: impl Iterator<Item = Node<'a>>,
+    scope: Node<'_>,
+    window: Rect,
+    direction: FocusDirection,
+) -> Origin {
+    let control = view(focused);
+    let mut rect = control;
+    let mut reveal_in = None;
+    let mut side_clip = None;
+    let across = |rect| Oriented::new(rect, direction).across;
+    for area in ancestors.filter(|area| area.ctx().clip_path().is_some()) {
+        let clip = view(area);
+        let along = Oriented::new(rect, direction).along;
+        let viewport = Oriented::new(clip, direction).along;
+        if along.start >= viewport.end && can_scroll(area, direction) {
+            reveal_in = reveal_in.or(Some(area.id()));
+        }
+        let clipped = move_into(rect, clip);
+        if across(clipped).length() == 0.0 && across(clipped) != across(rect) {
+            side_clip = Some(area.id());
+        }
+        rect = clipped;
+    }
+    let clipped = move_into(rect, window);
+    if clipped.is_zero_area()
+        && focused.ctx().focus_target_id() == Some(focused.id())
+        && let Some(area) = reveal_in
+    {
+        return Origin::Reveal(area);
+    }
+    // Keep the reading position until the search leaves the area that hid it.
+    if Oriented::new(clipped, direction).along.length() == 0.0 {
+        return Origin::Control(control);
+    }
+    if across(clipped).length() == 0.0 && across(clipped) != across(rect) {
+        side_clip = Some(scope.id());
+    }
+    // A search inside the clip would consider controls on the hidden row.
+    match side_clip {
+        Some(area) => Origin::Clip {
+            rect: clipped,
+            area,
+        },
+        None => Origin::Control(clipped),
     }
 }
 
@@ -593,8 +662,11 @@ fn show_in(outer: Node<'_>, inner: Node<'_>, direction: FocusDirection) -> Optio
     let origin = inner.ctx().to_window(Point::ORIGIN).to_vec2();
     Some(Next::Show {
         area: outer.id(),
-        inner: inner.id(),
-        part: shown - origin,
+        request: ScrollRequest {
+            target: inner.id(),
+            rect: shown - origin,
+            room: 0.,
+        },
     })
 }
 
@@ -673,7 +745,8 @@ impl Distance {
     fn between(from: Rect, to: Rect, direction: FocusDirection) -> Option<Self> {
         let from = Oriented::new(from, direction);
         let to = Oriented::new(to, direction);
-        let in_line = from.across.overlap(to.across) > TOLERANCE;
+        let in_line = from.across.overlap(to.across) > TOLERANCE
+            || (from.across.length() == 0.0 && to.across.contains(from.across));
         let min_start = if in_line {
             from.along.center()
         } else {
@@ -743,7 +816,7 @@ impl Oriented {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Span {
     start: f64,
     end: f64,
@@ -815,7 +888,11 @@ impl FocusDirection {
     /// edge it goes out by if it has scrolled out of sight.
     fn leave(self, start: Rect, view: Rect) -> Rect {
         let shown = start.intersect(view);
-        if shown.is_zero_area() {
+        let across = Oriented::new(start, self).across;
+        let along_edge = across.length() == 0.0
+            && Oriented::new(view, self).across.contains(across)
+            && Oriented::new(shown, self).along.length() > 0.0;
+        if shown.is_zero_area() && !along_edge {
             self.last_edge(view)
         } else {
             shown

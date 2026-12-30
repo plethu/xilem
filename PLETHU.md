@@ -267,6 +267,11 @@ may never come. In a view that is lower than a step, an arrow scrolls by less, s
 text is passed over. For a step from one list to another or to what is beside it, a control counts by
 the part of it that shows.
 
+A page stops where an inner list is shown whole, or fills the page, before the arrow scrolls
+the list itself (#73). If reading has scrolled the focused control out of sight, the first arrow
+back toward it brings it into view and keeps the focus there (#70). A turn to the side starts at
+the edge where the control was clipped.
+
 `Widget::direction_use` says what a widget does with a direction as it is now: nothing, by default;
 a slider, step input, split or scroll bar keeps its axis until it reaches the end; a `Portal` or
 `VirtualScroll` scrolls, or awaits more. A widget that keeps a direction gets it as an arrow key.
