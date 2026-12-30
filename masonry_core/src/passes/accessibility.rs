@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use accesskit::{Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
-use kurbo::Rect;
+use kurbo::{Affine, Rect};
 use tracing::{info_span, trace};
 use tree_arena::ArenaMut;
 
-use crate::app::{RenderRoot, RenderRootState};
+use crate::app::{ChildAccessNode, RenderRoot, RenderRootState};
 use crate::core::{
     AccessCtx, DefaultProperties, PropertiesRef, PropertyArena, Widget, WidgetArenaNode, WidgetId,
 };
@@ -34,6 +34,10 @@ fn build_accessibility_tree(
         return;
     }
 
+    if state.request_accessibility {
+        global_state.clear_widget_child_access_nodes(id);
+    }
+
     if state.request_accessibility && !state.is_stashed {
         if global_state.trace.access {
             trace!(
@@ -43,6 +47,7 @@ fn build_accessibility_tree(
             );
         }
 
+        let nodes_before = tree_update.nodes.len();
         let stack = property_arena.get(state.property_stack_id, widget.type_id());
         let mut ctx = AccessCtx {
             global_state,
@@ -66,11 +71,37 @@ fn build_accessibility_tree(
             node.set_label(label);
         }
 
-        let id: NodeId = ctx.widget_state.id.into();
-        if ctx.global_state.trace.access {
-            trace!("Built node {} with role={:?}", id.0, node.role());
+        let widget_node_id: NodeId = ctx.widget_state.id.into();
+        let emitted = &ctx.tree_update.nodes[nodes_before..];
+        if !emitted.is_empty() {
+            let mut child_ids = Vec::with_capacity(emitted.len());
+            for (child_id, child_node) in emitted {
+                if *child_id != widget_node_id {
+                    child_ids.push(*child_id);
+                    ctx.global_state.child_access_nodes.insert(
+                        *child_id,
+                        ChildAccessNode {
+                            owner: id,
+                            bounds: child_node_bounds(child_node),
+                        },
+                    );
+                }
+            }
+            if !child_ids.is_empty() {
+                ctx.global_state
+                    .widget_child_access_nodes
+                    .insert(id, child_ids);
+            }
         }
-        ctx.tree_update.nodes.push((id, node));
+
+        if ctx.global_state.trace.access {
+            trace!(
+                "Built node {} with role={:?}",
+                widget_node_id.0,
+                node.role()
+            );
+        }
+        ctx.tree_update.nodes.push((widget_node_id, node));
     }
 
     state.request_accessibility = false;
@@ -153,6 +184,17 @@ fn to_accesskit_rect(r: Rect) -> accesskit::Rect {
     accesskit::Rect::new(r.x0, r.y0, r.x1, r.y1)
 }
 
+fn child_node_bounds(node: &Node) -> Option<Rect> {
+    let bounds = node.bounds()?;
+    let rect = Rect::new(bounds.x0, bounds.y0, bounds.x1, bounds.y1);
+    if let Some(transform) = node.transform() {
+        let affine = Affine::new(transform.as_coeffs());
+        Some(affine.transform_rect_bbox(rect))
+    } else {
+        Some(rect)
+    }
+}
+
 // --- MARK: ROOT
 /// See the [passes documentation](crate::doc::pass_system#render-passes).
 pub(crate) fn run_accessibility_pass(root: &mut RenderRoot, scale_factor: f64) -> TreeUpdate {
@@ -184,9 +226,13 @@ pub(crate) fn run_accessibility_pass(root: &mut RenderRoot, scale_factor: f64) -
         Some(scale_factor),
     );
 
-    // TODO: make root node type customizable to support Dialog/AlertDialog roles
-    // (should go hand in hand with introducing support for modal windows?)
+    // The root node always represents the OS window (`Role::Window`); modal dialogs
+    // use child widgets with `AccessibleRole(Role::Dialog | Role::AlertDialog)` and
+    // `AccessibleModal`.
     let mut window_node = Node::new(Role::Window);
+    if !root.global_state.window_title.is_empty() {
+        window_node.set_label(root.global_state.window_title.as_str());
+    }
     window_node.set_children(vec![root.root_id().into()]);
     tree_update
         .nodes

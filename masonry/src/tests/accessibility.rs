@@ -3,12 +3,18 @@
 
 use std::assert_matches;
 
+use accesskit::{
+    Action, ActionData, ActionRequest, NodeId, Role, TextPosition, TextSelection, TreeId,
+};
 use accesskit_consumer::FullNodeId;
-use masonry_testing::{ModularWidget, Record, TestHarness, TestWidgetExt, assert_any, assert_none};
+use masonry_testing::{
+    ModularWidget, Record, TestHarness, TestHarnessParams, TestWidgetExt, assert_any, assert_none,
+};
 
-use crate::core::{NewWidget, Widget, WidgetTag};
+use crate::app::RenderRootSignal;
+use crate::core::{CollectionWidget, NewWidget, Widget, WidgetTag};
 use crate::theme::test_property_set;
-use crate::widgets::SizedBox;
+use crate::widgets::{Flex, Label, Portal, SizedBox, TextArea};
 
 #[test]
 fn request_accessibility() {
@@ -297,7 +303,7 @@ fn a_capped_label_keeps_its_full_text_under_a_role_override() {
 #[test]
 fn a_widget_label_takes_precedence_over_its_fallback() {
     let widget = ModularWidget::new(String::from("fallback"))
-        .role_fn(|_| accesskit::Role::Heading)
+        .role_fn(|_| Role::Heading)
         .default_label_fn(|text, _| Some(text.as_str()))
         .access_fn(|_, _, _, node| node.set_label("widget"))
         .record();
@@ -309,13 +315,256 @@ fn a_widget_label_takes_precedence_over_its_fallback() {
 
 #[test]
 fn a_label_reference_takes_precedence_over_a_fallback() {
-    let words = crate::widgets::Label::new("referenced").prepare();
+    let words = Label::new("referenced").prepare();
     let widget = ModularWidget::new_parent(words)
-        .role_fn(|_| accesskit::Role::Heading)
+        .role_fn(|_| Role::Heading)
         .default_label_fn(|_, _| Some("fallback"))
         .access_fn(|child, _, _, node| node.push_labelled_by(child.id().into()));
     let mut harness = TestHarness::create(test_property_set(), NewWidget::new(widget));
     let _ = harness.render();
     let root = harness.access_node(harness.root_tag()).unwrap();
     assert_eq!(root.label().as_deref(), Some("referenced"));
+}
+
+#[test]
+fn access_event_on_window_root_does_not_panic() {
+    let label = Label::new("hello").prepare();
+    let mut harness = TestHarness::create(test_property_set(), label);
+    let _ = harness.render();
+
+    let window_node_id = harness.access_tree().state().root().locate().0;
+    for action in [Action::Click, Action::Focus, Action::ScrollIntoView] {
+        harness.process_access_event(ActionRequest {
+            action,
+            target_tree: TreeId::ROOT,
+            target_node: window_node_id,
+            data: None,
+        });
+    }
+    assert_eq!(harness.focused_widget_id(), None);
+}
+
+#[test]
+fn access_event_on_removed_widget_does_not_panic() {
+    let label_tag = WidgetTag::named("removed_label");
+    let container_tag = WidgetTag::named("container");
+    let label = Label::new("ephemeral").prepare().with_tag(label_tag);
+    let container = Flex::column()
+        .with_fixed(label)
+        .prepare()
+        .with_tag(container_tag);
+    let mut harness = TestHarness::create(test_property_set(), container);
+    let _ = harness.render();
+
+    let removed_widget_node: NodeId = harness.get_widget(label_tag).id().into();
+    let removed_run_node = harness
+        .access_node(label_tag)
+        .unwrap()
+        .children()
+        .find(|child| child.role() == Role::TextRun)
+        .expect("label should emit a TextRun node")
+        .locate()
+        .0;
+
+    harness.edit_widget(container_tag, |mut flex| {
+        Flex::remove(&mut flex, 0);
+    });
+
+    // Deliberately send events before the next accessibility tree rebuild, simulating
+    // an assistive-technology request racing with widget removal.
+    for target_node in [removed_widget_node, removed_run_node] {
+        for action in [Action::Click, Action::ScrollIntoView] {
+            harness.process_access_event(ActionRequest {
+                action,
+                target_tree: TreeId::ROOT,
+                target_node,
+                data: None,
+            });
+        }
+    }
+}
+
+#[test]
+fn scroll_into_view_on_text_run_scrolls_portal_to_run() {
+    let portal_tag = WidgetTag::named("portal");
+    let label_tag = WidgetTag::named("long_label");
+    let lines = (0..40)
+        .map(|i| format!("Line {i:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let label = Label::new(lines).prepare().with_tag(label_tag);
+    let portal = Portal::new(label).prepare().with_tag(portal_tag);
+
+    let mut harness = TestHarness::create_with_size(test_property_set(), portal, (200, 100));
+    let _ = harness.render();
+
+    assert_eq!(
+        harness.get_widget(portal_tag).inner().get_viewport_pos().y,
+        0.
+    );
+
+    let text_runs: Vec<NodeId> = harness
+        .access_node(label_tag)
+        .unwrap()
+        .children()
+        .filter(|child| child.role() == Role::TextRun)
+        .map(|child| child.locate().0)
+        .collect();
+    assert!(
+        text_runs.len() >= 10,
+        "expected multiple TextRun nodes for multi-line label, got {}",
+        text_runs.len()
+    );
+    let first_run_id = text_runs[0];
+    let last_run_id = *text_runs.last().unwrap();
+
+    // Focusing a TextRun must not panic or focus the non-focusable Label.
+    harness.process_access_event(ActionRequest {
+        action: Action::Focus,
+        target_tree: TreeId::ROOT,
+        target_node: last_run_id,
+        data: None,
+    });
+    assert_eq!(harness.focused_widget_id(), None);
+
+    // ScrollIntoView targeting the last TextRun should scroll the portal down to show it.
+    harness.process_access_event(ActionRequest {
+        action: Action::ScrollIntoView,
+        target_tree: TreeId::ROOT,
+        target_node: last_run_id,
+        data: None,
+    });
+    let _ = harness.render();
+
+    let scroll_y = harness.get_widget(portal_tag).inner().get_viewport_pos().y;
+    assert!(
+        scroll_y > 100.,
+        "expected Portal to scroll down to the last TextRun, got viewport_pos.y = {scroll_y}"
+    );
+
+    // ScrollIntoView targeting the first TextRun should scroll back up to show the top run.
+    harness.process_access_event(ActionRequest {
+        action: Action::ScrollIntoView,
+        target_tree: TreeId::ROOT,
+        target_node: first_run_id,
+        data: None,
+    });
+    let _ = harness.render();
+
+    assert_eq!(
+        harness.get_widget(portal_tag).inner().get_viewport_pos().y,
+        0.,
+        "expected Portal to scroll back to the first TextRun"
+    );
+}
+
+#[test]
+fn set_text_selection_targeting_text_run_updates_text_area() {
+    let area_tag = WidgetTag::named("area");
+    let area = TextArea::new_editable("hello world")
+        .prepare()
+        .with_tag(area_tag);
+    let mut harness = TestHarness::create(test_property_set(), area);
+    let _ = harness.render();
+
+    let run_id = harness
+        .access_node(area_tag)
+        .unwrap()
+        .children()
+        .find(|child| child.role() == Role::TextRun)
+        .expect("TextArea should emit a TextRun node")
+        .locate()
+        .0;
+
+    let selection = TextSelection {
+        anchor: TextPosition {
+            node: run_id,
+            character_index: 0,
+        },
+        focus: TextPosition {
+            node: run_id,
+            character_index: 5,
+        },
+    };
+    harness.process_access_event(ActionRequest {
+        action: Action::SetTextSelection,
+        target_tree: TreeId::ROOT,
+        target_node: run_id,
+        data: Some(ActionData::SetTextSelection(selection)),
+    });
+    let _ = harness.render();
+
+    let actual = harness
+        .access_node(area_tag)
+        .unwrap()
+        .data()
+        .text_selection()
+        .expect("TextArea should report updated selection");
+    assert_eq!(actual.anchor.node, run_id);
+    assert_eq!(actual.anchor.character_index, 0);
+    assert_eq!(actual.focus.node, run_id);
+    assert_eq!(actual.focus.character_index, 5);
+}
+
+#[test]
+fn window_root_node_exposes_window_title() {
+    let params = TestHarnessParams::default().with_window_title("Draft");
+    let mut harness =
+        TestHarness::create_with(test_property_set(), SizedBox::empty().prepare(), params);
+    let _ = harness.render();
+
+    let root = harness.access_tree().state().root();
+    assert_eq!(root.role(), Role::Window);
+    assert_eq!(root.label().as_deref(), Some("Draft"));
+    assert!(!harness.render_root().needs_accessibility());
+
+    // Setting the same title again should be a no-op.
+    harness.render_root().set_window_title("Draft");
+    assert!(!harness.render_root().needs_accessibility());
+
+    // Updating the title marks the accessibility tree dirty and updates the root node.
+    harness.render_root().set_window_title("Published");
+    assert!(harness.render_root().needs_accessibility());
+    let _ = harness.render();
+    assert_eq!(
+        harness.access_tree().state().root().label().as_deref(),
+        Some("Published")
+    );
+    assert!(!harness.render_root().needs_accessibility());
+
+    // Clearing the title omits the label instead of publishing an empty string.
+    harness.render_root().set_window_title("");
+    assert!(harness.render_root().needs_accessibility());
+    let _ = harness.render();
+    assert_eq!(harness.access_tree().state().root().label(), None);
+}
+
+#[test]
+fn window_root_node_omits_empty_initial_title() {
+    let mut harness = TestHarness::create(test_property_set(), SizedBox::empty().prepare());
+    let _ = harness.render();
+
+    let root = harness.access_tree().state().root();
+    assert_eq!(root.role(), Role::Window);
+    assert_eq!(root.label(), None);
+}
+
+#[test]
+fn set_title_signal_updates_window_root_node_label() {
+    let mut harness = TestHarness::create(test_property_set(), SizedBox::empty().prepare());
+    let _ = harness.render();
+
+    harness
+        .render_root()
+        .emit_signal(RenderRootSignal::SetTitle("Signal Title".into()));
+    // Flush queued signals as the host event loop does before the next redraw.
+    harness.animate_ms(0);
+    assert_eq!(harness.title(), "Signal Title");
+    assert!(harness.render_root().needs_accessibility());
+
+    let _ = harness.render();
+    assert_eq!(
+        harness.access_tree().state().root().label().as_deref(),
+        Some("Signal Title")
+    );
 }

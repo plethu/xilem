@@ -77,6 +77,7 @@ impl Window {
         signal_sender: Sender<(WindowId, RenderRootSignal)>,
         default_properties: Arc<DefaultProperties>,
         base_color: Color,
+        window_title: String,
         size: PhysicalSize<u32>,
         scale_factor: f64,
     ) -> Self {
@@ -96,6 +97,7 @@ impl Window {
                     size_policy: WindowSizePolicy::User,
                     size,
                     scale_factor,
+                    window_title,
                     test_font: None,
                 },
             ),
@@ -106,6 +108,12 @@ impl Window {
     /// Access the underlying [Winit window](WindowHandle) of this window.
     pub fn handle(&self) -> &winit::window::Window {
         &self.handle
+    }
+
+    /// Sets the window title on both the platform window and the [`RenderRoot`] accessibility tree.
+    pub fn set_title(&mut self, title: &str) {
+        self.handle.set_title(title);
+        self.render_root.set_window_title(title);
     }
 
     /// Access the [`RenderRoot`] of this window.

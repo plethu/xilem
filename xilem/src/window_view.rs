@@ -130,7 +130,7 @@ impl<State> View<State, (), ViewCtx> for WindowView<State> {
         window: Mut<'_, Self::Element>,
         app_state: &mut State,
     ) {
-        self.options.rebuild(&prev.options, window.handle());
+        self.options.rebuild(&prev.options, window);
         if self.base_color != prev.base_color
             && let Some(base_color) = self.base_color
         {

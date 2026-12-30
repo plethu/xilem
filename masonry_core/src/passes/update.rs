@@ -432,7 +432,9 @@ fn update_stashed_for_widget(
 
         // Items may have been changed while they were stashed in ways that require a
         // relayout and a re-render.
-        if !stashed {
+        if stashed {
+            global_state.clear_widget_child_access_nodes(id);
+        } else {
             state.set_needs_layout(true);
             state.request_layout = true;
             state.request_paint = true;

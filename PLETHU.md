@@ -36,6 +36,15 @@ Compose rebuilds a widget's accessibility node only when its own transform chang
 every descendant of a moved widget, although AccessKit transforms are parent-relative, so panning
 Writer's map resent every card each frame.
 
+`RenderRoot::handle_access_event` ignores requests targeting the window root node, removed widgets,
+or other non-widget nodes instead of panicking, and routes `ScrollIntoView` (and `SetTextSelection`)
+targeting a widget's child nodes such as `Role::TextRun` to the owning widget using the child
+node's bounds (#35).
+
+`RenderRootOptions::window_title` and `RenderRoot::set_window_title` give the root `Role::Window`
+node an accessible label when non-empty, wired through `masonry_winit` and `xilem` so Linux screen
+readers receive the window name over AT-SPI (#36).
+
 ## Accessibility properties
 
 Eight core properties (`AccessibleLabel`, `AccessibleDescription`, `AccessibleRole`,
@@ -95,9 +104,10 @@ is half of the bar, so that it can be dragged; upstream's runs out of the bar.
 `Button` reports expanded, selected and toggled state (`ButtonAccessState`) and can leave the Tab
 order while still taking focus by pointer or AccessKit, for roving-focus tab lists. Key activation
 requires both the key press and its release, so a release that arrives after a dialog opens can't
-confirm it. `DisclosureButton` reports `expanded`. `CheckmarkSize` replaces the indicator size
-constants. The checkbox centres its box and mark beside the label as upstream does, with the
-configured size and pixel snapping.
+confirm it. `DisclosureButton` reports `expanded`, and `CollapsePanel` labels its disclosure button
+from its header label (#47). `CheckmarkSize` replaces the indicator size constants. The checkbox
+centres its box and mark beside the label as upstream does, with the configured size and pixel
+snapping.
 
 A `Switch`'s track takes a `TrackLength`, or is twice as long as it is thick as upstream's is. Its
 thumb keeps as far from the track's ends as from its sides (#45), only the primary button presses

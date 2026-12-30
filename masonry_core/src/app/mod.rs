@@ -24,4 +24,4 @@ pub(crate) use damage::{
     DamageTracker, PaintGeometry, PaintRecord, SLOTS, SlotChange, clamp_to, hash_child,
     scene_bounds,
 };
-pub(crate) use render_root::{MutateCallback, RenderRootState};
+pub(crate) use render_root::{ChildAccessNode, MutateCallback, RenderRootState};

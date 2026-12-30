@@ -82,6 +82,7 @@ fn first_frame_is_full_and_idle_frames_are_empty() {
             size_policy: WindowSizePolicy::User,
             size: PhysicalSize::new(100, 100),
             scale_factor: 1.0,
+            window_title: String::new(),
             test_font: Some(test_font),
         },
     );
