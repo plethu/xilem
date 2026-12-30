@@ -9,8 +9,12 @@
 use alloc::vec::Vec;
 
 use hashbrown::HashMap;
+use smallvec::SmallVec;
 
 use crate::NodeId;
+
+// Keep short lookups on the stack. A deeper tree can still spill to the heap.
+type Ancestors = SmallVec<[NodeId; 8]>;
 
 #[derive(Debug)]
 struct TreeNode<T> {
@@ -206,7 +210,7 @@ impl<T> TreeArena<T> {
         let parents_map = ArenaMapRef {
             parents_map: &self.parents_map,
         };
-        parents_map.get_id_path(id.into(), None)
+        parents_map.get_id_path(id.into(), None).into_vec()
     }
 
     /// Moves the given child (along with all its children) to the new parent.
@@ -345,7 +349,7 @@ impl<'arena, T> ArenaRefList<'arena, T> {
         let id_path = if let Some(parent_id) = parent_id {
             self.parents_map.get_id_path(*parent_id, self.parent_id)
         } else {
-            Vec::new()
+            Ancestors::new()
         };
 
         let mut id_path = id_path.as_slice();
@@ -555,7 +559,7 @@ impl<'arena, T> ArenaMutList<'arena, T> {
         let id_path = if let Some(parent_id) = parent_id {
             self.parents_map.get_id_path(*parent_id, self.parent_id)
         } else {
-            Vec::new()
+            Ancestors::new()
         };
 
         let mut id_path = id_path.as_slice();
@@ -588,8 +592,8 @@ impl ArenaMapRef<'_> {
     /// If `start_id` is Some, the path ends just before that id instead; `start_id` is not included.
     ///
     /// If there is no path from `start_id` to id, returns an empty vector.
-    fn get_id_path(self, id: NodeId, start_id: Option<NodeId>) -> Vec<NodeId> {
-        let mut path = Vec::new();
+    fn get_id_path(self, id: NodeId, start_id: Option<NodeId>) -> Ancestors {
+        let mut path = Ancestors::new();
 
         if !self.parents_map.contains_key(&id) {
             return path;
@@ -640,7 +644,7 @@ impl ArenaMapMut<'_> {
     /// If `start_id` is Some, the path ends just before that id instead; `start_id` is not included.
     ///
     /// If there is no path from `start_id` to id, returns an empty vector.
-    fn get_id_path(&self, id: NodeId, start_id: Option<NodeId>) -> Vec<NodeId> {
+    fn get_id_path(&self, id: NodeId, start_id: Option<NodeId>) -> Ancestors {
         self.reborrow().get_id_path(id, start_id)
     }
 }

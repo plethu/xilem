@@ -316,3 +316,23 @@ by an accessibility `Query`, and like Testing Library they treat several matches
 Dropping the harness drops undelivered messages so blocked workers can stop. `TestHarness::redraw`
 queues the actions its passes submit, and `accessibility_click_on` flushes its actions like every
 other input method. Drop the theme when upstream Xilem has view-level test support.
+
+## Widget lookup and paint history
+
+Safe tree lookups keep short ancestor paths on the stack. A deeper tree spills to the heap,
+so there is no depth limit. The public path query still returns a vector. Drop this change
+when upstream lookups avoid allocating for ordinary widget trees.
+
+Masonry allocates a widget's paint record on its first paint and reuses it on later frames.
+This costs a separate allocation and an indirection per painted widget. In return, spare
+slots in the arena and widgets awaiting paint no longer carry space for an entire record.
+Reconsider this layout when the arena or damage tracking changes. Check both the cost of
+opening a menu and the memory it retains while navigating.
+
+## Inspecting fallback labels
+
+`Widget::default_accessibility_label` lets a tool ask what a widget supplies for an effective
+role without enabling the platform accessibility tree or guessing from debug text. Masonry uses
+the same answer after applying the widget's own node and explicit properties. A label used as a
+heading keeps its words, while an explicit label still wins. Drop the hook when upstream offers
+an equivalent way to inspect a widget's accessible name.

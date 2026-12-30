@@ -313,13 +313,13 @@ impl DamageTracker {
     /// content.
     pub(crate) fn update_widget(
         &mut self,
-        record: &mut Option<PaintRecord>,
+        record: &mut Option<Box<PaintRecord>>,
         geometry: &PaintGeometry,
         changes: [Option<SlotChange>; SLOTS],
         cached: impl Fn(usize) -> Option<Rect>,
     ) -> Option<Rect> {
         let scale_factor = self.last_frame.map_or(1., |(_, scale_factor)| scale_factor);
-        let previous = record.as_ref();
+        let previous = record.as_deref();
         let in_place = previous.filter(|previous| geometry.is_as_recorded(previous));
         let repainted = changes.iter().any(Option::is_some);
         let mut bounds = [None; SLOTS];
@@ -351,16 +351,18 @@ impl DamageTracker {
             }
         }
 
-        let record = record.get_or_insert_with(|| PaintRecord {
-            transform: geometry.transform,
-            outer_clip: geometry.outer_clip,
-            inner_clip: geometry.inner_clip,
-            painted: false,
-            bounds: [None; SLOTS],
-            rect: None,
-            subtree: None,
-            children_hash: None,
-            children: Vec::new(),
+        let record = record.get_or_insert_with(|| {
+            Box::new(PaintRecord {
+                transform: geometry.transform,
+                outer_clip: geometry.outer_clip,
+                inner_clip: geometry.inner_clip,
+                painted: false,
+                bounds: [None; SLOTS],
+                rect: None,
+                subtree: None,
+                children_hash: None,
+                children: Vec::new(),
+            })
         });
         record.transform = geometry.transform;
         record.outer_clip = geometry.outer_clip;
@@ -376,7 +378,7 @@ impl DamageTracker {
     /// `children` is only called when the child sequence hash changed.
     pub(crate) fn update_subtree(
         &mut self,
-        record: &mut Option<PaintRecord>,
+        record: &mut Option<Box<PaintRecord>>,
         subtree: Option<Rect>,
         children_hash: u64,
         children: impl FnOnce() -> Vec<WidgetId>,

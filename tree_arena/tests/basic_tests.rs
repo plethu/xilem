@@ -6,6 +6,20 @@
 use tree_arena::*;
 
 #[test]
+fn lookup_beyond_the_inline_path() {
+    let mut tree = TreeArena::new();
+    tree.roots_mut().insert(0_u64, 0);
+    for id in 1_u64..=32 {
+        tree.find_mut(id - 1).unwrap().children.insert(id, id);
+    }
+
+    *tree.find_mut(32_u64).unwrap().item = 42;
+    assert_eq!(*tree.find(32_u64).unwrap().item, 42);
+    assert_eq!(tree.get_id_path(32_u64), (0..=32).rev().collect::<Vec<_>>());
+    assert!(tree.find(16_u64).unwrap().children.find(8_u64).is_none());
+}
+
+#[test]
 fn arena_insertions() {
     let mut tree: TreeArena<char> = TreeArena::new();
     let mut roots = tree.roots_mut();

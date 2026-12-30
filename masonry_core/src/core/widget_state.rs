@@ -238,7 +238,8 @@ pub(crate) struct WidgetState {
     /// A painting method must be called on this widget or a descendant
     pub(crate) needs_paint: bool,
     /// Where this widget painted in the previous frame, for damage tracking.
-    pub(crate) paint_record: Option<PaintRecord>,
+    // Keep the record out of the arena’s spare child slots. It is allocated on first paint.
+    pub(crate) paint_record: Option<Box<PaintRecord>>,
 
     /// The `accessibility` method must be called on this widget
     pub(crate) request_accessibility: bool,
