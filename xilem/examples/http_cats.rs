@@ -8,20 +8,22 @@
 
 use std::sync::Arc;
 
-use masonry::layout::{AsUnit, Length, UnitPoint};
-use masonry::properties::{LineBreaking, Padding};
-use tokio::sync::mpsc::UnboundedSender;
-use winit::dpi::LogicalSize;
-use winit::error::EventLoopError;
-use xilem::core::fork;
 use xilem::core::one_of::OneOf3;
+use xilem::core::views::fork;
+use xilem::masonry::layout::{AsUnit, Length, UnitPoint};
+use xilem::masonry::properties::{LineBreaking, Padding};
 use xilem::peniko::{Blob, ImageAlphaType, ImageData, ImageFormat};
-use xilem::style::Style as _;
-use xilem::view::{
+use xilem::style::{Style as _, TextAlign};
+use xilem::tokio::sync::mpsc::UnboundedSender;
+use xilem::views::{
     FlexExt, FlexSpacer, ZStackExt, flex_col, flex_row, image, inline_prose, portal, prose,
     sized_box, spinner, split, text_button, worker, zstack,
 };
-use xilem::{EventLoop, EventLoopBuilder, TextAlign, WidgetView, WindowOptions, Xilem, palette};
+use xilem::winit::dpi::LogicalSize;
+use xilem::winit::error::EventLoopError;
+use xilem::{
+    EventLoop, EventLoopBuilder, WidgetView, WindowOptions, XilemApp, XilemAppParams, palette,
+};
 
 /// The main state of the application.
 struct HttpCats {
@@ -211,24 +213,30 @@ impl Status {
             FlexSpacer::Fixed(10.px()),
             image.flex(1.),
         ))
-        .main_axis_alignment(xilem::view::MainAxisAlignment::Start)
+        .main_axis_alignment(xilem::views::MainAxisAlignment::Start)
     }
 }
 
 pub(crate) fn run(event_loop: EventLoopBuilder) -> Result<(), EventLoopError> {
+    // We use rustls_pure for easier cross-compilation.
+    // Most projects would likely use the default rustls backend.
+    rustls_pure::provider()
+        .install_default()
+        .expect("Failed to install RustCrypto provider");
+
     let data = HttpCats {
         statuses: Status::parse_file(),
         selected_code: None,
         download_sender: None,
     };
 
-    let app = Xilem::new_simple(
+    let params = XilemAppParams::new(
         data,
         HttpCats::view,
         WindowOptions::new("HTTP cats").with_min_inner_size(LogicalSize::new(200., 200.)),
     );
 
-    app.run_in(event_loop)
+    XilemApp::run(params, event_loop)
 }
 
 impl Status {

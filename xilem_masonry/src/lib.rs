@@ -37,11 +37,12 @@ pub mod accessibility;
 pub mod style;
 #[cfg(feature = "testing")]
 pub mod testing;
-pub mod view;
+pub mod views;
+
+mod one_of;
 
 mod any_view;
 mod masonry_root;
-mod one_of;
 mod pod;
 mod view_ctx;
 mod widget_view;
@@ -49,13 +50,8 @@ mod widget_view;
 #[cfg(test)]
 mod test_util;
 
-pub use any_view::AnyWidgetView;
-pub use masonry_root::{InitialRootWidget, MasonryRoot};
-pub use pod::Pod;
-pub use view_ctx::ViewCtx;
-pub use widget_view::{WidgetView, WidgetViewSequence};
-
-// TODO - Remove these re-exports and fix the places in the crate that use them
-pub(crate) use masonry::parley::Alignment as TextAlign;
-pub(crate) use masonry::peniko::Color;
-pub(crate) use masonry::widgets::InsertNewline;
+pub use any_view::*;
+pub use masonry_root::*;
+pub use pod::*;
+pub use view_ctx::*;
+pub use widget_view::*;

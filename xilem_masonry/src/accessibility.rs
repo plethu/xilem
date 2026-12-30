@@ -11,7 +11,7 @@ pub use masonry::properties::{
 };
 
 use crate::WidgetView;
-use crate::view::Prop;
+use crate::views::Prop;
 
 /// Trait implemented by widget views that lets you override what assistive technology is told
 /// about them.
@@ -26,7 +26,7 @@ use crate::view::Prop;
 /// # use xilem_masonry as xilem;
 /// use xilem::accessibility::Accessibility as _;
 /// use xilem::masonry::accesskit::{Live, Role};
-/// use xilem::view::{flex_col, label};
+/// use xilem::views::{flex_col, label};
 /// # use xilem::WidgetView;
 ///
 /// # fn view(saved: bool) -> impl WidgetView<()> {
@@ -114,7 +114,7 @@ pub trait Accessibility<State: 'static, Action: 'static>:
     /// as unavailable.
     ///
     /// Give it [`Role::Dialog`] and a label, and wrap what it covers in
-    /// [`disabled`](crate::view::disabled).
+    /// [`disabled`](crate::views::disabled).
     fn accessible_modal(self, modal: bool) -> Prop<AccessibleModal, Self, State, Action>
     where
         Self::Widget: UsesProperty<AccessibleModal>,

@@ -60,7 +60,7 @@ pub(crate) type ChildrenFn<S> = dyn Fn(&S) -> ChildrenIds;
 pub struct ModularWidget<S> {
     /// The state passed to all the callbacks of this widget
     pub state: S,
-    icon: CursorIcon,
+    icon: Option<CursorIcon>,
     accepts_pointer_interaction: bool,
     accepts_tooltips: bool,
     propagates_pointer_interaction: bool,
@@ -97,7 +97,7 @@ impl<S> ModularWidget<S> {
     pub fn new(state: S) -> Self {
         Self {
             state,
-            icon: CursorIcon::Default,
+            icon: Some(CursorIcon::Default),
             accepts_pointer_interaction: true,
             accepts_tooltips: true,
             propagates_pointer_interaction: true,
@@ -230,7 +230,7 @@ impl<W: Widget + ?Sized> ModularWidget<Vec<WidgetPod<W>>> {
 /// Each method takes a flag which is then returned by the matching [`Widget`] method.
 impl<S> ModularWidget<S> {
     /// See [`Widget::get_cursor`]
-    pub fn cursor_icon(mut self, icon: CursorIcon) -> Self {
+    pub fn cursor_icon(mut self, icon: Option<CursorIcon>) -> Self {
         self.icon = icon;
         self
     }
@@ -694,7 +694,7 @@ impl<S: 'static> Widget for ModularWidget<S> {
         None
     }
 
-    fn get_cursor(&self, _ctx: &QueryCtx<'_>, _pos: Point) -> CursorIcon {
+    fn get_cursor(&self, _ctx: &QueryCtx<'_>, _pos: Point) -> Option<CursorIcon> {
         self.icon
     }
 

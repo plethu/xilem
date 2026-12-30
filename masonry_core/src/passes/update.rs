@@ -872,12 +872,6 @@ pub(crate) fn run_update_focus_pass(root: &mut RenderRoot) {
         root.global_state.focus_anchor = None;
     }
 
-    if let Some(id) = root.global_state.focus_fallback
-        && !root.is_still_interactive(id)
-    {
-        root.global_state.focus_fallback = None;
-    }
-
     let prev_focused = root.global_state.focused_widget;
     let into_view = std::mem::take(&mut root.global_state.focus_into_view);
     let was_ime_active = root.global_state.is_ime_active;
@@ -1416,12 +1410,12 @@ pub(crate) fn run_update_pointer_pass(root: &mut RenderRoot) {
         };
 
         if state.is_disabled {
-            CursorIcon::Default
+            Some(CursorIcon::Default)
         } else {
             widget.get_cursor(&ctx, pos)
         }
     } else {
-        CursorIcon::Default
+        Some(CursorIcon::Default)
     };
 
     if root.global_state.cursor_icon != new_icon {

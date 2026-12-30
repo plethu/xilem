@@ -280,9 +280,9 @@ impl Widget for ProgressBar {
         let border_box = ctx.border_box();
         let scale_factor = ctx.scale_factor();
         let cache = ctx.property_cache();
-        let border_width = props.get::<BorderWidth>(cache).snapped(scale_factor);
-        let corner_radius = *props.get::<CornerRadius>(cache);
-        let border_color = *props.get::<BorderColor>(cache);
+        let border_width = props.get_copy::<BorderWidth>(cache).snapped(scale_factor);
+        let corner_radius = props.get_copy::<CornerRadius>(cache);
+        let border_color = props.get_copy::<BorderColor>(cache);
 
         let progress = self.progress.unwrap_or(1.);
         if progress > 0. {
@@ -353,7 +353,7 @@ impl Widget for ProgressBar {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::{NewWidget, PropertySet, WidgetTag};
+    use crate::core::{PropertySet, WidgetTag};
     use crate::layout::AsUnit;
     use crate::palette;
     use crate::properties::types::CrossAxisAlignment;
@@ -364,7 +364,7 @@ mod tests {
 
     #[test]
     fn indeterminate_progressbar() {
-        let widget = NewWidget::new(ProgressBar::new(None));
+        let widget = ProgressBar::new(None).prepare();
 
         let mut harness = TestHarness::create_with_size(test_property_set(), widget, (150, 60));
 
@@ -397,7 +397,7 @@ mod tests {
 
     #[test]
     fn _0_percent_progressbar() {
-        let widget = NewWidget::new(ProgressBar::new(Some(0.)));
+        let widget = ProgressBar::new(Some(0.)).prepare();
         let mut harness = TestHarness::create_with_size(test_property_set(), widget, (150, 60));
 
         assert_render_snapshot!(harness, "progress_bar_0_percent");
@@ -405,7 +405,7 @@ mod tests {
 
     #[test]
     fn _25_percent_progressbar() {
-        let widget = NewWidget::new(ProgressBar::new(Some(0.25)));
+        let widget = ProgressBar::new(Some(0.25)).prepare();
         let mut harness = TestHarness::create_with_size(test_property_set(), widget, (150, 60));
 
         assert_render_snapshot!(harness, "progress_bar_25_percent");
@@ -413,7 +413,7 @@ mod tests {
 
     #[test]
     fn _50_percent_progressbar() {
-        let widget = NewWidget::new(ProgressBar::new(Some(0.5)));
+        let widget = ProgressBar::new(Some(0.5)).prepare();
         let mut harness = TestHarness::create_with_size(test_property_set(), widget, (150, 60));
 
         assert_render_snapshot!(harness, "progress_bar_50_percent");
@@ -421,7 +421,7 @@ mod tests {
 
     #[test]
     fn _75_percent_progressbar() {
-        let widget = NewWidget::new(ProgressBar::new(Some(0.75)));
+        let widget = ProgressBar::new(Some(0.75)).prepare();
         let mut harness = TestHarness::create_with_size(test_property_set(), widget, (150, 60));
 
         assert_render_snapshot!(harness, "progress_bar_75_percent");
@@ -429,7 +429,7 @@ mod tests {
 
     #[test]
     fn _100_percent_progressbar() {
-        let widget = NewWidget::new(ProgressBar::new(Some(1.)));
+        let widget = ProgressBar::new(Some(1.)).prepare();
         let mut harness = TestHarness::create_with_size(test_property_set(), widget, (150, 60));
 
         assert_render_snapshot!(harness, "progress_bar_100_percent");
@@ -522,7 +522,7 @@ mod tests {
         };
 
         let image_2 = {
-            let bar = NewWidget::new(ProgressBar::new(None));
+            let bar = ProgressBar::new(None).prepare();
 
             let mut harness = TestHarness::create_with_size(test_property_set(), bar, (60, 20));
 

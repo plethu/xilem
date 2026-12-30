@@ -186,7 +186,7 @@ fn input_in_between_settles_what_the_focus_is_owed_to() {
     window.set_page_disabled(false);
     window.assert_focused(window.second);
 
-    let inputs: [&dyn Fn(&mut Window); 8] = [
+    let inputs: [&dyn Fn(&mut Window); 7] = [
         &|window| type_in(window, TextEvent::key_down(key.clone())),
         &|window| type_in(window, TextEvent::Ime(Ime::Commit("w".into()))),
         &|window| type_in(window, TextEvent::ClipboardPaste("w".into())),
@@ -203,15 +203,6 @@ fn input_in_between_settles_what_the_focus_is_owed_to() {
             window.harness.focus_toward(FocusDirection::Down);
         },
         &|window| window.harness.clear_focus(),
-        // Typing goes on in the focus fallback.
-        &|window| {
-            let field = WidgetTag::unique();
-            window
-                .harness
-                .edit_root_widget(|mut root| Flex::add_fixed(&mut root, stop(field)));
-            window.harness.set_focus_fallback(field);
-            type_in(window, TextEvent::key_down(key.clone()));
-        },
     ];
     for (index, input) in inputs.into_iter().enumerate() {
         let mut window = window_that_owes_the_focus();

@@ -57,11 +57,12 @@ copypasta = { version = "0.10.2", git = "https://github.com/plethu/copypasta", r
 wgpu = { workspace = true, features = ["metal"] }
 
 [dev-dependencies]
+# This dependency is used only for doctests.
 # We don't use the "workspace" dependency here, because this makes a loop in publishing.
 # This does mean that this dev-dependency edge won't be recorded in the uploaded Cargo.toml,
 # but that's only an issue for crater?
 # See https://github.com/rust-lang/cargo/issues/4242
-masonry = { path = "../masonry", features = ["testing"] }
+masonry = { path = "../masonry", default-features = false, features = ["testing"] }
 # The no-op backend gives tests real textures without a GPU.
 wgpu = { workspace = true, features = ["noop"] }
 

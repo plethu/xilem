@@ -4,17 +4,17 @@
 use megalodon::Megalodon;
 use megalodon::entities::{Account, Status};
 use megalodon::megalodon::GetAccountStatusesInputOptions;
-use xilem::core::fork;
+use xilem::WidgetView;
 use xilem::core::one_of::{OneOf, OneOf3};
+use xilem::core::views::fork;
 use xilem::masonry::core::ArcStr;
 use xilem::masonry::layout::AsUnit;
 use xilem::palette::css;
-use xilem::style::{Padding, Style};
+use xilem::style::{Padding, Style, TextAlign};
 use xilem::tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
-use xilem::view::{
+use xilem::views::{
     MainAxisAlignment, flex_col, flex_row, prose, sized_box, spinner, virtual_scroll, worker_raw,
 };
-use xilem::{TextAlign, WidgetView};
 
 use super::base_status;
 use crate::Mastodon;
@@ -65,7 +65,7 @@ impl Timeline {
                 // We currently never unload previous statuses (note that the widgets but not the remainder are)
                 // +1 to allow room for the spinner.
                 // Note that we also launch the very first initial request from the spinner
-                self.statuses.len(),
+                self.statuses.len() + 1,
                 |timeline: &mut Self, idx| {
                     // If we're "close" to the last downloaded item.
                     if idx + BUFFER >= timeline.statuses.len()

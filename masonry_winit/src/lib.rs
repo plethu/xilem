@@ -15,10 +15,10 @@
 //! # Example
 //!
 //! ```rust
-//! use masonry::core::{ErasedAction, NewWidget, Widget, WidgetId, WidgetPod};
+//! use masonry::core::{ErasedAction, Widget, WidgetId, WidgetPod};
 //! use masonry::dpi::LogicalSize;
 //! use masonry::theme::default_property_set;
-//! use masonry_winit::app::{AppDriver, DriverCtx, NewWindow, WindowId};
+//! use masonry_winit::{AppDriver, DriverCtx, NewWindow, WindowId};
 //! use masonry_winit::winit::window::Window;
 //!
 //! struct Driver {
@@ -53,10 +53,10 @@
 //!         // ...
 //!     };
 //!     # return;
-//!     masonry_winit::app::run(
+//!     masonry_winit::run(
 //!         vec![NewWindow::new(
 //!             window_attributes,
-//!             NewWidget::new(main_widget).erased(),
+//!             main_widget.prepare().erased(),
 //!         )],
 //!         driver,
 //!         default_property_set(),
@@ -83,28 +83,20 @@ mod app_driver;
 #[cfg(target_os = "linux")]
 mod clipboard;
 mod convert_winit_event;
-mod event_loop_runner;
 mod external_images;
+mod masonry_app;
 #[cfg(feature = "softbuffer_fallback")]
 mod software_presenter;
 mod vello_util;
 mod window;
+mod winit_types;
+
+pub use crate::app_driver::*;
+pub use crate::external_images::ExternalImages;
+pub use crate::masonry_app::*;
+pub use crate::window::*;
+pub use crate::winit_types::*;
+
+pub(crate) use crate::convert_winit_event::*;
 
 pub use winit;
-
-/// Types needed for running a Masonry app.
-pub mod app {
-    pub use super::app_driver::{AppDriver, DriverCtx, WgpuContext, WgpuLimits};
-    pub use super::event_loop_runner::{
-        EventLoop, EventLoopBuilder, EventLoopProxy, MasonryState, MasonryUserEvent, run_with,
-    };
-    pub use super::external_images::{ExternalImageRequest, ExternalImages};
-    pub use super::window::{NewWindow, Window, WindowId};
-
-    #[cfg(feature = "imaging_vello")]
-    pub use super::event_loop_runner::run;
-
-    pub(crate) use super::convert_winit_event::{
-        masonry_resize_direction_to_winit, winit_ime_to_masonry,
-    };
-}

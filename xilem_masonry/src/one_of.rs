@@ -383,7 +383,7 @@ mod tests {
 
     use crate::core::one_of::Either;
     use crate::test_util::mount;
-    use crate::view::{FlexExt as _, Label, flex_col, flex_row, label};
+    use crate::views::{FlexExt as _, Label, flex_col, flex_row, label};
 
     #[test]
     fn a_chosen_child_aligns_by_its_baselines_as_it_would_alone() {

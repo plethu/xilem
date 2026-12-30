@@ -10,22 +10,20 @@
 
 use masonry::accesskit::{Node, Role};
 use masonry::core::{
-    AccessCtx, AccessEvent, ChildrenIds, ErasedAction, EventCtx, LayoutCtx, MeasureCtx, NewWidget,
-    NoAction, PaintCtx, PointerEvent, PropertiesMut, PropertiesRef, RegisterCtx, TextEvent, Widget,
-    WidgetId,
+    AccessCtx, AccessEvent, ChildrenIds, ErasedAction, EventCtx, LayoutCtx, MeasureCtx, NoAction,
+    PaintCtx, PointerEvent, PropertiesMut, PropertiesRef, RegisterCtx, TextEvent, Widget, WidgetId,
 };
 use masonry::imaging::Painter;
 use masonry::kurbo::{Affine, Axis, BezPath, Point, Rect, Size, Stroke};
 use masonry::layout::{AsUnit, LenReq, Length};
 use masonry::parley::FontFamilyName;
 use masonry::parley::style::{FontFamily, GenericFamily, StyleProperty};
-use masonry::peniko::{Color, ImageBrush, ImageFormat};
-use masonry::peniko::{ImageAlphaType, ImageData};
+use masonry::peniko::{Color, ImageAlphaType, ImageBrush, ImageData, ImageFormat};
 use masonry::properties::ObjectFit;
 use masonry::theme::default_property_set;
 use masonry::{TextAlign, TextAlignOptions, palette};
-use masonry_winit::app::{AppDriver, DriverCtx, NewWindow, WindowId};
 use masonry_winit::winit::window::Window;
+use masonry_winit::{AppDriver, DriverCtx, NewWindow, WindowId};
 use tracing::{Span, trace_span};
 
 struct Driver;
@@ -198,10 +196,10 @@ fn main() {
     let my_string = "Masonry + Vello".to_string();
     let window_attributes = Window::default_attributes().with_title("Fancy colors");
 
-    masonry_winit::app::run(
+    masonry_winit::run(
         vec![NewWindow::new(
             window_attributes,
-            NewWidget::new(CustomWidget(my_string)).erased(),
+            CustomWidget(my_string).prepare().erased(),
         )],
         Driver,
         default_property_set(),
@@ -241,7 +239,7 @@ mod tests {
 
         let mut harness = TestHarness::create_with(
             default_property_set(),
-            NewWidget::new(CustomWidget(my_string)),
+            CustomWidget(my_string).prepare(),
             test_params,
         );
         assert_render_snapshot!(harness, "example_custom_widget_initial");

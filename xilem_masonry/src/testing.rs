@@ -69,7 +69,7 @@ impl RawProxy for QueueProxy {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let Some(messages) = messages.as_mut() else {
-            return Err(ProxyError::DriverFinished(message));
+            return Err(ProxyError::DriverFinished);
         };
         messages.push_back((path, message));
         self.0.sent.notify_all();
@@ -107,7 +107,7 @@ fn accessible_name(node: &NodeRef<'_>) -> Option<String> {
 /// # use xilem_masonry as xilem;
 /// use xilem::masonry::accesskit::Role;
 /// use xilem::testing::{Query, ViewHarness};
-/// use xilem::view::{button, flex_col, label};
+/// use xilem::views::{button, flex_col, label};
 ///
 /// fn starting_with(prefix: &str) -> Query<'_> {
 ///     Query::new().name_matching(move |name| name.starts_with(prefix))
@@ -269,7 +269,7 @@ impl Debug for Query<'_> {
 /// ```
 /// # use xilem_masonry as xilem;
 /// use xilem::testing::ViewHarness;
-/// use xilem::view::{button, label};
+/// use xilem::views::{button, label};
 ///
 /// let mut mounted = ViewHarness::new(0_u32, |count: &mut u32| {
 ///     button(label(format!("Pressed {count} times")), |count: &mut u32| *count += 1)
@@ -701,14 +701,15 @@ mod tests {
 
     use super::{NODES_WALKED, Query, ViewHarness};
     use crate::accessibility::Accessibility as _;
-    use crate::core::{MessageCtx, MessageResult, Mut, View, ViewMarker, fork};
+    use crate::core::views::fork;
+    use crate::core::{MessageCtx, MessageResult, Mut, View, ViewMarker};
     use crate::{Pod, ViewCtx};
     use masonry::accesskit::{Action, ActionRequest, Role, TreeId};
     use masonry::core::ChildrenIds;
     use masonry::testing::ModularWidget;
     use masonry::widgets::{self, InsertNewline};
 
-    use crate::view::{button, flex_col, label, task, text_input, virtual_scroll};
+    use crate::views::{button, flex_col, label, task, text_input, virtual_scroll};
 
     #[test]
     fn a_settle_reports_what_its_input_caused() {

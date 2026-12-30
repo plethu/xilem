@@ -26,8 +26,8 @@ use masonry::properties::types::CrossAxisAlignment;
 use masonry::properties::{Background, BorderColor, BorderWidth, Gap, Padding};
 use masonry::theme::default_property_set;
 use masonry::widgets::{Button, ButtonPress, Flex, Grid, GridParams, Label};
-use masonry_winit::app::{AppDriver, DriverCtx, NewWindow, WindowId};
 use masonry_winit::winit::window::Window;
+use masonry_winit::{AppDriver, DriverCtx, NewWindow, WindowId};
 
 #[derive(Clone)]
 struct CalcState {
@@ -210,7 +210,7 @@ fn op_button_with_label(op: char, label: String) -> NewWidget<Button> {
             .with_style(StyleProperty::FontSize(24.))
             .prepare(),
     );
-    let mut button = NewWidget::new(button).with_props(CalcAction::Op(op));
+    let mut button = button.prepare().with_props(CalcAction::Op(op));
     button.classes.insert("op_button".to_string());
 
     button
@@ -227,7 +227,7 @@ fn digit_button(digit: u8) -> NewWidget<Button> {
             .prepare(),
     );
 
-    let mut button = NewWidget::new(button).with_props(CalcAction::Digit(digit));
+    let mut button = button.prepare().with_props(CalcAction::Digit(digit));
     button.classes.insert("digit_button".to_string());
 
     button
@@ -273,7 +273,7 @@ pub fn build_calc() -> NewWidget<impl Widget> {
         .with(op_button('.'), GridParams::pos(2, 5))
         .with(op_button('=').with_tag(BTN_EQUALS), GridParams::pos(3, 5));
 
-    NewWidget::new(root_widget).with_props(
+    root_widget.prepare().with_props(
         PropertySet::new()
             .with(Background::Color(AlphaColor::from_str("#794869").unwrap()))
             .with(Padding::all(2.px()))
@@ -331,7 +331,7 @@ fn main() {
 
     let calc_state = CalcState::new();
 
-    masonry_winit::app::run(
+    masonry_winit::run(
         vec![NewWindow::new_with_id(
             calc_state.window_id,
             window_attributes,

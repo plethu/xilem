@@ -25,16 +25,19 @@ use megalodon::entities::{Context, Instance, Status};
 use megalodon::error::{Kind, OwnError};
 use megalodon::{Megalodon, mastodon};
 use xilem::core::one_of::{Either, OneOf, OneOf3, OneOf6};
-use xilem::core::{NoElement, View, fork, lens, map_action, map_state};
+use xilem::core::views::{fork, lens, map_action, map_state};
+use xilem::core::{NoElement, View};
 use xilem::masonry::layout::AsUnit;
-use xilem::style::Style;
+use xilem::style::{Style, TextAlign};
 use xilem::tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
-use xilem::view::{
+use xilem::views::{
     CrossAxisAlignment, FlexExt, MainAxisAlignment, flex_col, flex_row, label, prose, sized_box,
     spinner, split, task_raw, text_button, text_input, worker_raw,
 };
 use xilem::winit::error::EventLoopError;
-use xilem::{EventLoopBuilder, ViewCtx, WidgetView, WindowOptions, Xilem, tokio};
+use xilem::{
+    EventLoopBuilder, ViewCtx, WidgetView, WindowOptions, XilemApp, XilemAppParams, tokio,
+};
 
 mod actions;
 mod avatars;
@@ -65,12 +68,12 @@ type Mastodon = Arc<mastodon::Mastodon>;
 
 /// Execute the app in the given winit event loop.
 pub fn run(event_loop: EventLoopBuilder) -> Result<(), EventLoopError> {
-    Xilem::new_simple(
+    let params = XilemAppParams::new(
         MainState::Selecting,
         select_app,
         WindowOptions::new("Placehero: A placeholder named Mastodon client"),
-    )
-    .run_in(event_loop)
+    );
+    XilemApp::run(params, event_loop)
 }
 
 /// We are developing a version of Placehero which supports login.
@@ -90,7 +93,7 @@ fn select_app(state: &mut MainState) -> impl WidgetView<MainState> + use<> {
             flex_col((
                 prose("Welcome to Placehero. This is an example of the Xilem GUI framework, which is a Mastodon client.\n\
                     We currently have decent support for browsing anonymously, and are currently developing our logged-in support in parallel to avoid regressions.")
-                    .text_alignment(xilem::TextAlign::Center)
+                    .text_alignment(TextAlign::Center)
                     .flex(CrossAxisAlignment::Center),
                 flex_row((
                     text_button("Browse Anonymously", |state: &mut MainState| {

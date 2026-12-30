@@ -77,7 +77,7 @@ use masonry::peniko::color::AlphaColor;
 use masonry::properties::Padding;
 use masonry::theme::default_property_set;
 use masonry::widgets::{Button, ButtonPress, Flex, Label, Portal, TextAction, TextArea, TextInput};
-use masonry_winit::app::{AppDriver, DriverCtx, NewWindow, WindowId};
+use masonry_winit::{AppDriver, DriverCtx, NewWindow, WindowId};
 use masonry_winit::winit::window::Window;
 
 const TEXT_INPUT_TAG: WidgetTag<TextInput> = WidgetTag::named("text-input");
@@ -125,20 +125,20 @@ impl AppDriver for Driver {
 
 /// Return initial to-do-list without items.
 pub fn make_widget_tree() -> NewWidget<impl Widget> {
-    let text_input = NewWidget::new(
-        TextInput::new("").with_placeholder("ex: 'Do the dishes', 'File my taxes', ..."),
-    )
-    .with_tag(TEXT_INPUT_TAG);
-    let button = NewWidget::new(Button::with_text("Add task"));
+    let text_input = TextInput::new("").with_placeholder("ex: 'Do the dishes', 'File my taxes', ...")
+        .prepare()
+        .with_tag(TEXT_INPUT_TAG);
+    let button = Button::with_text("Add task").prepare();
 
     let list = Flex::column()
         .with_fixed(
-            NewWidget::new(Flex::row().with(text_input, 1.0).with_fixed(button))
+            Flex::row().with(text_input, 1.0).with_fixed(button)
+                .prepare()
                 .with_props(PropertySet::new().with(Padding::all(WIDGET_SPACING))),
         )
         .with_fixed_spacer(WIDGET_SPACING);
 
-    NewWidget::new(Portal::new(NewWidget::new(list).with_tag(LIST_TAG)))
+    Portal::new(list.prepare().with_tag(LIST_TAG)).prepare()
 }
 
 fn main() {
@@ -152,7 +152,7 @@ fn main() {
         window_id: WindowId::next(),
     };
 
-    masonry_winit::app::run(
+    masonry_winit::run(
         vec![
             NewWindow::new_with_id(
                 driver.window_id,

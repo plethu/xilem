@@ -29,8 +29,8 @@
 //!
 //! ```rust,no_run
 //! use winit::error::EventLoopError;
-//! use xilem::view::{text_button, flex_col, label};
-//! use xilem::{EventLoop, WindowOptions, WidgetView, Xilem};
+//! use xilem::views::{text_button, flex_col, label};
+//! use xilem::{EventLoop, WindowOptions, WidgetView, XilemApp, XilemAppParams};
 //!
 //! struct Counter(i32);
 //!
@@ -42,8 +42,9 @@
 //! }
 //!
 //! fn main() -> Result<(), EventLoopError> {
-//!     let app = Xilem::new_simple(Counter(0), app_logic, WindowOptions::new("Counter app"));
-//!     app.run_in(EventLoop::with_user_event())?;
+//!     let params =
+//!         XilemAppParams::new(Counter(0), app_logic, WindowOptions::new("Counter app"));
+//!     XilemApp::run(params, EventLoop::with_user_event())?;
 //!     Ok(())
 //! }
 //! ```
@@ -69,24 +70,24 @@
 //!
 //! The primitives your `Xilem` app’s view tree will generally be constructed from:
 //!
-//! * [`flex`][crate::view::flex]: defines how items will be arranged in a row or column
-//! * [`grid`][crate::view::grid]: divides a window into regions and defines the relationship
+//! * [`flex`][crate::views::flex]: defines how items will be arranged in a row or column
+//! * [`grid`][crate::views::grid]: divides a window into regions and defines the relationship
 //!   between inner elements in terms of size and position
-//! * [`sized_box`][crate::view::sized_box]: forces its child to have a specific width and/or height
-//! * [`split`][crate::view::split]: contains two views splitting the area either vertically or horizontally which can be resized.
-//! * [`button`][crate::view::button]: basic button element
-//! * [`image`][crate::view::image]: displays a bitmap image
-//! * [`portal`][crate::view::portal]: a scrollable region
-//! * [`progress_bar`][crate::view::progress_bar]: progress bar element
-//! * [`prose`][crate::view::prose]: displays immutable, selectable text
-//! * [`text_input`][crate::view::text_input]: allows text to be edited by the user
-//! * [`task`][crate::view::task]: launch an async task which will run until the view is no longer in the tree
-//! * [`zstack`][crate::view::zstack]: an element that lays out its children on top of each other
+//! * [`sized_box`][crate::views::sized_box]: forces its child to have a specific width and/or height
+//! * [`split`][crate::views::split]: contains two views splitting the area either vertically or horizontally which can be resized.
+//! * [`button`][crate::views::button]: basic button element
+//! * [`image`][crate::views::image]: displays a bitmap image
+//! * [`portal`][crate::views::portal]: a scrollable region
+//! * [`progress_bar`][crate::views::progress_bar]: progress bar element
+//! * [`prose`][crate::views::prose]: displays immutable, selectable text
+//! * [`text_input`][crate::views::text_input]: allows text to be edited by the user
+//! * [`task`][crate::views::task]: launch an async task which will run until the view is no longer in the tree
+//! * [`zstack`][crate::views::zstack]: an element that lays out its children on top of each other
 //!
 //! You should also expect to use the adapters from Xilem Core, including:
 //!
-//! * [`lens`][crate::core::lens]: an adapter for using a component from a field of the current state.
-//! * [`memoize`][crate::core::memoize]: allows you to avoid recreating views you know won't have changed, based on a key.
+//! * [`lens`][crate::core::views::lens]: an adapter for using a component from a field of the current state.
+//! * [`memoize`][crate::core::views::memoize]: allows you to avoid recreating views you know won't have changed, based on a key.
 //!
 //! # Precise Capturing
 //!
@@ -99,7 +100,7 @@
 //! # use xilem::WidgetView;
 //! fn app_logic(data: &mut EmojiPagination) -> impl WidgetView<EmojiPagination> + use<> {
 //!    // ...
-//!    # xilem::view::label("Not meaningful!")
+//!    # xilem::views::label("Not meaningful!")
 //! }
 //! ```
 //!
@@ -146,45 +147,41 @@
 )]
 
 pub use masonry;
+pub use masonry::accesskit;
+pub use masonry::app;
 pub use masonry::dpi;
+pub use masonry::imaging;
+pub use masonry::kurbo;
+pub use masonry::layout;
 pub use masonry::palette;
-pub use masonry::{kurbo, peniko};
+pub use masonry::parley;
+pub use masonry::peniko;
+pub use masonry::ui_events;
+
 pub use tokio;
 pub use winit;
+
+pub use masonry_winit::{
+    EventLoop, EventLoopBuilder, ExternalImages, MasonryApp, MasonryAppParams, WgpuContext,
+    WgpuLimits, WindowId,
+};
 pub use xilem_core as core;
 pub use xilem_masonry::accessibility;
 pub use xilem_masonry::style;
 #[cfg(feature = "testing")]
 pub use xilem_masonry::testing;
-pub use xilem_masonry::view;
-
-pub use masonry::parley::Alignment as TextAlign;
-pub use masonry::parley::style::FontWeight;
-pub use masonry::peniko::{Blob, Color, ImageBrush, ImageFormat};
-pub use masonry::widgets::InsertNewline;
-pub use masonry_winit::app::{
-    EventLoop, EventLoopBuilder, ExternalImages, MasonryState, WgpuContext, WgpuLimits, WindowId,
-};
-
+pub use xilem_masonry::views;
 pub use xilem_masonry::{
     AnyWidgetView, InitialRootWidget, MasonryRoot, Pod, ViewCtx, WidgetView, WidgetViewSequence,
 };
 
-mod app;
-mod driver;
+mod proxy;
 mod window_options;
 mod window_view;
+mod xilem_app;
+mod xilem_app_params;
 
-pub use app::{AppState, ExitOnClose, Xilem};
-pub use driver::{MasonryDriver, async_action};
-pub use window_options::WindowOptions;
-pub use window_view::{PodWindow, WindowView, window};
-
-#[cfg(windows)]
-pub use window_options::WindowOptionsExtWindows;
-
-#[cfg(target_os = "macos")]
-pub use window_options::WindowOptionsExtMacOS;
-
-#[cfg(target_os = "linux")]
-pub use window_options::WindowOptionsExtLinux;
+pub use self::window_options::*;
+pub use self::window_view::*;
+pub use self::xilem_app::*;
+pub use self::xilem_app_params::*;

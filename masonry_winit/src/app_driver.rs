@@ -7,23 +7,23 @@ use masonry_core::app::RenderRoot;
 use masonry_core::core::{ErasedAction, TextEvent, WidgetId};
 use winit::event_loop::ActiveEventLoop;
 
-use crate::app::MasonryState;
-use crate::external_images::ExternalImages;
 use crate::window::{NewWindow, Window, WindowId};
+use crate::{ExternalImages, MasonryAppInner};
 
 /// Context for the [`AppDriver`] trait.
 #[derive(Debug)]
 pub struct DriverCtx<'a> {
-    state: &'a mut MasonryState,
+    state: &'a mut MasonryAppInner,
     event_loop: &'a ActiveEventLoop,
 }
 
 impl<'a> DriverCtx<'a> {
-    pub(crate) fn new(state: &'a mut MasonryState, event_loop: &'a ActiveEventLoop) -> Self {
+    pub(crate) fn new(state: &'a mut MasonryAppInner, event_loop: &'a ActiveEventLoop) -> Self {
         Self { state, event_loop }
     }
 }
 
+// TODO - Inline into AppDriver::on_wgpu_ready
 /// Access to Masonry's WGPU device state.
 ///
 /// This is provided via [`AppDriver::on_wgpu_ready`] so applications can create GPU resources
@@ -38,10 +38,11 @@ pub struct WgpuContext<'a> {
     pub device: &'a wgpu::Device,
     /// The shared WGPU queue.
     pub queue: &'a wgpu::Queue,
-    /// Binds the app's own textures, made on `device`, to images widgets paint.
+    /// Binds the app's own textures, made on this device, to images widgets paint.
     pub external_images: ExternalImages,
 }
 
+// TODO - Move to other file or remove.
 /// Strategy for selecting `wgpu::Limits` when requesting the WGPU device.
 #[derive(Clone, Debug, Default)]
 pub enum WgpuLimits {
@@ -56,7 +57,7 @@ pub enum WgpuLimits {
 
 /// A trait for defining how your app interacts with the Masonry widget tree.
 ///
-/// When launching your app with [`crate::app::run`], you need to provide
+/// When launching your app with [`crate::run`], you need to provide
 /// a type that implements this trait.
 #[expect(unused_variables, reason = "Default impls doesn't use arguments")]
 pub trait AppDriver {
@@ -72,18 +73,11 @@ pub trait AppDriver {
         action: ErasedAction,
     );
 
-    /// A hook which will be executed for async actions sent outside the widget tree.
+    /// A hook which will be executed after a wake up is requested by a proxy.
     ///
-    /// This is called when the winit event loop gets a [`MasonryUserEvent::AsyncAction`] event.
-    ///
-    /// [`MasonryUserEvent::AsyncAction`]: crate::app::MasonryUserEvent::AsyncAction
-    fn on_async_action(
-        &mut self,
-        window_id: WindowId,
-        ctx: &mut DriverCtx<'_>,
-        action: ErasedAction,
-    ) {
-    }
+    /// This is called when the winit event loop gets a
+    /// [`MasonryUserEvent::WakeUp`](crate::MasonryUserEvent::WakeUp) event.
+    fn on_wake_up(&mut self, ctx: &mut DriverCtx<'_>) {}
 
     /// A hook which will be executed for text events that aren't handled by a widget.
     fn on_root_text_event(
@@ -94,24 +88,18 @@ pub trait AppDriver {
     ) {
     }
 
-    /// A hook which will be executed when the application starts, to allow initial configuration of the `MasonryState`.
-    ///
-    /// Use cases include loading fonts.
-    ///
-    /// There are circumstances under which this will be called multiple times during the lifecycle of your app.
-    /// This is not intended to be the behaviour of Masonry Winit long-term, but this method should currently
-    /// not assume it will only be called once (but should feel free to waste work if it is called multiple times,
-    /// for example, as the mentioned circumstances are very rare).
-    // TODO: Turn into something like on window created, or split into two.
-    fn on_start(&mut self, state: &mut MasonryState) {}
-
-    /// A hook called when a user has requested to close a window.
-    fn on_close_requested(&mut self, window_id: WindowId, ctx: &mut DriverCtx<'_>) {
-        ctx.exit();
-    }
-
     /// Called when Masonry has created its WGPU device.
     fn on_wgpu_ready(&mut self, _wgpu: &WgpuContext<'_>) {}
+
+    /// A hook called after [`Self::on_wgpu_ready()`], the first time at least one window is opened by Winit.
+    fn on_first_windows_created(&mut self, window_ids: Vec<WindowId>, ctx: &mut DriverCtx<'_>) {}
+
+    // TODO - Add on_window_created
+
+    /// A hook called when a user has requested to close a window.
+    fn on_close_window_requested(&mut self, window_id: WindowId, ctx: &mut DriverCtx<'_>) {
+        ctx.exit();
+    }
 }
 
 impl DriverCtx<'_> {
@@ -141,6 +129,7 @@ impl DriverCtx<'_> {
     ///
     /// Panics if the window id is already used by another window.
     pub fn create_window(&mut self, new_window: NewWindow) {
+        // TODO - Defer calling this method.
         self.state.create_window(self.event_loop, new_window);
     }
 

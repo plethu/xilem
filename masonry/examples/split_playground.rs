@@ -8,6 +8,8 @@
 //! - Clicking the divider, then using arrow keys (Shift = bigger step).
 //! - Home/End to jump to the min/max allowed positions.
 
+// TODO - Move example to gallery
+
 // On Windows platform, don't show a console when opening the app.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
@@ -16,8 +18,8 @@ use masonry::dpi::LogicalSize;
 use masonry::layout::{AsUnit, Length};
 use masonry::theme::default_property_set;
 use masonry::widgets::{Button, ButtonPress, Flex, Label, Split, SplitPoint};
-use masonry_winit::app::{AppDriver, DriverCtx, NewWindow, WindowId};
 use masonry_winit::winit::window::Window;
+use masonry_winit::{AppDriver, DriverCtx, NewWindow, WindowId};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum SplitPointMode {
@@ -94,15 +96,24 @@ fn make_widget_tree() -> NewWidget<impl masonry::core::Widget> {
     const SPACING: Length = Length::const_px(8.0);
 
     let controls = Flex::row()
-        .with_fixed(NewWidget::new(Button::with_text("Fraction")).with_tag(FRACTION_BTN))
+        .with_fixed(
+            Button::with_text("Fraction")
+                .prepare()
+                .with_tag(FRACTION_BTN),
+        )
         .with_fixed_spacer(SPACING)
-        .with_fixed(NewWidget::new(Button::with_text("From start")).with_tag(START_BTN))
+        .with_fixed(
+            Button::with_text("From start")
+                .prepare()
+                .with_tag(START_BTN),
+        )
         .with_fixed_spacer(SPACING)
-        .with_fixed(NewWidget::new(Button::with_text("From end")).with_tag(END_BTN));
+        .with_fixed(Button::with_text("From end").prepare().with_tag(END_BTN));
 
-    let status = NewWidget::new(Label::new(
+    let status = Label::new(
         "Click the divider, then use arrow keys (Shift = bigger step), Home/End to jump.",
-    ))
+    )
+    .prepare()
     .with_tag(STATUS_TAG);
 
     let left = Flex::column()
@@ -121,21 +132,19 @@ fn make_widget_tree() -> NewWidget<impl masonry::core::Widget> {
         )
         .with_fixed(Label::new("Try switching split-point modes.").prepare());
 
-    let split = NewWidget::new(
-        Split::new(NewWidget::new(left), NewWidget::new(right))
-            .min_lengths(80.px(), 80.px())
-            .min_bar_area(12.px()),
-    )
-    .with_tag(SPLIT_TAG);
+    let split = Split::new(left.prepare(), right.prepare())
+        .min_lengths(80.px(), 80.px())
+        .min_bar_area(12.px())
+        .prepare()
+        .with_tag(SPLIT_TAG);
 
-    NewWidget::new(
-        Flex::column()
-            .with_fixed(controls.prepare())
-            .with_fixed_spacer(SPACING)
-            .with_fixed(status)
-            .with_fixed_spacer(SPACING)
-            .with(split, 1.0),
-    )
+    Flex::column()
+        .with_fixed(controls.prepare())
+        .with_fixed_spacer(SPACING)
+        .with_fixed(status)
+        .with_fixed_spacer(SPACING)
+        .with(split, 1.0)
+        .prepare()
 }
 
 fn main() {
@@ -150,7 +159,7 @@ fn main() {
         mode: SplitPointMode::Fraction,
     };
 
-    masonry_winit::app::run(
+    masonry_winit::run(
         vec![NewWindow::new_with_id(
             driver.window_id,
             window_attributes,
