@@ -527,9 +527,8 @@ pub trait Widget: AsDynWidget + Any {
     ///
     /// [`RenderRoot::covers`](crate::app::RenderRoot::covers) calls this for widgets that
     /// accept pointer interaction. `pos` is in content-box coordinates and lies within
-    /// the widget's border box and every applicable clip, including the widget's own.
-    /// The query uses this clip for all coverage, even though pre- and post-paint may draw
-    /// outside it.
+    /// the widget's border box and all ancestor clips. As in painting, the widget's own
+    /// clip limits its children but leaves its background and border visible.
     ///
     /// By default, a focusable widget covers its full border box. Other widgets cover
     /// their visible background and border, following the rounded fill and snapped stroke
@@ -538,7 +537,8 @@ pub trait Widget: AsDynWidget + Any {
     /// across its fill, without sampling individual points.
     ///
     /// Override this to include custom drawing, outlines, or shadows within the border box,
-    /// or to make a decorative scrim pass through. Use [`QueryCtx::get_prop`] for resolved
+    /// or to make a decorative scrim pass through. For geometry drawn in [`Self::paint`],
+    /// check [`QueryCtx::clip_path`] in the override. Use [`QueryCtx::get_prop`] for resolved
     /// styling and [`default_widget_coverage`] to reuse the standard coverage. The hook
     /// reports only this widget's coverage and runs on each query that reaches it.
     fn covers(&self, ctx: &QueryCtx<'_>, pos: Point) -> bool {

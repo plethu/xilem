@@ -19,7 +19,7 @@ use crate::layout::{AsUnit, LenReq, Length, UnitPoint};
 use crate::peniko::Color;
 use crate::properties::types::Gradient;
 use crate::properties::{Background, BorderColor, BorderWidth, CornerRadius, Dimensions, Padding};
-use crate::widgets::{Align, Button, IndexedStack, SizedBox};
+use crate::widgets::{Align, Button, IndexedStack, SizedBox, TextInput};
 
 fn square(side: i32) -> NewWidget<SizedBox> {
     SizedBox::empty().size(side.px(), side.px()).prepare()
@@ -126,6 +126,30 @@ fn border_coverage_leaves_the_interior_and_rounded_corners_open() {
 }
 
 #[test]
+fn a_clipped_text_field_covers_its_visible_border_and_padding() {
+    let field = TextInput::new("").with_clip(true).prepare().with_props((
+        Background::Color(Color::BLACK),
+        BorderWidth::all(4.px()),
+        BorderColor::new(Color::WHITE),
+        Padding::all(6.px()),
+    ));
+    let mut harness = TestHarness::create_with_size(DefaultProperties::new(), field, (100, 48));
+    let image = harness.render();
+    if super::has_pixels() {
+        assert_eq!(image.get_pixel(2, 24).0, [255, 255, 255, 255]);
+        assert_eq!(image.get_pixel(7, 24).0, [0, 0, 0, 255]);
+    }
+    let root = harness.render_root();
+    for x in [2.5, 7.5] {
+        let point = Point::new(x, 24.5);
+        let field = root.get_subwindow_root(0);
+        let ctx = field.ctx();
+        assert!(!ctx.clip_path().unwrap().contains(ctx.to_local(point)));
+        assert!(root.covers(point), "{point:?}");
+    }
+}
+
+#[test]
 fn clip_and_transform_are_checked_in_widget_space() {
     let child = square(40).with_props(Background::Color(Color::BLACK));
     let clip = Rect::new(0.0, 0.0, 20.0, 40.0);
@@ -217,7 +241,10 @@ impl Widget for Canvas {
         40.px()
     }
 
-    fn layout(&mut self, _: &mut LayoutCtx<'_>, _: &PropertiesRef<'_>, _: Size) {}
+    fn layout(&mut self, ctx: &mut LayoutCtx<'_>, _: &PropertiesRef<'_>, size: Size) {
+        // Only the left half of the painted circle is visible.
+        ctx.set_clip_path(Rect::new(0.0, 0.0, size.width / 2.0, size.height));
+    }
 
     fn paint(&mut self, ctx: &mut PaintCtx<'_>, _: &PropertiesRef<'_>, painter: &mut Painter<'_>) {
         painter
@@ -226,7 +253,9 @@ impl Widget for Canvas {
     }
 
     fn covers(&self, ctx: &QueryCtx<'_>, pos: Point) -> bool {
-        self.radius > 0.0 && self.circle(ctx.content_box()).contains(pos)
+        self.radius > 0.0
+            && ctx.clip_path().is_none_or(|clip| clip.contains(pos))
+            && self.circle(ctx.content_box()).contains(pos)
     }
 
     fn accessibility_role(&self) -> Role {
@@ -265,15 +294,16 @@ fn custom_canvas_and_scrim_cover_independently_in_subwindows() {
         Point::ORIGIN,
     );
     assert!(root.covers(Point::new(10.0, 10.0)));
-    assert!(root.covers(Point::new(60.0, 20.0)));
+    assert!(root.covers(Point::new(57.0, 20.0)));
+    assert!(!root.covers(Point::new(63.0, 20.0)));
     assert!(!root.covers(Point::new(45.0, 5.0)));
     assert!(!root.covers(Point::new(100.0, 20.0)));
 
     root.reposition_subwindow(canvas, Point::new(60.0, 40.0));
-    assert!(!root.covers(Point::new(60.0, 20.0)));
-    assert!(root.covers(Point::new(80.0, 60.0)));
+    assert!(!root.covers(Point::new(57.0, 20.0)));
+    assert!(root.covers(Point::new(77.0, 60.0)));
     root.remove_subwindow(canvas);
-    assert!(!root.covers(Point::new(80.0, 60.0)));
+    assert!(!root.covers(Point::new(77.0, 60.0)));
 }
 
 #[test]

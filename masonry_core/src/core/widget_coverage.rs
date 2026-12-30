@@ -11,17 +11,11 @@ pub(crate) fn subtree_covers(widget: WidgetRef<'_, dyn Widget>, pos: Point) -> b
         return false;
     }
 
-    let local_pos = if let Some(clip) = ctx.clip_path() {
-        let point = ctx.to_local(pos);
-        if !clip.contains(point) {
-            return false;
-        }
-        Some(point)
-    } else {
-        None
-    };
-
+    let local_pos = ctx.to_local(pos);
+    // The content clip masks descendants, but the widget's own background
+    // and border are painted before the clip is pushed.
     if ctx.propagates_pointer_interaction()
+        && ctx.clip_path().is_none_or(|clip| clip.contains(local_pos))
         && widget
             .children_ids()
             .iter()
@@ -31,17 +25,15 @@ pub(crate) fn subtree_covers(widget: WidgetRef<'_, dyn Widget>, pos: Point) -> b
         return true;
     }
 
-    if !ctx.accepts_pointer_interaction() {
-        return false;
-    }
-    let local_pos = local_pos.unwrap_or_else(|| ctx.to_local(pos));
-    ctx.border_box().contains(local_pos) && widget.covers(&ctx, local_pos)
+    ctx.accepts_pointer_interaction()
+        && ctx.border_box().contains(local_pos)
+        && widget.covers(&ctx, local_pos)
 }
 
 /// Returns the standard coverage used by [`Widget::covers`].
 ///
 /// Use this from an override to combine custom drawing with styled coverage. The point is
-/// in content-box coordinates and the caller has checked the widget's bounds and clips.
+/// in content-box coordinates and the caller has checked the border box and ancestor clips.
 pub fn default_widget_coverage(ctx: &QueryCtx<'_>, pos: Point) -> bool {
     if ctx.accepts_focus() {
         return true;
