@@ -118,10 +118,12 @@ impl Widget for DisclosureButton {
                 if event.state.is_down() {
                     self.key_armed = true;
                     ctx.set_active(true);
+                    ctx.set_handled();
                 } else if std::mem::take(&mut self.key_armed) {
                     ctx.set_active(false);
                     self.switch_disclosed_state();
                     ctx.request_layout();
+                    ctx.set_handled();
 
                     // TODO: Submit actions?
                 }

@@ -183,9 +183,11 @@ impl Widget for Selector {
                 if event.state.is_down() {
                     self.key_armed = true;
                     ctx.set_active(true);
+                    ctx.set_handled();
                 } else if std::mem::take(&mut self.key_armed) {
                     ctx.set_active(false);
                     self.toggle_selector_subwindow(ctx);
+                    ctx.set_handled();
                 }
                 // TODO - On arrow key, change selected_item
             }

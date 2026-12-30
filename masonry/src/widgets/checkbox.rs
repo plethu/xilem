@@ -135,9 +135,11 @@ impl Widget for Checkbox {
                 if event.state.is_down() {
                     self.key_armed = true;
                     ctx.set_active(true);
+                    ctx.set_handled();
                 } else if std::mem::take(&mut self.key_armed) {
                     ctx.set_active(false);
                     ctx.submit_action::<Self::Action>(CheckboxToggled(!self.checked));
+                    ctx.set_handled();
                 }
             }
             TextEvent::WindowFocusChange(false) => {

@@ -260,7 +260,11 @@ change it. From the end of its range a slider only lets the focus go to somethin
 otherwise has it stay.
 
 `VirtualScroll` handles its arrow keys and scroll actions only when they move it, along its own axis
-(#39), and `Slider`, `Split` and `StepInput` mark the keys they act on as handled (#32).
+(#39). Controls that act on keys (`Button`, `Checkbox`, `Switch`, `RadioButton`, `DisclosureButton`,
+`Selector`, `Slider`, `Split`, and `StepInput`) mark those keys as handled; `TextArea` also claims
+clipboard paste, dead and input-method keys, and all keys while composing while leaving Tab and
+unhandled chords free; and Tab / Shift-Tab are reported as handled only when something can take the
+focus (#32).
 
 Upstream has nothing on moving the focus by direction, and is likely to question a new `Widget`
 method. Without it the host has to know every widget that uses arrow keys.
