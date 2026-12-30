@@ -1,7 +1,10 @@
 // Copyright 2026 the Xilem Authors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::core::{FromDynWidget, PropertyStack, Selector, UsesProperty, Widget, WidgetTag};
+use crate::core::{
+    CollectionWidget, DefaultProperties, FromDynWidget, Property, PropertyStack, Selector,
+    UsesProperty, Widget, WidgetTag,
+};
 use crate::kurbo::Rect;
 use crate::layout::{AsUnit, Length};
 use crate::palette::css::{BLUE, GOLD, GRAY, LIGHT_BLUE};
@@ -238,4 +241,76 @@ fn a_collapse_panel_shows_the_color_that_its_line_is_given() {
     let shown = harness.render();
     harness.edit_root_widget(|mut panel| panel.ctx.request_render());
     assert!(shown == harness.render());
+}
+
+#[test]
+fn child_reached_from_parent_uses_child_default_properties() {
+    let mut default_properties = test_property_set();
+    default_properties.insert::<Flex, _>(BorderColor::new(BLUE));
+    default_properties.insert::<SizedBox, _>(BorderColor::new(GOLD));
+
+    let child_tag = WidgetTag::unique();
+    let child = SizedBox::empty().prepare().with_tag(child_tag);
+    let child_id = child.id();
+    let root = Flex::row().with_fixed(child).prepare();
+
+    let mut harness = TestHarness::create(default_properties, root);
+
+    {
+        let root_ref = harness.root_widget();
+        assert_eq!(root_ref.get_prop::<BorderColor>(), &BorderColor::new(BLUE));
+        assert_eq!(
+            harness.get_widget(child_tag).get_prop::<BorderColor>(),
+            &BorderColor::new(GOLD)
+        );
+
+        let children = root_ref.children();
+        assert_eq!(children.len(), 1);
+        assert_eq!(
+            children[0].get_prop::<BorderColor>(),
+            &BorderColor::new(GOLD)
+        );
+
+        let via_query_ctx = root_ref.ctx().get(child_id);
+        assert_eq!(
+            via_query_ctx.get_prop::<BorderColor>(),
+            &BorderColor::new(GOLD)
+        );
+    }
+
+    harness.edit_root_widget(|mut flex| {
+        let mut child_mut = Flex::get_mut(&mut flex, 0);
+        assert_eq!(child_mut.get_prop::<BorderColor>(), &BorderColor::new(GOLD));
+    });
+}
+
+#[test]
+fn child_without_default_does_not_inherit_parent_default_property() {
+    let mut default_properties = DefaultProperties::new();
+    default_properties.insert::<Flex, _>(BorderColor::new(BLUE));
+
+    let child = SizedBox::empty().prepare();
+    let child_id = child.id();
+    let root = Flex::row().with_fixed(child).prepare();
+
+    let mut harness = TestHarness::create(default_properties, root);
+
+    let root_ref = harness.root_widget();
+    assert_eq!(root_ref.get_prop::<BorderColor>(), &BorderColor::new(BLUE));
+    assert_eq!(
+        root_ref.children()[0].get_prop::<BorderColor>(),
+        BorderColor::static_default()
+    );
+    assert_eq!(
+        root_ref.ctx().get(child_id).get_prop::<BorderColor>(),
+        BorderColor::static_default()
+    );
+
+    harness.edit_root_widget(|mut flex| {
+        let mut child_mut = Flex::get_mut(&mut flex, 0);
+        assert_eq!(
+            child_mut.get_prop::<BorderColor>(),
+            BorderColor::static_default()
+        );
+    });
 }

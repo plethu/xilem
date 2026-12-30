@@ -351,3 +351,5 @@ an equivalent way to inspect a widget's accessible name.
 
 Removing a widget unregisters all of its `WidgetTag`s, including tags on removed descendants, so
 tags can be reused and `edit_widget_with_tag` reports the missing tag cleanly (#27).
+`QueryCtx::get`, `WidgetRef::children`, and `MutateCtx::get_mut` resolve default properties for
+the child's widget type rather than inheriting the parent's default map (#29).

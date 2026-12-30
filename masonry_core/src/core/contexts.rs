@@ -326,7 +326,10 @@ impl MutateCtx<'_> {
             widget_state: &mut node_mut.item.state,
             properties: PropertiesMut {
                 local: &mut node_mut.item.properties,
-                default_map: self.properties.default_map,
+                default_map: self
+                    .property_arena
+                    .default_properties
+                    .for_widget(child_type_id),
                 stack: child_stack,
                 class_set: &node_mut.item.class_set,
             },
@@ -392,7 +395,10 @@ impl<'w> QueryCtx<'w> {
             widget_state: &child_node.item.state,
             properties: PropertiesRef {
                 local: &child_node.item.properties,
-                default_map: self.properties.default_map,
+                default_map: self
+                    .property_arena
+                    .default_properties
+                    .for_widget(child_type_id),
                 stack: child_stack,
                 class_set: &child_node.item.class_set,
             },
