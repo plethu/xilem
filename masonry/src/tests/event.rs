@@ -758,3 +758,557 @@ fn downcast_untyped_action() {
         Some((ArbitraryAction, _))
     );
 }
+
+#[test]
+fn widgets_report_handled_keys() {
+    use crate::core::keyboard::{Code, KeyState, KeyboardEvent};
+    use crate::core::{Handled, NewWidget};
+    use crate::kurbo::Axis;
+    use crate::widgets::{
+        Checkbox, CollapsePanel, DisclosureButton, Label, Portal, RadioButton, RadioGroup,
+        Selector, Slider, Split, StepInput, Switch, VirtualScroll,
+    };
+
+    let space = Key::Character(" ".into());
+    let enter = Key::Named(NamedKey::Enter);
+    let unrelated = Key::Character("q".into());
+
+    // Helper for controls that arm on key down and activate on armed key up.
+    let check_press_control = |widget: NewWidget<dyn Widget>,
+                               tag_id_fn: fn(&TestHarness<RadioGroup>) -> WidgetId,
+                               accepted: &[Key],
+                               rejected: &[Key]| {
+        let root = RadioGroup::new(widget).prepare();
+        let mut harness = TestHarness::create_with_size(test_property_set(), root, (240, 120));
+        let target_id = tag_id_fn(&harness);
+        assert!(harness.render_root().focus_on(Some(target_id)));
+
+        for key in accepted {
+            // Unarmed key-up does nothing and is not handled.
+            assert_eq!(
+                harness.process_text_event(TextEvent::key_up(key.clone())),
+                Handled::No,
+                "unarmed key up for {key:?}"
+            );
+            assert!(harness.pop_root_text_event().is_some());
+
+            // Key down arms and is handled.
+            assert_eq!(
+                harness.process_text_event(TextEvent::key_down(key.clone())),
+                Handled::Yes,
+                "key down for {key:?}"
+            );
+            assert!(harness.pop_root_text_event().is_none());
+
+            // Armed key up activates and is handled.
+            assert_eq!(
+                harness.process_text_event(TextEvent::key_up(key.clone())),
+                Handled::Yes,
+                "armed key up for {key:?}"
+            );
+            assert!(harness.pop_root_text_event().is_none());
+
+            // Second key up is unarmed and not handled.
+            assert_eq!(
+                harness.process_text_event(TextEvent::key_up(key.clone())),
+                Handled::No,
+                "second key up for {key:?}"
+            );
+            assert!(harness.pop_root_text_event().is_some());
+        }
+
+        for key in rejected {
+            assert_eq!(
+                harness.process_text_event(TextEvent::key_down(key.clone())),
+                Handled::No,
+                "rejected key down for {key:?}"
+            );
+            assert!(harness.pop_root_text_event().is_some());
+        }
+    };
+
+    let first_child_id = |h: &TestHarness<RadioGroup>| h.root_widget().children()[0].id();
+
+    // Button: Enter and Space.
+    check_press_control(
+        Button::with_text("Go").prepare().erased(),
+        first_child_id,
+        &[enter.clone(), space.clone()],
+        &[unrelated.clone(), Key::Named(NamedKey::Escape)],
+    );
+
+    // Checkbox: Space only.
+    check_press_control(
+        Checkbox::new(false, "Check").prepare().erased(),
+        first_child_id,
+        std::slice::from_ref(&space),
+        &[enter.clone(), unrelated.clone()],
+    );
+
+    // Switch: Space only.
+    check_press_control(
+        Switch::new(false).prepare().erased(),
+        first_child_id,
+        std::slice::from_ref(&space),
+        &[enter.clone(), unrelated.clone()],
+    );
+
+    // RadioButton: Space only.
+    check_press_control(
+        RadioButton::new(false, "Choice").prepare().erased(),
+        first_child_id,
+        std::slice::from_ref(&space),
+        &[enter.clone(), unrelated.clone()],
+    );
+
+    // DisclosureButton: Enter and Space.
+    check_press_control(
+        DisclosureButton::new(false).prepare().erased(),
+        first_child_id,
+        &[enter.clone(), space.clone()],
+        std::slice::from_ref(&unrelated),
+    );
+
+    // Selector: Enter and Space.
+    check_press_control(
+        Selector::new(vec!["A".into(), "B".into()])
+            .prepare()
+            .erased(),
+        first_child_id,
+        &[enter.clone(), space.clone()],
+        std::slice::from_ref(&unrelated),
+    );
+
+    // CollapsePanel's DisclosureButton still toggles the panel when marking Space/Enter handled.
+    {
+        let panel = CollapsePanel::new(true, "Header", Label::new("Body").prepare()).prepare();
+        let mut harness = TestHarness::create_with_size(test_property_set(), panel, (200, 120));
+        let disclosure_id = harness.root_widget().children()[0].id();
+        assert!(harness.render_root().focus_on(Some(disclosure_id)));
+        assert_eq!(
+            harness.process_text_event(TextEvent::key_down(enter.clone())),
+            Handled::Yes
+        );
+        assert_eq!(
+            harness.process_text_event(TextEvent::key_up(enter.clone())),
+            Handled::Yes
+        );
+        let disclosure = harness
+            .get_widget_with_id(disclosure_id)
+            .downcast::<DisclosureButton>()
+            .unwrap();
+        assert!(disclosure.inner().is_disclosed());
+    }
+
+    // Slider: ArrowLeft/Right/Up/Down, Home, End.
+    {
+        let slider = Slider::new(0.0, 10.0, 5.0).prepare();
+        let mut harness = TestHarness::create_with_size(test_property_set(), slider, (200, 40));
+        harness.focus_on(harness.root_tag());
+        for key in [
+            NamedKey::ArrowLeft,
+            NamedKey::ArrowRight,
+            NamedKey::ArrowUp,
+            NamedKey::ArrowDown,
+            NamedKey::Home,
+            NamedKey::End,
+        ] {
+            assert_eq!(
+                harness.process_text_event(TextEvent::key_down(Key::Named(key))),
+                Handled::Yes,
+                "Slider down {key:?}"
+            );
+            assert_eq!(
+                harness.process_text_event(TextEvent::key_up(Key::Named(key))),
+                Handled::No,
+                "Slider up {key:?}"
+            );
+        }
+        assert_eq!(
+            harness.process_text_event(TextEvent::key_down(unrelated.clone())),
+            Handled::No
+        );
+    }
+
+    // StepInput: ArrowLeft/Right/Up/Down, Home, End, NumpadAdd, NumpadSubtract.
+    {
+        let step = StepInput::new(5, 1, 0, 10).prepare();
+        let mut harness = TestHarness::create_with_size(test_property_set(), step, (120, 40));
+        harness.focus_on(harness.root_tag());
+        for key in [
+            NamedKey::ArrowLeft,
+            NamedKey::ArrowRight,
+            NamedKey::ArrowUp,
+            NamedKey::ArrowDown,
+            NamedKey::Home,
+            NamedKey::End,
+        ] {
+            assert_eq!(
+                harness.process_text_event(TextEvent::key_down(Key::Named(key))),
+                Handled::Yes,
+                "StepInput down {key:?}"
+            );
+        }
+        for code in [Code::NumpadAdd, Code::NumpadSubtract] {
+            let ev = TextEvent::Keyboard(KeyboardEvent {
+                state: KeyState::Down,
+                code,
+                ..Default::default()
+            });
+            assert_eq!(
+                harness.process_text_event(ev),
+                Handled::Yes,
+                "StepInput {code:?}"
+            );
+        }
+        assert_eq!(
+            harness.process_text_event(TextEvent::key_down(unrelated.clone())),
+            Handled::No
+        );
+    }
+
+    // Split: axis arrows + Home + End; cross-axis arrows unhandled.
+    {
+        let split = Split::new(SizedBox::empty().prepare(), SizedBox::empty().prepare())
+            .split_axis(Axis::Horizontal)
+            .prepare();
+        let mut harness = TestHarness::create_with_size(test_property_set(), split, (200, 100));
+        harness.focus_on(harness.root_tag());
+        for key in [
+            NamedKey::ArrowLeft,
+            NamedKey::ArrowRight,
+            NamedKey::Home,
+            NamedKey::End,
+        ] {
+            assert_eq!(
+                harness.process_text_event(TextEvent::key_down(Key::Named(key))),
+                Handled::Yes,
+                "Horizontal Split {key:?}"
+            );
+        }
+        for key in [NamedKey::ArrowUp, NamedKey::ArrowDown] {
+            assert_eq!(
+                harness.process_text_event(TextEvent::key_down(Key::Named(key))),
+                Handled::No,
+                "Horizontal Split cross-axis {key:?}"
+            );
+        }
+    }
+
+    // Portal (content focus and ScrollBar focus): scrolls and reports Handled::Yes.
+    {
+        let inner_btn_tag = WidgetTag::unique();
+        let tall = Flex::column()
+            .with_fixed(Button::with_text("Top").prepare().with_tag(inner_btn_tag))
+            .with_fixed(SizedBox::empty().height(500.px()).width(400.px()).prepare())
+            .prepare();
+        let portal = Portal::new(tall).prepare();
+        let mut harness = TestHarness::create_with_size(test_property_set(), portal, (120, 120));
+        harness.focus_on(inner_btn_tag);
+
+        for key in [
+            NamedKey::ArrowDown,
+            NamedKey::PageDown,
+            NamedKey::ArrowRight,
+            NamedKey::End,
+            NamedKey::ArrowUp,
+            NamedKey::PageUp,
+            NamedKey::ArrowLeft,
+            NamedKey::Home,
+        ] {
+            assert_eq!(
+                harness.process_text_event(TextEvent::key_down(Key::Named(key))),
+                Handled::Yes,
+                "Portal content focus {key:?}"
+            );
+        }
+        assert_eq!(
+            harness.process_text_event(TextEvent::key_down(unrelated.clone())),
+            Handled::No
+        );
+
+        // Focusing the vertical scrollbar inside Portal still bubbles to Portal and marks handled.
+        let v_scrollbar_id = harness.root_widget().children()[1].id();
+        assert!(harness.render_root().focus_on(Some(v_scrollbar_id)));
+        for key in [
+            NamedKey::ArrowDown,
+            NamedKey::PageDown,
+            NamedKey::End,
+            NamedKey::ArrowUp,
+            NamedKey::PageUp,
+            NamedKey::Home,
+        ] {
+            assert_eq!(
+                harness.process_text_event(TextEvent::key_down(Key::Named(key))),
+                Handled::Yes,
+                "Portal scrollbar focus {key:?}"
+            );
+        }
+        assert_eq!(
+            harness.process_text_event(TextEvent::key_down(unrelated.clone())),
+            Handled::No
+        );
+    }
+
+    // VirtualScroll: axis arrows + PageUp/PageDown when scrolling; cross-axis unhandled.
+    {
+        use crate::widgets::VirtualScrollAction;
+
+        let list = VirtualScroll::new(0, 200);
+        let mut harness =
+            TestHarness::create_with_size(test_property_set(), list.prepare(), (120, 100));
+        let drive_list = |harness: &mut TestHarness<VirtualScroll>| {
+            while let Some((action, _)) = harness.pop_action::<VirtualScrollAction>() {
+                let VirtualScrollAction::Fetch(action) = action else {
+                    continue;
+                };
+                harness.edit_root_widget(|mut scroll| {
+                    VirtualScroll::will_handle_action(&mut scroll, &action);
+                    for idx in action.old_active().clone() {
+                        if !action.target().contains(&idx) {
+                            VirtualScroll::remove_child(&mut scroll, idx);
+                        }
+                    }
+                    for idx in action.target().clone() {
+                        if !action.old_active().contains(&idx) {
+                            VirtualScroll::add_child(
+                                &mut scroll,
+                                idx,
+                                SizedBox::empty().height(30.px()).prepare().erased(),
+                            );
+                        }
+                    }
+                });
+            }
+        };
+        let _ = harness.render();
+        drive_list(&mut harness);
+        let _ = harness.render();
+        drive_list(&mut harness);
+        harness.focus_on(harness.root_tag());
+
+        for key in [
+            NamedKey::ArrowDown,
+            NamedKey::PageDown,
+            NamedKey::ArrowUp,
+            NamedKey::PageUp,
+        ] {
+            assert_eq!(
+                harness.process_text_event(TextEvent::key_down(Key::Named(key))),
+                Handled::Yes,
+                "VirtualScroll {key:?}"
+            );
+            drive_list(&mut harness);
+        }
+        assert_eq!(
+            harness.process_text_event(TextEvent::key_down(Key::Named(NamedKey::ArrowLeft))),
+            Handled::No
+        );
+        assert_eq!(
+            harness.process_text_event(TextEvent::key_down(unrelated)),
+            Handled::No
+        );
+    }
+}
+
+#[test]
+fn text_area_handled_keys_and_ime() {
+    use crate::core::keyboard::{KeyState, KeyboardEvent, Modifiers};
+    use crate::core::{Handled, Ime};
+    use crate::widgets::TextInput;
+
+    let area_tag = WidgetTag::unique();
+    let button_tag = WidgetTag::unique();
+    let root = Flex::column()
+        .with_fixed(TextArea::new_editable("hello").prepare().with_tag(area_tag))
+        .with_fixed(Button::with_text("Next").prepare().with_tag(button_tag))
+        .prepare();
+    let mut harness = TestHarness::create_with_size(test_property_set(), root, (200, 120));
+    harness.focus_on(area_tag);
+
+    // Typing, editing, navigation, Escape, and ClipboardPaste are handled.
+    for event in [
+        TextEvent::key_down(Key::Character("x".into())),
+        TextEvent::key_down(Key::Character(" ".into())),
+        TextEvent::key_down(Key::Named(NamedKey::ArrowLeft)),
+        TextEvent::key_down(Key::Named(NamedKey::ArrowRight)),
+        TextEvent::key_down(Key::Named(NamedKey::Home)),
+        TextEvent::key_down(Key::Named(NamedKey::End)),
+        TextEvent::key_down(Key::Named(NamedKey::Backspace)),
+        TextEvent::key_down(Key::Named(NamedKey::Delete)),
+        TextEvent::key_down(Key::Named(NamedKey::Enter)),
+        TextEvent::key_down(Key::Named(NamedKey::Escape)),
+        TextEvent::ClipboardPaste("pasted".into()),
+    ] {
+        assert_eq!(
+            harness.process_text_event(event.clone()),
+            Handled::Yes,
+            "expected TextArea to handle {event:?}"
+        );
+        assert!(harness.pop_root_text_event().is_none());
+    }
+
+    // Dead, Process, and other IME composition keys are claimed without editing text.
+    let text_before_ime_keys = harness.get_widget(area_tag).inner().text().to_string();
+    for key in [
+        NamedKey::Dead,
+        NamedKey::Process,
+        NamedKey::Compose,
+        NamedKey::Convert,
+        NamedKey::NonConvert,
+        NamedKey::KanaMode,
+        NamedKey::HangulMode,
+        NamedKey::ModeChange,
+    ] {
+        assert_eq!(
+            harness.process_text_event(TextEvent::key_down(Key::Named(key))),
+            Handled::Yes,
+            "expected TextArea to claim IME/composition key {key:?}"
+        );
+        assert!(harness.pop_root_text_event().is_none());
+    }
+    assert_eq!(
+        harness.get_widget(area_tag).inner().text().to_string(),
+        text_before_ime_keys
+    );
+
+    // While composing (active IME preedit), keyboard events are claimed so they don't trigger host shortcuts.
+    assert_eq!(
+        harness.process_text_event(TextEvent::Ime(Ime::Preedit("ni".into(), Some((2, 2))))),
+        Handled::Yes
+    );
+    for event in [
+        TextEvent::key_down(Key::Character("h".into())),
+        TextEvent::key_up(Key::Character("h".into())),
+        TextEvent::key_down(Key::Named(NamedKey::ArrowDown)),
+        TextEvent::key_down(Key::Named(NamedKey::Enter)),
+        TextEvent::key_down(Key::Named(NamedKey::Escape)),
+        TextEvent::key_down(Key::Named(NamedKey::Tab)),
+        TextEvent::key_down(Key::Named(NamedKey::F5)),
+    ] {
+        assert_eq!(
+            harness.process_text_event(event.clone()),
+            Handled::Yes,
+            "expected composing TextArea to claim {event:?}"
+        );
+        assert!(harness.pop_root_text_event().is_none());
+    }
+    // Tab during composition must not have moved focus away from the TextArea.
+    assert_eq!(
+        harness.focused_widget_id(),
+        Some(harness.get_widget(area_tag).id())
+    );
+
+    // Commit ends composition; unhandled keys again return Handled::No.
+    assert_eq!(
+        harness.process_text_event(TextEvent::Ime(Ime::Commit("你".into()))),
+        Handled::Yes
+    );
+    assert_eq!(
+        harness.process_text_event(TextEvent::key_down(Key::Named(NamedKey::F5))),
+        Handled::No
+    );
+    assert!(harness.pop_root_text_event().is_some());
+
+    let action_mod = if cfg!(target_os = "macos") {
+        Modifiers::META
+    } else {
+        Modifiers::CONTROL
+    };
+    let unhandled_chord = TextEvent::Keyboard(KeyboardEvent {
+        state: KeyState::Down,
+        key: Key::Character("k".into()),
+        modifiers: action_mod,
+        ..Default::default()
+    });
+    assert_eq!(harness.process_text_event(unhandled_chord), Handled::No);
+    assert!(harness.pop_root_text_event().is_some());
+
+    // Tab is intentionally left unhandled by TextArea so focus moves to the next widget.
+    assert_eq!(
+        harness.process_text_event(TextEvent::key_down(Key::Named(NamedKey::Tab))),
+        Handled::Yes
+    );
+    assert_eq!(
+        harness.focused_widget_id(),
+        Some(harness.get_widget(button_tag).id())
+    );
+
+    // WindowFocusChange still bubbles through TextArea to its parent TextInput.
+    use crate::properties::SelectionColor;
+    use crate::theme::DISABLED_TEXT_COLOR;
+    let input_tag = WidgetTag::unique();
+    let input = TextInput::new("").prepare().with_tag(input_tag);
+    let mut input_harness = TestHarness::create_with_size(test_property_set(), input, (200, 40));
+    let inner_area_id = input_harness.get_widget(input_tag).children()[0].id();
+    assert!(input_harness.render_root().focus_on(Some(inner_area_id)));
+    assert_eq!(
+        input_harness.process_text_event(TextEvent::WindowFocusChange(false)),
+        Handled::No
+    );
+    assert_eq!(
+        *input_harness
+            .get_widget(input_tag)
+            .get_prop::<SelectionColor>(),
+        SelectionColor {
+            color: DISABLED_TEXT_COLOR,
+        }
+    );
+}
+
+#[test]
+fn unused_tab_returns_unhandled() {
+    use crate::core::Handled;
+    use crate::core::keyboard::{KeyState, KeyboardEvent, Modifiers};
+    use crate::widgets::Label;
+
+    let tab_down = || TextEvent::key_down(Key::Named(NamedKey::Tab));
+    let shift_tab_down = || {
+        TextEvent::Keyboard(KeyboardEvent {
+            state: KeyState::Down,
+            key: Key::Named(NamedKey::Tab),
+            modifiers: Modifiers::SHIFT,
+            ..Default::default()
+        })
+    };
+
+    // 1. No focusable widgets in the tree: Tab and Shift+Tab are unhandled and emit UnhandledTextEvent.
+    let mut harness = TestHarness::create(test_property_set(), Label::new("Static").prepare());
+    assert_eq!(harness.process_text_event(tab_down()), Handled::No);
+    assert_eq!(harness.focused_widget_id(), None);
+    assert_matches!(harness.pop_root_text_event(), Some(TextEvent::Keyboard(_)));
+
+    assert_eq!(harness.process_text_event(shift_tab_down()), Handled::No);
+    assert_eq!(harness.focused_widget_id(), None);
+    assert_matches!(harness.pop_root_text_event(), Some(TextEvent::Keyboard(_)));
+
+    // 2. All focusable widgets disabled: Tab and Shift+Tab are unhandled.
+    let btn_tag = WidgetTag::unique();
+    let mut harness = TestHarness::create(
+        test_property_set(),
+        Button::with_text("Disabled").prepare().with_tag(btn_tag),
+    );
+    harness.edit_widget(btn_tag, |mut btn| btn.ctx.set_disabled(true));
+    assert_eq!(harness.process_text_event(tab_down()), Handled::No);
+    assert_eq!(harness.focused_widget_id(), None);
+    assert_matches!(harness.pop_root_text_event(), Some(TextEvent::Keyboard(_)));
+
+    // Re-enabling makes Tab handled and moves focus onto the button.
+    harness.edit_widget(btn_tag, |mut btn| btn.ctx.set_disabled(false));
+    assert_eq!(harness.process_text_event(tab_down()), Handled::Yes);
+    assert_eq!(
+        harness.focused_widget_id(),
+        Some(harness.get_widget(btn_tag).id())
+    );
+    assert!(harness.pop_root_text_event().is_none());
+
+    // 3. Empty active focus scope: Tab cannot reach widgets outside the scope, so it is unhandled.
+    let root = Flex::column()
+        .with_fixed(Button::with_text("Outside").prepare())
+        .with_fixed(SizedBox::empty().prepare().with_focus_scope(true))
+        .prepare();
+    let mut harness = TestHarness::create(test_property_set(), root);
+    assert_eq!(harness.process_text_event(tab_down()), Handled::No);
+    assert_eq!(harness.focused_widget_id(), None);
+    assert_matches!(harness.pop_root_text_event(), Some(TextEvent::Keyboard(_)));
+}

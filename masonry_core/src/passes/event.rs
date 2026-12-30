@@ -353,8 +353,10 @@ pub(crate) fn run_on_text_event_pass(root: &mut RenderRoot, event: &TextEvent) -
             let forward = !key.modifiers.shift();
             let next_focused_widget = find_next_focusable(root, forward);
             root.global_state.next_focused_widget = next_focused_widget;
-            root.global_state.focus_into_view = true;
-            handled = Handled::Yes;
+            if next_focused_widget.is_some() {
+                root.global_state.focus_into_view = true;
+                handled = Handled::Yes;
+            }
         }
 
         if key.key == Key::Named(NamedKey::F11)

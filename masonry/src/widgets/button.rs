@@ -206,7 +206,7 @@ impl Widget for Button {
                 trace!("Button {:?} pressed", ctx.widget_id());
             }
             PointerEvent::Up(PointerButtonEvent { button, .. }) => {
-                if ctx.is_active() && ctx.is_hovered() {
+                if ctx.is_pointer_capture_target() && ctx.is_hovered() {
                     ctx.submit_action::<Self::Action>(ButtonPress { button: *button });
                     trace!("Button {:?} released", ctx.widget_id());
                 }
@@ -230,9 +230,16 @@ impl Widget for Button {
             {
                 if event.state.is_down() {
                     self.key_armed = true;
+                    ctx.set_active(true);
+                    ctx.set_handled();
                 } else if std::mem::take(&mut self.key_armed) {
+                    ctx.set_active(false);
                     ctx.submit_action::<Self::Action>(ButtonPress { button: None });
+                    ctx.set_handled();
                 }
+            }
+            TextEvent::WindowFocusChange(false) if std::mem::take(&mut self.key_armed) => {
+                ctx.set_active(false);
             }
             _ => (),
         }
@@ -266,8 +273,16 @@ impl Widget for Button {
                     pos,
                 );
             }
-            Update::FocusChanged(false) => {
-                self.key_armed = false;
+            Update::FocusChanged(false)
+            | Update::DisabledChanged(true)
+            | Update::StashedChanged(true)
+                if std::mem::take(&mut self.key_armed) =>
+            {
+                ctx.set_active(false);
+            }
+            Update::ActiveChanged(_) => {
+                ctx.request_pre_paint();
+                ctx.request_paint_only();
             }
             _ => {}
         }
@@ -409,7 +424,8 @@ mod tests {
         BorderColor, BorderWidth, BoxShadow, ContentColor, CornerRadius, Gap, Padding,
     };
     use crate::testing::{
-        TestHarness, TestHarnessParams, assert_failing_render_snapshot, assert_render_snapshot,
+        TestHarness, TestHarnessParams, TestWidgetExt, assert_failing_render_snapshot,
+        assert_render_snapshot,
     };
     use crate::theme::{ACCENT_COLOR, test_property_set};
     use crate::widgets::{Flex, Grid, GridParams, Label, SizedBox};
@@ -860,6 +876,234 @@ mod tests {
         assert_matches!(
             harness.pop_action::<ButtonPress>(),
             Some((ButtonPress { .. }, ..))
+        );
+    }
+
+    #[test]
+    fn keyboard_hold_activates_and_repaints() {
+        use crate::properties::Background;
+        use crate::testing::Record;
+        use crate::theme::{ZYNC_700, ZYNC_800};
+
+        for key in [Key::Named(NamedKey::Enter), Key::Character(" ".into())] {
+            let button_tag = WidgetTag::unique();
+            let parent_tag = WidgetTag::unique();
+            let button = Button::with_text("Press").prepare().with_tag(button_tag);
+            let root = Flex::row()
+                .with_fixed(button)
+                .prepare()
+                .with_tag(parent_tag);
+
+            let mut harness = TestHarness::create_with_size(test_property_set(), root, (160, 80));
+            let button_id = harness.get_widget(button_tag).id();
+
+            harness.focus_on(button_tag);
+            let idle_image = harness.render();
+
+            assert!(!harness.get_widget(button_tag).ctx().is_active());
+            assert_eq!(
+                *harness.get_widget(button_tag).get_prop::<Background>(),
+                Background::Color(ZYNC_800),
+            );
+
+            // Pressing the key marks the button active, resolves active Background, and repaints.
+            harness.process_text_event(TextEvent::key_down(key.clone()));
+            assert!(harness.get_widget(button_tag).ctx().is_active());
+            assert!(harness.get_widget(button_tag).ctx().has_active());
+            assert!(harness.get_widget(parent_tag).ctx().has_active());
+            assert_eq!(
+                *harness.get_widget(button_tag).get_prop::<Background>(),
+                Background::Color(ZYNC_700),
+            );
+            let pressed_image = harness.render();
+            if crate::tests::has_pixels() {
+                assert_ne!(idle_image, pressed_image);
+            }
+
+            // Moving the pointer elsewhere while holding the key must not clear active state.
+            harness.mouse_move((140.0, 60.0));
+            assert!(harness.get_widget(button_tag).ctx().is_active());
+            assert_eq!(
+                *harness.get_widget(button_tag).get_prop::<Background>(),
+                Background::Color(ZYNC_700),
+            );
+
+            // Hovering the button and sending a stray PointerEvent::Up without pointer capture
+            // must not trigger a pointer ButtonPress or clear keyboard active state.
+            harness.mouse_move_to(button_tag);
+            harness.mouse_button_release(Some(PointerButton::Primary));
+            assert_eq!(harness.pop_action::<ButtonPress>(), None);
+            assert!(harness.get_widget(button_tag).ctx().is_active());
+
+            // Releasing the key fires the action, clears active state, and repaints.
+            harness.process_text_event(TextEvent::key_up(key.clone()));
+            assert_eq!(
+                harness.pop_action::<ButtonPress>(),
+                Some((ButtonPress { button: None }, button_id))
+            );
+            assert!(!harness.get_widget(button_tag).ctx().is_active());
+            assert!(!harness.get_widget(parent_tag).ctx().has_active());
+            assert_eq!(
+                *harness.get_widget(button_tag).get_prop::<Background>(),
+                Background::Color(ZYNC_800),
+            );
+            let released_image = harness.render();
+            if crate::tests::has_pixels() {
+                assert_ne!(pressed_image, released_image);
+            }
+
+            // Also verify via Recorder that PrePaint is scheduled on arm and release.
+            let rec_tag = WidgetTag::unique();
+            let rec = Button::with_text("Press")
+                .record()
+                .prepare()
+                .with_tag(rec_tag);
+            let mut rec_harness =
+                TestHarness::create_with_size(test_property_set(), rec, (160, 80));
+            rec_harness.focus_on(rec_tag);
+            let _ = rec_harness.render();
+            rec_harness.flush_records_of(rec_tag);
+
+            rec_harness.process_text_event(TextEvent::key_down(key.clone()));
+            let _ = rec_harness.render();
+            assert!(
+                rec_harness
+                    .take_records_of(rec_tag)
+                    .iter()
+                    .any(|r| matches!(r, Record::PrePaint)),
+                "expected PrePaint when arming with {key:?}"
+            );
+
+            rec_harness.process_text_event(TextEvent::key_up(key.clone()));
+            let _ = rec_harness.render();
+            assert!(
+                rec_harness
+                    .take_records_of(rec_tag)
+                    .iter()
+                    .any(|r| matches!(r, Record::PrePaint)),
+                "expected PrePaint when releasing {key:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn keyboard_active_clears_on_focus_loss_disable_and_window_blur() {
+        use crate::peniko::Color;
+        use crate::properties::Background;
+        use crate::testing::Record;
+        use crate::theme::{ZYNC_700, ZYNC_800};
+
+        let button_tag = WidgetTag::unique();
+        let button = Button::with_text("Press").prepare().with_tag(button_tag);
+        let mut harness = TestHarness::create_with_size(test_property_set(), button, (120, 60));
+
+        // 1. Focus loss clears active state and resolves idle Background.
+        harness.focus_on(button_tag);
+        let _ = harness.render();
+        harness.process_text_event(TextEvent::key_down(Key::Character(" ".into())));
+        assert!(harness.get_widget(button_tag).ctx().is_active());
+        assert_eq!(
+            *harness.get_widget(button_tag).get_prop::<Background>(),
+            Background::Color(ZYNC_700),
+        );
+        let pressed_image = harness.render();
+
+        harness.clear_focus();
+        assert!(!harness.get_widget(button_tag).ctx().is_active());
+        assert_eq!(
+            *harness.get_widget(button_tag).get_prop::<Background>(),
+            Background::Color(ZYNC_800),
+        );
+        let unfocused_image = harness.render();
+        if crate::tests::has_pixels() {
+            assert_ne!(pressed_image, unfocused_image);
+        }
+
+        // 2. Window blur clears active state and disarms release.
+        harness.focus_on(button_tag);
+        harness.process_text_event(TextEvent::key_down(Key::Named(NamedKey::Enter)));
+        assert!(harness.get_widget(button_tag).ctx().is_active());
+        let _ = harness.render();
+
+        harness.process_text_event(TextEvent::WindowFocusChange(false));
+        assert!(!harness.get_widget(button_tag).ctx().is_active());
+        assert_eq!(
+            *harness.get_widget(button_tag).get_prop::<Background>(),
+            Background::Color(ZYNC_800),
+        );
+        // Key release after window blur does not activate.
+        harness.process_text_event(TextEvent::WindowFocusChange(true));
+        harness.process_text_event(TextEvent::key_up(Key::Named(NamedKey::Enter)));
+        assert_eq!(harness.pop_action::<ButtonPress>(), None);
+
+        // 3. Disabling clears active state and resolves disabled Background.
+        harness.process_text_event(TextEvent::key_down(Key::Character(" ".into())));
+        assert!(harness.get_widget(button_tag).ctx().is_active());
+        assert_eq!(
+            *harness.get_widget(button_tag).get_prop::<Background>(),
+            Background::Color(ZYNC_700),
+        );
+        let _ = harness.render();
+
+        harness.edit_widget(button_tag, |mut button| {
+            button.ctx.set_disabled(true);
+        });
+        assert!(!harness.get_widget(button_tag).ctx().is_active());
+        assert_eq!(
+            *harness.get_widget(button_tag).get_prop::<Background>(),
+            Background::Color(Color::BLACK),
+        );
+
+        // Verify PrePaint invalidation on focus loss, window blur, and disable via Recorder.
+        let rec_tag = WidgetTag::unique();
+        let rec = Button::with_text("Press")
+            .record()
+            .prepare()
+            .with_tag(rec_tag);
+        let mut rec_harness = TestHarness::create_with_size(test_property_set(), rec, (120, 60));
+
+        rec_harness.focus_on(rec_tag);
+        rec_harness.process_text_event(TextEvent::key_down(Key::Character(" ".into())));
+        let _ = rec_harness.render();
+        rec_harness.flush_records_of(rec_tag);
+        rec_harness.clear_focus();
+        let _ = rec_harness.render();
+        assert!(
+            rec_harness
+                .take_records_of(rec_tag)
+                .iter()
+                .any(|r| matches!(r, Record::PrePaint)),
+            "expected PrePaint after focus loss"
+        );
+
+        rec_harness.focus_on(rec_tag);
+        rec_harness.process_text_event(TextEvent::key_down(Key::Named(NamedKey::Enter)));
+        let _ = rec_harness.render();
+        rec_harness.flush_records_of(rec_tag);
+        rec_harness.process_text_event(TextEvent::WindowFocusChange(false));
+        let _ = rec_harness.render();
+        assert!(
+            rec_harness
+                .take_records_of(rec_tag)
+                .iter()
+                .any(|r| matches!(r, Record::PrePaint)),
+            "expected PrePaint after window blur"
+        );
+
+        rec_harness.process_text_event(TextEvent::WindowFocusChange(true));
+        rec_harness.process_text_event(TextEvent::key_down(Key::Character(" ".into())));
+        let _ = rec_harness.render();
+        rec_harness.flush_records_of(rec_tag);
+        rec_harness.edit_widget(rec_tag, |mut button| {
+            button.ctx.set_disabled(true);
+        });
+        let _ = rec_harness.render();
+        assert!(
+            rec_harness
+                .take_records_of(rec_tag)
+                .iter()
+                .any(|r| matches!(r, Record::PrePaint)),
+            "expected PrePaint after disabling"
         );
     }
 

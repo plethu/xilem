@@ -1148,6 +1148,121 @@ fn status_flag_update_order() {
     assert!(!harness.get_widget(parent1_tag).ctx().has_focus_target());
 }
 
+#[test]
+fn keyboard_active_state_for_button_like_widgets() {
+    use crate::core::TextEvent;
+    use crate::core::keyboard::{Key, NamedKey};
+    use crate::testing::Record;
+    use crate::widgets::{Checkbox, DisclosureButton, RadioButton, RadioGroup, Selector, Switch};
+
+    fn check<W: Widget>(widget: W, key: Key) {
+        let control_tag = WidgetTag::unique();
+        let control = widget.record().prepare().with_tag(control_tag);
+        let root = RadioGroup::new(Flex::row().with_fixed(control).prepare()).prepare();
+
+        let mut harness = TestHarness::create_with_size(test_property_set(), root, (200, 80));
+        harness.focus_on(control_tag);
+        let _ = harness.render();
+        harness.flush_records_of(control_tag);
+
+        // Press down arms and activates, requesting a repaint.
+        harness.process_text_event(TextEvent::key_down(key.clone()));
+        assert!(harness.get_widget(control_tag).ctx().is_active());
+        let _ = harness.render();
+        assert!(
+            harness
+                .take_records_of(control_tag)
+                .iter()
+                .any(|r| matches!(r, Record::PrePaint | Record::Paint)),
+            "expected repaint on key down"
+        );
+
+        // Pointer motion elsewhere does not clear keyboard active state.
+        harness.mouse_move((190.0, 70.0));
+        assert!(harness.get_widget(control_tag).ctx().is_active());
+
+        // Focus loss clears active state and repaints.
+        harness.flush_records_of(control_tag);
+        harness.clear_focus();
+        assert!(!harness.get_widget(control_tag).ctx().is_active());
+        let _ = harness.render();
+        assert!(
+            harness
+                .take_records_of(control_tag)
+                .iter()
+                .any(|r| matches!(r, Record::PrePaint | Record::Paint)),
+            "expected repaint on focus loss"
+        );
+
+        // Re-arm then disable clears active state.
+        harness.focus_on(control_tag);
+        harness.process_text_event(TextEvent::key_down(key.clone()));
+        assert!(harness.get_widget(control_tag).ctx().is_active());
+        harness.edit_widget(control_tag, |mut w| w.ctx.set_disabled(true));
+        assert!(!harness.get_widget(control_tag).ctx().is_active());
+
+        // Re-enable, re-arm, then release clears active state.
+        harness.edit_widget(control_tag, |mut w| w.ctx.set_disabled(false));
+        harness.focus_on(control_tag);
+        harness.process_text_event(TextEvent::key_down(key.clone()));
+        assert!(harness.get_widget(control_tag).ctx().is_active());
+        harness.flush_records_of(control_tag);
+        harness.process_text_event(TextEvent::key_up(key));
+        assert!(!harness.get_widget(control_tag).ctx().is_active());
+        let _ = harness.render();
+        assert!(
+            harness
+                .take_records_of(control_tag)
+                .iter()
+                .any(|r| matches!(r, Record::PrePaint | Record::Paint)),
+            "expected repaint on key release"
+        );
+    }
+
+    let space = Key::Character(" ".into());
+    let enter = Key::Named(NamedKey::Enter);
+
+    check(Switch::new(false), space.clone());
+    check(Checkbox::new(false, "Check"), space.clone());
+    check(RadioButton::new(false, "Radio"), space.clone());
+    check(DisclosureButton::new(false), space.clone());
+    check(DisclosureButton::new(false), enter.clone());
+
+    // `Selector::open_menu` uses `mutate_self_later` with `downcast::<Selector>()`,
+    // so verify it unwrapped against its active background and state transitions.
+    for key in [space, enter] {
+        let control_tag = WidgetTag::unique();
+        let control = Selector::new(vec!["A".into(), "B".into()])
+            .prepare()
+            .with_tag(control_tag);
+        let mut harness = TestHarness::create_with_size(test_property_set(), control, (200, 80));
+        harness.focus_on(control_tag);
+        let _ = harness.render();
+
+        harness.process_text_event(TextEvent::key_down(key.clone()));
+        assert!(harness.get_widget(control_tag).ctx().is_active());
+
+        harness.mouse_move((190.0, 70.0));
+        assert!(harness.get_widget(control_tag).ctx().is_active());
+
+        harness.clear_focus();
+        assert!(!harness.get_widget(control_tag).ctx().is_active());
+
+        harness.focus_on(control_tag);
+        harness.process_text_event(TextEvent::key_down(key.clone()));
+        assert!(harness.get_widget(control_tag).ctx().is_active());
+        harness.edit_widget(control_tag, |mut w| w.ctx.set_disabled(true));
+        assert!(!harness.get_widget(control_tag).ctx().is_active());
+
+        harness.edit_widget(control_tag, |mut w| w.ctx.set_disabled(false));
+        harness.focus_on(control_tag);
+        harness.process_text_event(TextEvent::key_down(key.clone()));
+        assert!(harness.get_widget(control_tag).ctx().is_active());
+        harness.process_text_event(TextEvent::key_up(key));
+        assert!(!harness.get_widget(control_tag).ctx().is_active());
+    }
+}
+
 /// `RenderRoot::set_default_properties` should re-fire `property_changed` on
 /// every cached property across the tree, so a host can swap the default set at
 /// runtime and have widgets react.

@@ -138,7 +138,7 @@ impl Widget for Switch {
             PointerEvent::Up(PointerButtonEvent {
                 button: None | Some(PointerButton::Primary),
                 ..
-            }) if ctx.is_active() && ctx.is_hovered() => {
+            }) if ctx.is_pointer_capture_target() && ctx.is_hovered() => {
                 ctx.submit_action::<Self::Action>(SwitchToggled(!self.on));
                 trace!("Switch {:?} released", ctx.widget_id());
             }
@@ -157,11 +157,16 @@ impl Widget for Switch {
             TextEvent::Keyboard(event) if matches!(&event.key, Key::Character(c) if c == " ") => {
                 if event.state.is_down() {
                     self.key_armed = true;
+                    ctx.set_active(true);
                     ctx.set_handled();
                 } else if std::mem::take(&mut self.key_armed) {
+                    ctx.set_active(false);
                     ctx.submit_action::<Self::Action>(SwitchToggled(!self.on));
                     ctx.set_handled();
                 }
+            }
+            TextEvent::WindowFocusChange(false) if std::mem::take(&mut self.key_armed) => {
+                ctx.set_active(false);
             }
             _ => (),
         }
@@ -191,12 +196,21 @@ impl Widget for Switch {
                 ctx.add_class("#toggled");
             }
             Update::FocusChanged(focused) => {
-                if !focused {
-                    self.key_armed = false;
+                if !focused && std::mem::take(&mut self.key_armed) {
+                    ctx.set_active(false);
                 }
                 ctx.request_paint_only();
             }
-            Update::HoveredChanged(_) | Update::ActiveChanged(_) | Update::DisabledChanged(_) => {
+            Update::DisabledChanged(disabled) => {
+                if *disabled && std::mem::take(&mut self.key_armed) {
+                    ctx.set_active(false);
+                }
+                ctx.request_paint_only();
+            }
+            Update::StashedChanged(true) if std::mem::take(&mut self.key_armed) => {
+                ctx.set_active(false);
+            }
+            Update::HoveredChanged(_) | Update::ActiveChanged(_) => {
                 ctx.request_paint_only();
             }
 

@@ -1544,9 +1544,9 @@ impl_context_method!(
 
         /// The "active" status of a widget.
         ///
-        /// A widget is "active" when the user is "actively" interacting with it.
-        /// Currently, a widget is determined to be active when it has [captured] a pointer,
-        /// but this may change in the future to account for e.g. keyboard interactions.
+        /// A widget is "active" when the user is "actively" interacting with it, either because it
+        /// has [captured] a pointer or because it was marked active with [`EventCtx::set_active`]
+        /// (for example while a key is held down to press it).
         ///
         /// [captured]: crate::doc::masonry_concepts#pointer-capture
         pub fn is_active(&self) -> bool {
@@ -1874,6 +1874,13 @@ impl_context_method!(
                     global_state.widget_tags.retain(|_, id| *id != state.id);
                 }
 
+                if state.is_explicitly_active {
+                    global_state
+                        .explicit_active_widgets
+                        .retain(|&id| id != state.id);
+                    global_state.needs_pointer_pass = true;
+                }
+
                 if let Some(subwindows) = global_state.attached_subwindows.remove(&state.id) {
                     for (_, subwindow_id) in subwindows {
                         global_state.remove_subwindow(subwindow_id);
@@ -1891,6 +1898,36 @@ impl_context_method!(
             let _ = self.children.remove(id).unwrap();
 
             self.children_changed();
+        }
+
+        /// Sets whether this widget is explicitly [active], for instance while a key is held
+        /// down to press it.
+        ///
+        /// A widget is active when it either has pointer capture or has been marked active with
+        /// this method (and is still interactive). Setting this to `false` clears only the
+        /// explicit active state; pointer capture still keeps the widget active until released.
+        ///
+        /// Changes are applied in the next update pass, updating [`is_active`](crate::core::EventCtx::is_active),
+        /// [`Selector::with_active`](crate::core::Selector::with_active), and sending
+        /// [`Update::ActiveChanged`](crate::core::Update::ActiveChanged).
+        ///
+        /// [active]: crate::doc::masonry_concepts#active
+        pub fn set_active(&mut self, active: bool) {
+            if self.widget_state.is_explicitly_active == active {
+                return;
+            }
+            self.widget_state.is_explicitly_active = active;
+            let id = self.widget_id();
+            if active {
+                if !self.global_state.explicit_active_widgets.contains(&id) {
+                    self.global_state.explicit_active_widgets.push(id);
+                }
+            } else {
+                self.global_state
+                    .explicit_active_widgets
+                    .retain(|&w| w != id);
+            }
+            self.global_state.needs_pointer_pass = true;
         }
 
         /// Sets the disabled state for this widget.

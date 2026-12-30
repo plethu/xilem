@@ -464,6 +464,10 @@ fn update_stashed_for_widget(
 pub(crate) fn run_update_stashed_pass(root: &mut RenderRoot) {
     let _span = info_span!("update_stashed").entered();
 
+    if root.root_state().needs_update_stashed {
+        root.global_state.needs_pointer_pass = true;
+    }
+
     let root_node = root.widget_arena.get_node_mut(root.root_id());
     update_stashed_for_widget(
         &mut root.global_state,
@@ -1186,19 +1190,46 @@ pub(crate) fn run_update_pointer_pass(root: &mut RenderRoot) {
         run_on_pointer_event_pass(root, &dummy_pointer_cancel());
     }
 
+    // Clear explicit active state for widgets that are no longer interactive.
+    let explicit_active = std::mem::take(&mut root.global_state.explicit_active_widgets);
+    for id in explicit_active {
+        if root.is_still_interactive(id) {
+            root.global_state.explicit_active_widgets.push(id);
+        } else if root.widget_arena.has(id) {
+            root.widget_arena.get_state_mut(id).is_explicitly_active = false;
+        }
+    }
+
     // -- UPDATE ACTIVE --
     // TODO - There's a lot of duplication between this, UPDATE HOVERED
     // and UPDATE FOCUS. It would be nice to find ways to de-duplicate it without making
     // the code overly abstract.
 
-    // "Active path" means the widget which is considered active, and all its parents.
+    // "Active path" means every widget which is considered active, and all its ancestors.
+    let prev_active_widgets = std::mem::take(&mut root.global_state.active_widgets);
     let prev_active_path = std::mem::take(&mut root.global_state.active_path);
-    let prev_active_widget = prev_active_path.first().copied();
-    let next_active_widget = root.global_state.pointer_capture_target;
-    let next_active_path = get_id_path(root, next_active_widget);
 
-    // We don't just compare `prev_active_widget` and `next_active_widget` because
-    // they could be the same widget but one of their ancestors could have been reparented.
+    let mut next_active_widgets = Vec::new();
+    if let Some(id) = root.global_state.pointer_capture_target {
+        next_active_widgets.push(id);
+    }
+    for &id in &root.global_state.explicit_active_widgets {
+        if !next_active_widgets.contains(&id) {
+            next_active_widgets.push(id);
+        }
+    }
+
+    let mut next_active_path = Vec::new();
+    for &active_widget in &next_active_widgets {
+        for widget_id in get_id_path(root, Some(active_widget)) {
+            if !next_active_path.contains(&widget_id) {
+                next_active_path.push(widget_id);
+            }
+        }
+    }
+
+    // We don't just compare `prev_active_widgets` and `next_active_widgets` because
+    // they could be the same widgets but one of their ancestors could have been reparented.
     // (assuming we ever implement reparenting)
     if prev_active_path != next_active_path {
         let mut active_set = HashSet::new();
@@ -1250,21 +1281,29 @@ pub(crate) fn run_update_pointer_pass(root: &mut RenderRoot) {
         }
     }
 
-    if prev_active_widget != next_active_widget {
-        run_single_update_pass(root, prev_active_widget, |widget, ctx, props| {
-            ctx.widget_state.is_active = false;
-            ctx.widget_state.class_diff.is_active = Some(false);
-            ctx.widget_state.request_update_props = true;
-            ctx.widget_state.needs_update_props = true;
-            widget.update(ctx, props, &Update::ActiveChanged(false));
-        });
-        run_single_update_pass(root, next_active_widget, |widget, ctx, props| {
-            ctx.widget_state.is_active = true;
-            ctx.widget_state.class_diff.is_active = Some(true);
-            ctx.widget_state.request_update_props = true;
-            ctx.widget_state.needs_update_props = true;
-            widget.update(ctx, props, &Update::ActiveChanged(true));
-        });
+    if prev_active_widgets != next_active_widgets {
+        for &widget_id in &prev_active_widgets {
+            if !next_active_widgets.contains(&widget_id) {
+                run_single_update_pass(root, Some(widget_id), |widget, ctx, props| {
+                    ctx.widget_state.is_active = false;
+                    ctx.widget_state.class_diff.is_active = Some(false);
+                    ctx.widget_state.request_update_props = true;
+                    ctx.widget_state.needs_update_props = true;
+                    widget.update(ctx, props, &Update::ActiveChanged(false));
+                });
+            }
+        }
+        for &widget_id in &next_active_widgets {
+            if !prev_active_widgets.contains(&widget_id) {
+                run_single_update_pass(root, Some(widget_id), |widget, ctx, props| {
+                    ctx.widget_state.is_active = true;
+                    ctx.widget_state.class_diff.is_active = Some(true);
+                    ctx.widget_state.request_update_props = true;
+                    ctx.widget_state.needs_update_props = true;
+                    widget.update(ctx, props, &Update::ActiveChanged(true));
+                });
+            }
+        }
     }
 
     // -- UPDATE HOVERED --
@@ -1427,6 +1466,7 @@ pub(crate) fn run_update_pointer_pass(root: &mut RenderRoot) {
 
     root.global_state.cursor_icon = new_icon;
     root.global_state.hovered_path = next_hovered_path;
+    root.global_state.active_widgets = next_active_widgets;
     root.global_state.active_path = next_active_path;
 }
 

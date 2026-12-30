@@ -103,11 +103,14 @@ is half of the bar, so that it can be dragged; upstream's runs out of the bar.
 
 `Button` reports expanded, selected and toggled state (`ButtonAccessState`) and can leave the Tab
 order while still taking focus by pointer or AccessKit, for roving-focus tab lists. Key activation
-requires both the key press and its release, so a release that arrives after a dialog opens can't
-confirm it. `DisclosureButton` reports `expanded`, and `CollapsePanel` labels its disclosure button
-from its header label (#47). `CheckmarkSize` replaces the indicator size constants. The checkbox
-centres its box and mark beside the label as upstream does, with the configured size and pixel
-snapping.
+on `Button`, `Switch`, `Checkbox`, `RadioButton`, `DisclosureButton`, and `Selector` requires both
+the key press and its release, so a release that arrives after a dialog opens can't confirm it, and
+marks the widget active via `set_active` while the key is held so `Selector::with_active(true)`
+styling and repaints apply across pointer movement and clear on release, focus loss, window blur,
+or disable (#28). `DisclosureButton` reports `expanded`, and `CollapsePanel` labels its disclosure
+button from its header label (#47). `CheckmarkSize` replaces the indicator size constants. The
+checkbox centres its box and mark beside the label as upstream does, with the configured size and
+pixel snapping.
 
 A `Switch`'s track takes a `TrackLength`, or is twice as long as it is thick as upstream's is. Its
 thumb keeps as far from the track's ends as from its sides (#45), only the primary button presses
@@ -257,7 +260,11 @@ change it. From the end of its range a slider only lets the focus go to somethin
 otherwise has it stay.
 
 `VirtualScroll` handles its arrow keys and scroll actions only when they move it, along its own axis
-(#39), and `Slider`, `Split` and `StepInput` mark the keys they act on as handled (#32).
+(#39). Controls that act on keys (`Button`, `Checkbox`, `Switch`, `RadioButton`, `DisclosureButton`,
+`Selector`, `Slider`, `Split`, and `StepInput`) mark those keys as handled; `TextArea` also claims
+clipboard paste, dead and input-method keys, and all keys while composing while leaving Tab and
+unhandled chords free; and Tab / Shift-Tab are reported as handled only when something can take the
+focus (#32).
 
 Upstream has nothing on moving the focus by direction, and is likely to question a new `Widget`
 method. Without it the host has to know every widget that uses arrow keys.

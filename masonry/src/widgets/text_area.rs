@@ -682,6 +682,40 @@ impl<const EDITABLE: bool> TextArea<EDITABLE> {
     }
 }
 
+/// Returns whether a named key is a dead, compose, or input-method key that
+/// belongs to text composition rather than host shortcuts.
+fn is_ime_or_composition_key(key: NamedKey) -> bool {
+    matches!(
+        key,
+        NamedKey::AllCandidates
+            | NamedKey::Alphanumeric
+            | NamedKey::CodeInput
+            | NamedKey::Compose
+            | NamedKey::Convert
+            | NamedKey::Dead
+            | NamedKey::FinalMode
+            | NamedKey::ModeChange
+            | NamedKey::NextCandidate
+            | NamedKey::NonConvert
+            | NamedKey::PreviousCandidate
+            | NamedKey::Process
+            | NamedKey::SingleCandidate
+            | NamedKey::HangulMode
+            | NamedKey::HanjaMode
+            | NamedKey::JunjaMode
+            | NamedKey::Eisu
+            | NamedKey::Hankaku
+            | NamedKey::Hiragana
+            | NamedKey::HiraganaKatakana
+            | NamedKey::KanaMode
+            | NamedKey::KanjiMode
+            | NamedKey::Katakana
+            | NamedKey::Romaji
+            | NamedKey::Zenkaku
+            | NamedKey::ZenkakuHankaku
+    )
+}
+
 impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
     type Action = TextAction;
 
@@ -854,7 +888,11 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
 
         match event {
             TextEvent::Keyboard(key_event) => {
-                if key_event.state != KeyState::Down || self.editor.is_composing() {
+                if self.editor.is_composing() {
+                    ctx.set_handled();
+                    return;
+                }
+                if key_event.state != KeyState::Down {
                     return;
                 }
                 let (shift, action_mod) = (
@@ -1069,6 +1107,7 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
                             .insert_or_replace_selection(text);
                         edited = true;
                     }
+                    Key::Named(named) if EDITABLE && is_ime_or_composition_key(*named) => {}
                     _ => {
                         // Do nothing, don't set as handled.
                         return;
@@ -1156,6 +1195,7 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
 
             TextEvent::ClipboardPaste(text) => {
                 if EDITABLE {
+                    ctx.set_handled();
                     let normalized = self.normalize_external_text(text);
                     if !normalized.is_empty()
                         || self.editor.selected_text().is_some_and(|s| !s.is_empty())

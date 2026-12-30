@@ -38,6 +38,8 @@ pub struct RadioButton {
     // FIXME - Remove label child, have this widget only be a box with a checkmark.
     label: WidgetPod<Label>,
     parent_group: Option<WidgetId>,
+    /// Whether Space was pressed on this radio button and not yet released or cancelled.
+    key_armed: bool,
 }
 
 impl RadioButton {
@@ -47,6 +49,7 @@ impl RadioButton {
             selected: checked,
             label: WidgetPod::new(Label::new(text)),
             parent_group: None,
+            key_armed: false,
         }
     }
 
@@ -56,6 +59,7 @@ impl RadioButton {
             selected: checked,
             label: label.to_pod(),
             parent_group: None,
+            key_armed: false,
         }
     }
 }
@@ -161,7 +165,7 @@ impl Widget for RadioButton {
                 ctx.capture_pointer();
                 trace!("RadioButton {:?} pressed", ctx.widget_id());
             }
-            PointerEvent::Up { .. } if ctx.is_active() && ctx.is_hovered() => {
+            PointerEvent::Up { .. } if ctx.is_pointer_capture_target() && ctx.is_hovered() => {
                 trace!("RadioButton {:?} released", ctx.widget_id());
                 self.select(ctx);
             }
@@ -176,10 +180,19 @@ impl Widget for RadioButton {
         event: &TextEvent,
     ) {
         match event {
-            TextEvent::Keyboard(event) if event.state.is_up() => {
-                if matches!(&event.key, Key::Character(c) if c == " ") {
+            TextEvent::Keyboard(event) if matches!(&event.key, Key::Character(c) if c == " ") => {
+                if event.state.is_down() {
+                    self.key_armed = true;
+                    ctx.set_active(true);
+                    ctx.set_handled();
+                } else if std::mem::take(&mut self.key_armed) {
+                    ctx.set_active(false);
                     self.select(ctx);
+                    ctx.set_handled();
                 }
+            }
+            TextEvent::WindowFocusChange(false) if std::mem::take(&mut self.key_armed) => {
+                ctx.set_active(false);
             }
             _ => (),
         }
@@ -215,12 +228,25 @@ impl Widget for RadioButton {
 
                 self.parent_group = Some(id);
             }
-            Update::HoveredChanged(_) | Update::FocusChanged(_) => {
+            Update::FocusChanged(focused) => {
+                if !focused && std::mem::take(&mut self.key_armed) {
+                    ctx.set_active(false);
+                }
                 ctx.request_pre_paint();
                 ctx.request_paint_only();
             }
-            Update::ActiveChanged(_) | Update::DisabledChanged(_) => {
+            Update::HoveredChanged(_) | Update::ActiveChanged(_) => {
+                ctx.request_pre_paint();
                 ctx.request_paint_only();
+            }
+            Update::DisabledChanged(disabled) => {
+                if *disabled && std::mem::take(&mut self.key_armed) {
+                    ctx.set_active(false);
+                }
+                ctx.request_paint_only();
+            }
+            Update::StashedChanged(true) if std::mem::take(&mut self.key_armed) => {
+                ctx.set_active(false);
             }
 
             _ => {}

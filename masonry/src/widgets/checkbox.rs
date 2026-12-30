@@ -43,6 +43,8 @@ pub struct Checkbox {
     checked: bool,
     // FIXME - Remove label child, have this widget only be a box with a checkmark.
     label: WidgetPod<Label>,
+    /// Whether Space was pressed on this checkbox and not yet released or cancelled.
+    key_armed: bool,
 }
 
 // --- MARK: BUILDERS
@@ -52,6 +54,7 @@ impl Checkbox {
         Self {
             checked,
             label: WidgetPod::new(Label::new(text)),
+            key_armed: false,
         }
     }
 
@@ -60,6 +63,7 @@ impl Checkbox {
         Self {
             checked,
             label: label.to_pod(),
+            key_armed: false,
         }
     }
 }
@@ -112,7 +116,7 @@ impl Widget for Checkbox {
                 ctx.capture_pointer();
                 trace!("Checkbox {:?} pressed", ctx.widget_id());
             }
-            PointerEvent::Up { .. } if ctx.is_active() && ctx.is_hovered() => {
+            PointerEvent::Up { .. } if ctx.is_pointer_capture_target() && ctx.is_hovered() => {
                 ctx.submit_action::<Self::Action>(CheckboxToggled(!self.checked));
                 trace!("Checkbox {:?} released", ctx.widget_id());
             }
@@ -127,10 +131,19 @@ impl Widget for Checkbox {
         event: &TextEvent,
     ) {
         match event {
-            TextEvent::Keyboard(event) if event.state.is_up() => {
-                if matches!(&event.key, Key::Character(c) if c == " ") {
+            TextEvent::Keyboard(event) if matches!(&event.key, Key::Character(c) if c == " ") => {
+                if event.state.is_down() {
+                    self.key_armed = true;
+                    ctx.set_active(true);
+                    ctx.set_handled();
+                } else if std::mem::take(&mut self.key_armed) {
+                    ctx.set_active(false);
                     ctx.submit_action::<Self::Action>(CheckboxToggled(!self.checked));
+                    ctx.set_handled();
                 }
+            }
+            TextEvent::WindowFocusChange(false) if std::mem::take(&mut self.key_armed) => {
+                ctx.set_active(false);
             }
             _ => (),
         }
@@ -160,12 +173,25 @@ impl Widget for Checkbox {
 
     fn update(&mut self, ctx: &mut UpdateCtx<'_>, _props: &mut PropertiesMut<'_>, event: &Update) {
         match event {
-            Update::HoveredChanged(_) | Update::FocusChanged(_) => {
+            Update::FocusChanged(focused) => {
+                if !focused && std::mem::take(&mut self.key_armed) {
+                    ctx.set_active(false);
+                }
                 ctx.request_pre_paint();
                 ctx.request_paint_only();
             }
-            Update::DisabledChanged(_) => {
+            Update::HoveredChanged(_) | Update::ActiveChanged(_) => {
+                ctx.request_pre_paint();
                 ctx.request_paint_only();
+            }
+            Update::DisabledChanged(disabled) => {
+                if *disabled && std::mem::take(&mut self.key_armed) {
+                    ctx.set_active(false);
+                }
+                ctx.request_paint_only();
+            }
+            Update::StashedChanged(true) if std::mem::take(&mut self.key_armed) => {
+                ctx.set_active(false);
             }
             _ => {}
         }
