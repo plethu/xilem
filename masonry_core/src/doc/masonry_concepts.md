@@ -78,7 +78,9 @@ Interactive widgets (e.g. buttons) should have a way to indicate when they are a
 
 ## Text focus
 
-Focus marks whether a widget receives text events.
+Text events normally go to the focused widget.
+When no widget has focus, a host can [send a single keyboard event](crate::app::RenderRoot::handle_keyboard_event_with_target) to a widget without giving it focus.
+For example, a dialog can keep scrolling while its focused control is temporarily disabled.
 
 To give a simple example, when you click a text input, the text input gets focus: anything you type on your keyboard will be sent to that text input.
 

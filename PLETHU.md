@@ -289,6 +289,13 @@ focus (#32).
 Upstream has nothing on moving the focus by direction, and is likely to question a new `Widget`
 method. Without it the host has to know every widget that uses arrow keys.
 
+## Keyboard events without focus
+
+`RenderRoot::handle_keyboard_event_with_target` lets a host send one key to a scrollable
+ancestor while a dialog control is disabled (#86). A focused widget still gets the key first.
+With no focus, the target must be interactive and inside the active scope or a subwindow over it.
+Normal bubbling and Tab navigation still apply. The target expires with the event.
+
 ## Focus scopes
 
 A widget can be a focus scope (`NewWidget::with_focus_scope`, `MutateCtx::set_focus_scope`, Xilem's

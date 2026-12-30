@@ -163,7 +163,11 @@ pub trait Widget: AsDynWidget + Any {
 
     /// Handles a text event.
     ///
-    /// Text events will target the [focused widget], then bubble to each parent.
+    /// Text events target the [focused widget], then bubble to each parent.
+    /// When no widget has focus, the host may [target one keyboard event]
+    /// without moving focus.
+    ///
+    /// [target one keyboard event]: crate::app::RenderRoot::handle_keyboard_event_with_target
     ///
     /// [focused widget]: crate::doc::masonry_concepts#text-focus
     fn on_text_event(

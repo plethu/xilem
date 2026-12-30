@@ -24,10 +24,10 @@ use crate::app::{DamageTracker, FocusOutcome, FocusStep, VisualLayerPlan};
 use crate::core::keyboard::Key;
 use crate::core::{
     AccessCtx, AccessEvent, BrushIndex, CursorIcon, DefaultProperties, DirectionUse, ErasedAction,
-    FromDynWidget, Handled, Ime, ImePurpose, NewWidget, PointerEvent, PropertiesRef, PropertyArena,
-    PropertyStack, PropertyStackId, QueryCtx, ResizeDirection, SubwindowId, SubwindowType,
-    TextEvent, TimerData, TimerKey, Widget, WidgetArena, WidgetArenaNode, WidgetId, WidgetMut,
-    WidgetPod, WidgetRef, WidgetState, WidgetTag, WidgetTagInner, WindowEvent,
+    FromDynWidget, Handled, Ime, ImePurpose, KeyboardEvent, NewWidget, PointerEvent, PropertiesRef,
+    PropertyArena, PropertyStack, PropertyStackId, QueryCtx, ResizeDirection, SubwindowId,
+    SubwindowType, TextEvent, TimerData, TimerKey, Widget, WidgetArena, WidgetArenaNode, WidgetId,
+    WidgetMut, WidgetPod, WidgetRef, WidgetState, WidgetTag, WidgetTagInner, WindowEvent,
 };
 use crate::imaging::record::Scene;
 use crate::passes::accessibility::run_accessibility_pass;
@@ -720,8 +720,29 @@ impl RenderRoot {
 
     /// Handles a text event.
     pub fn handle_text_event(&mut self, event: TextEvent) -> Handled {
+        self.dispatch_text_event(event, None)
+    }
+
+    /// Handles a keyboard event with a target to use when no widget has text focus.
+    ///
+    /// The target applies to this event only. A focused widget takes priority.
+    /// Missing, disabled, stashed or out-of-scope targets are ignored. Key handling
+    /// and default behavior, such as Tab navigation, can still move focus.
+    pub fn handle_keyboard_event_with_target(
+        &mut self,
+        event: KeyboardEvent,
+        target_if_unfocused: WidgetId,
+    ) -> Handled {
+        self.dispatch_text_event(TextEvent::Keyboard(event), Some(target_if_unfocused))
+    }
+
+    fn dispatch_text_event(
+        &mut self,
+        event: TextEvent,
+        target_if_unfocused: Option<WidgetId>,
+    ) -> Handled {
         let _span = info_span!("text_event");
-        let handled = run_on_text_event_pass(self, &event);
+        let handled = run_on_text_event_pass(self, &event, target_if_unfocused);
         run_update_focus_pass(self);
 
         if matches!(event, TextEvent::Ime(Ime::Enabled)) {
@@ -1364,8 +1385,8 @@ impl RenderRoot {
                     return FocusOutcome::Unmoved;
                 }
                 let key = Key::Named(step.direction.arrow_key());
-                run_on_text_event_pass(self, &TextEvent::key_down(key.clone()));
-                run_on_text_event_pass(self, &TextEvent::key_up(key));
+                run_on_text_event_pass(self, &TextEvent::key_down(key.clone()), None);
+                run_on_text_event_pass(self, &TextEvent::key_up(key), None);
                 self.run_rewrite_passes();
                 return FocusOutcome::Kept;
             }
