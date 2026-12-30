@@ -227,12 +227,25 @@ pub fn default_property_set() -> DefaultProperties {
 
     // SelectorItem
     properties.insert::<SelectorItem, _>(Padding::from_vh(6.px(), 16.px()));
+    properties.insert::<SelectorItem, _>(BorderWidth {
+        width: BORDER_WIDTH,
+    });
     properties.insert::<SelectorItem, _>(Background::Color(ZYNC_900));
+    properties.insert::<SelectorItem, _>(BorderColor {
+        color: Color::TRANSPARENT,
+    });
     {
         let mut stack = PropertyStack::new();
         stack.push_layer(
             Selector::new().with_hovered(true),
             Background::Color(ZYNC_800),
+        );
+        stack.push_layer(
+            Selector::new().with_focused(true),
+            (
+                Background::Color(ZYNC_800),
+                BorderColor { color: FOCUS_COLOR },
+            ),
         );
         stack.push_layer(
             Selector::new().with_active(true),

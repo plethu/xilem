@@ -112,6 +112,16 @@ button from its header label (#47). `CheckmarkSize` replaces the indicator size 
 checkbox centres its box and mark beside the label as upstream does, with the configured size and
 pixel snapping.
 
+`Selector`, `SelectorMenu`, and `SelectorItem` implement the select-only combobox keyboard and
+accessibility pattern (#37). `ArrowDown` and `ArrowUp` open a closed `Selector` without trapping
+spatial `focus_toward`, opening focuses the selected `SelectorItem`, `ArrowDown`, `ArrowUp`, `Home`,
+and `End` move focus within the menu while clamping at its ends, `Enter` and `Space` confirm,
+`Escape` closes and restores focus to the `Selector`, and `Tab`, Shift-`Tab`, clicking outside, or
+losing focus closes the menu cleanly while continuing `Tab` navigation from the `Selector`.
+`Selector` exposes `expanded`, `has_popup`, `controls`, its selected `value`, and
+`Action::SetValue`; `SelectorMenu` exposes `Role::ListBox` with `size_of_set`; and `SelectorItem`
+accepts focus, exposes `Role::ListBoxOption` with `selected` state, and handles `Action::Click`.
+
 A `Switch`'s track takes a `TrackLength`, or is twice as long as it is thick as upstream's is. Its
 thumb keeps as far from the track's ends as from its sides (#45), only the primary button presses
 it, and like a `Button` it ignores the release of a key pressed elsewhere. A disabled `Switch` or

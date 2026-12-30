@@ -25,6 +25,8 @@ pub struct Selector {
     pub(crate) options: Vec<String>,
     pub(crate) selected_option: usize,
     pub(crate) child: WidgetPod<Label>,
+    /// Widget ID of the currently attached [`SelectorMenu`], if open.
+    pub(crate) open_menu_id: Option<WidgetId>,
     /// Whether Enter or Space was pressed on this selector and not yet released or cancelled.
     key_armed: bool,
 }
@@ -46,6 +48,7 @@ impl Selector {
             options,
             selected_option: 0,
             child: WidgetPod::new(Label::new("")),
+            open_menu_id: None,
             key_armed: false,
         }
     }
@@ -75,6 +78,10 @@ impl Selector {
             debug_panic!("cannot create selector with no option");
             options = vec![String::new()];
         }
+        if let Some(menu) = this.ctx.get_attached_subwindow::<SelectorMenu>() {
+            this.ctx.remove_subwindow(menu);
+            this.widget.open_menu_id = None;
+        }
         this.widget.options = options;
         Self::select_option(this, 0);
     }
@@ -94,6 +101,7 @@ impl Selector {
 
         let option = this.widget.options[selected_option].clone();
         Label::set_text(&mut Self::child_mut(this), option);
+        this.ctx.request_accessibility_update();
     }
 
     /// Returns a mutable reference to the child label.
@@ -114,14 +122,10 @@ pub struct SelectionChanged {
 // --- MARK: HELPERS
 
 impl Selector {
-    fn toggle_selector_subwindow(&mut self, ctx: &mut EventCtx<'_>) {
-        // If there's a selector menu, remove it.
-        if let Some(menu) = ctx.get_attached_subwindow::<SelectorMenu>() {
-            ctx.remove_subwindow(menu);
+    fn open_selector_subwindow(&mut self, ctx: &mut EventCtx<'_>) {
+        if ctx.get_attached_subwindow::<SelectorMenu>().is_some() {
             return;
         }
-
-        // Else create selector menu
 
         let subwindow_type = SubwindowType::Selector {
             options: self.options.clone(),
@@ -129,12 +133,18 @@ impl Selector {
         };
 
         let mut menu = SelectorMenu::new(ctx.widget_id());
-        for option in self.options.iter() {
-            let item = SelectorItem::new(option.clone());
-            menu = menu.with(NewWidget::new(item));
+        for (i, option) in self.options.iter().enumerate() {
+            let selected = i == self.selected_option;
+            let mut item =
+                NewWidget::new(SelectorItem::new(option.clone()).with_selected(selected));
+            if selected {
+                item = item.with_auto_focus(true);
+            }
+            menu = menu.with(item);
         }
 
         let subwindow_widget = NewWidget::new(menu);
+        self.open_menu_id = Some(subwindow_widget.id());
 
         // TODO: We should ideally create a subwindow with the same transform as this widget.
         let border_box = ctx.border_box();
@@ -143,6 +153,23 @@ impl Selector {
             subwindow_widget,
             ctx.to_window(border_box.origin()) + Vec2::new(0., border_box.size().height),
         );
+        ctx.request_accessibility_update();
+    }
+
+    fn close_selector_subwindow(&mut self, ctx: &mut EventCtx<'_>) -> bool {
+        let Some(menu) = ctx.get_attached_subwindow::<SelectorMenu>() else {
+            return false;
+        };
+        ctx.remove_subwindow(menu);
+        self.open_menu_id = None;
+        ctx.request_accessibility_update();
+        true
+    }
+
+    fn toggle_selector_subwindow(&mut self, ctx: &mut EventCtx<'_>) {
+        if !self.close_selector_subwindow(ctx) {
+            self.open_selector_subwindow(ctx);
+        }
     }
 }
 
@@ -157,7 +184,10 @@ impl Widget for Selector {
         event: &PointerEvent,
     ) {
         match event {
-            PointerEvent::Down(..) if ctx.get_attached_subwindow::<SelectorMenu>().is_none() => {
+            PointerEvent::Down(..)
+                if self.open_menu_id.is_none()
+                    && ctx.get_attached_subwindow::<SelectorMenu>().is_none() =>
+            {
                 ctx.capture_pointer();
             }
             PointerEvent::Up(PointerButtonEvent { .. })
@@ -189,7 +219,19 @@ impl Widget for Selector {
                     self.toggle_selector_subwindow(ctx);
                     ctx.set_handled();
                 }
-                // TODO - On arrow key, change selected_item
+            }
+            TextEvent::Keyboard(event)
+                if event.state.is_down()
+                    && matches!(
+                        event.key,
+                        Key::Named(NamedKey::ArrowDown | NamedKey::ArrowUp)
+                    ) =>
+            {
+                if std::mem::take(&mut self.key_armed) {
+                    ctx.set_active(false);
+                }
+                self.open_selector_subwindow(ctx);
+                ctx.set_handled();
             }
             TextEvent::WindowFocusChange(false) if std::mem::take(&mut self.key_armed) => {
                 ctx.set_active(false);
@@ -209,7 +251,31 @@ impl Widget for Selector {
     ) {
         match event.action {
             accesskit::Action::Click => {
-                self.toggle_selector_subwindow(ctx);
+                if self.close_selector_subwindow(ctx) {
+                    ctx.request_focus();
+                } else {
+                    self.open_selector_subwindow(ctx);
+                }
+                ctx.set_handled();
+            }
+            accesskit::Action::SetValue => {
+                if let Some(accesskit::ActionData::Value(value)) = &event.data
+                    && let Some(index) = self.options.iter().position(|option| option == &**value)
+                {
+                    if self.close_selector_subwindow(ctx) {
+                        ctx.request_focus();
+                    }
+                    let selected_content = self.options[index].clone();
+                    ctx.submit_action::<SelectionChanged>(SelectionChanged {
+                        selected_content,
+                        index,
+                    });
+                    ctx.mutate_self_later(move |mut selector| {
+                        let mut selector = selector.downcast::<Self>();
+                        Self::select_option(&mut selector, index);
+                    });
+                    ctx.set_handled();
+                }
             }
             _ => {}
         }
@@ -233,14 +299,28 @@ impl Widget for Selector {
                 ctx.request_paint_only();
             }
             Update::DisabledChanged(disabled) => {
-                if *disabled && std::mem::take(&mut self.key_armed) {
-                    ctx.set_active(false);
+                if *disabled {
+                    if std::mem::take(&mut self.key_armed) {
+                        ctx.set_active(false);
+                    }
+                    if let Some(menu) = ctx.get_attached_subwindow::<SelectorMenu>() {
+                        ctx.remove_subwindow(menu);
+                        self.open_menu_id = None;
+                        ctx.request_accessibility_update();
+                    }
                 }
                 ctx.request_pre_paint();
                 ctx.request_paint_only();
             }
-            Update::StashedChanged(true) if std::mem::take(&mut self.key_armed) => {
-                ctx.set_active(false);
+            Update::StashedChanged(true) => {
+                if std::mem::take(&mut self.key_armed) {
+                    ctx.set_active(false);
+                }
+                if let Some(menu) = ctx.get_attached_subwindow::<SelectorMenu>() {
+                    ctx.remove_subwindow(menu);
+                    self.open_menu_id = None;
+                    ctx.request_accessibility_update();
+                }
             }
             Update::HoveredChanged(_) | Update::ActiveChanged(_) => {
                 ctx.request_pre_paint();
@@ -320,12 +400,19 @@ impl Widget for Selector {
 
     fn accessibility(
         &mut self,
-        _ctx: &mut AccessCtx<'_>,
+        ctx: &mut AccessCtx<'_>,
         _props: &PropertiesRef<'_>,
         node: &mut Node,
     ) {
+        let is_open = ctx.get_attached_subwindow::<SelectorMenu>().is_some();
         node.add_action(accesskit::Action::Click);
-        // TODO - Add accesskit::Action::SetValue
+        node.add_action(accesskit::Action::SetValue);
+        node.set_has_popup(accesskit::HasPopup::Listbox);
+        node.set_expanded(is_open);
+        if is_open && let Some(menu_id) = self.open_menu_id {
+            node.set_controls(vec![menu_id.into()]);
+        }
+        node.set_value(self.options[self.selected_option].as_str());
     }
 
     fn children_ids(&self) -> ChildrenIds {
@@ -350,9 +437,54 @@ impl Widget for Selector {
 // --- MARK: TESTS
 #[cfg(test)]
 mod tests {
+    use accesskit::{Action, ActionData, ActionRequest, HasPopup, NodeId, Role, TreeId};
+
     use super::*;
+    use crate::app::FocusOutcome;
+    use crate::core::{FocusDirection, Handled, PointerButton, WidgetTag};
     use crate::testing::TestHarness;
     use crate::theme::test_property_set;
+    use crate::widgets::{Button, ButtonPress, Flex};
+
+    fn options() -> Vec<String> {
+        vec!["Alpha".into(), "Beta".into(), "Gamma".into()]
+    }
+
+    fn open_menu_ids<W: Widget>(harness: &mut TestHarness<W>) -> (WidgetId, Vec<WidgetId>) {
+        let menu = harness.render_root().get_subwindow_root(1);
+        let item_ids = menu
+            .children()
+            .into_iter()
+            .map(|child| child.id())
+            .collect();
+        (menu.id(), item_ids)
+    }
+
+    fn selector_label<W: Widget>(harness: &mut TestHarness<W>, tag: WidgetTag<Selector>) -> String {
+        harness.edit_widget(tag, |mut selector| {
+            let label = Selector::child_mut(&mut selector);
+            label.widget.text().to_string()
+        })
+    }
+
+    fn selector_is_open<W: Widget>(harness: &TestHarness<W>, tag: WidgetTag<Selector>) -> bool {
+        harness
+            .get_widget(tag)
+            .ctx()
+            .get_attached_subwindow::<SelectorMenu>()
+            .is_some()
+    }
+
+    fn press_and_release<W: Widget>(harness: &mut TestHarness<W>, key: Key) {
+        assert_eq!(
+            harness.process_text_event(TextEvent::key_down(key.clone())),
+            Handled::Yes
+        );
+        assert_eq!(
+            harness.process_text_event(TextEvent::key_up(key)),
+            Handled::Yes
+        );
+    }
 
     #[test]
     fn with_selected_option() {
@@ -370,5 +502,643 @@ mod tests {
         });
     }
 
-    // TODO - Add holistic tests that exercise subwindow behavior.
+    #[test]
+    fn open_with_space_enter_and_arrows_without_double_toggle() {
+        let space = Key::Character(" ".into());
+        let enter = Key::Named(NamedKey::Enter);
+
+        // Space and Enter require press+release and focus the selected item without double-toggling.
+        for key in [space, enter] {
+            let selector_tag = WidgetTag::unique();
+            let selector = Selector::new(options())
+                .with_selected_option(1)
+                .prepare()
+                .with_tag(selector_tag);
+            let mut harness =
+                TestHarness::create_with_size(test_property_set(), selector, (240, 200));
+            let selector_id = harness.get_widget(selector_tag).id();
+            harness.focus_on(selector_tag);
+
+            // Stray key-up does nothing.
+            assert_eq!(
+                harness.process_text_event(TextEvent::key_up(key.clone())),
+                Handled::No
+            );
+            assert!(!selector_is_open(&harness, selector_tag));
+
+            // Key-down arms without opening yet.
+            assert_eq!(
+                harness.process_text_event(TextEvent::key_down(key.clone())),
+                Handled::Yes
+            );
+            assert!(!selector_is_open(&harness, selector_tag));
+            assert!(harness.get_widget(selector_tag).ctx().is_active());
+
+            // Armed key-up opens menu and moves focus to the currently selected item (index 1).
+            assert_eq!(
+                harness.process_text_event(TextEvent::key_up(key.clone())),
+                Handled::Yes
+            );
+            assert!(selector_is_open(&harness, selector_tag));
+            assert!(!harness.get_widget(selector_tag).ctx().is_active());
+
+            let (menu_id, item_ids) = open_menu_ids(&mut harness);
+            assert!(harness.try_get_widget_with_id(menu_id).is_some());
+            assert_eq!(harness.focused_widget_id(), Some(item_ids[1]));
+
+            // Another key-up must not activate the newly focused item or close the menu.
+            assert_eq!(
+                harness.process_text_event(TextEvent::key_up(key)),
+                Handled::No
+            );
+            assert!(selector_is_open(&harness, selector_tag));
+            assert_eq!(harness.focused_widget_id(), Some(item_ids[1]));
+            assert_eq!(harness.pop_action::<SelectionChanged>(), None);
+            assert_eq!(selector_id, harness.get_widget(selector_tag).id());
+        }
+
+        // ArrowDown and ArrowUp open on key-down and focus the currently selected item.
+        for key in [
+            Key::Named(NamedKey::ArrowDown),
+            Key::Named(NamedKey::ArrowUp),
+        ] {
+            let selector_tag = WidgetTag::unique();
+            let selector = Selector::new(options())
+                .with_selected_option(2)
+                .prepare()
+                .with_tag(selector_tag);
+            let mut harness =
+                TestHarness::create_with_size(test_property_set(), selector, (240, 200));
+            harness.focus_on(selector_tag);
+
+            assert_eq!(
+                harness.process_text_event(TextEvent::key_down(key.clone())),
+                Handled::Yes
+            );
+            assert!(selector_is_open(&harness, selector_tag));
+            let (_, item_ids) = open_menu_ids(&mut harness);
+            assert_eq!(harness.focused_widget_id(), Some(item_ids[2]));
+
+            // Releasing the opening arrow key does not move focus or close the menu.
+            assert_eq!(
+                harness.process_text_event(TextEvent::key_up(key)),
+                Handled::No
+            );
+            assert!(selector_is_open(&harness, selector_tag));
+            assert_eq!(harness.focused_widget_id(), Some(item_ids[2]));
+        }
+    }
+
+    #[test]
+    fn menu_keyboard_navigation_and_clamping() {
+        let selector_tag = WidgetTag::unique();
+        let selector = Selector::new(options()).prepare().with_tag(selector_tag);
+        let mut harness = TestHarness::create_with_size(test_property_set(), selector, (240, 200));
+        harness.focus_on(selector_tag);
+
+        assert_eq!(
+            harness.process_text_event(TextEvent::key_down(Key::Named(NamedKey::ArrowDown))),
+            Handled::Yes
+        );
+        let (_, item_ids) = open_menu_ids(&mut harness);
+        assert_eq!(harness.focused_widget_id(), Some(item_ids[0]));
+
+        // ArrowDown steps forward and clamps at the last item while staying handled.
+        for expected in [item_ids[1], item_ids[2], item_ids[2]] {
+            assert_eq!(
+                harness.process_text_event(TextEvent::key_down(Key::Named(NamedKey::ArrowDown))),
+                Handled::Yes
+            );
+            assert_eq!(harness.focused_widget_id(), Some(expected));
+        }
+
+        // ArrowUp steps backward and clamps at the first item while staying handled.
+        for expected in [item_ids[1], item_ids[0], item_ids[0]] {
+            assert_eq!(
+                harness.process_text_event(TextEvent::key_down(Key::Named(NamedKey::ArrowUp))),
+                Handled::Yes
+            );
+            assert_eq!(harness.focused_widget_id(), Some(expected));
+        }
+
+        // End and Home jump to the last and first items.
+        assert_eq!(
+            harness.process_text_event(TextEvent::key_down(Key::Named(NamedKey::End))),
+            Handled::Yes
+        );
+        assert_eq!(harness.focused_widget_id(), Some(item_ids[2]));
+
+        assert_eq!(
+            harness.process_text_event(TextEvent::key_down(Key::Named(NamedKey::Home))),
+            Handled::Yes
+        );
+        assert_eq!(harness.focused_widget_id(), Some(item_ids[0]));
+
+        // Unrelated keys remain unhandled.
+        assert_eq!(
+            harness.process_text_event(TextEvent::key_down(Key::Character("z".into()))),
+            Handled::No
+        );
+    }
+
+    #[test]
+    fn select_option_with_enter_and_space() {
+        let selector_tag = WidgetTag::unique();
+        let selector = Selector::new(options()).prepare().with_tag(selector_tag);
+        let mut harness = TestHarness::create_with_size(test_property_set(), selector, (240, 200));
+        let selector_id = harness.get_widget(selector_tag).id();
+        harness.focus_on(selector_tag);
+
+        // Open, navigate to Beta (index 1), confirm with Enter.
+        assert_eq!(
+            harness.process_text_event(TextEvent::key_down(Key::Named(NamedKey::ArrowDown))),
+            Handled::Yes
+        );
+        assert_eq!(
+            harness.process_text_event(TextEvent::key_down(Key::Named(NamedKey::ArrowDown))),
+            Handled::Yes
+        );
+        let (menu_id, item_ids) = open_menu_ids(&mut harness);
+        assert_eq!(harness.focused_widget_id(), Some(item_ids[1]));
+
+        assert_eq!(
+            harness.process_text_event(TextEvent::key_down(Key::Named(NamedKey::Enter))),
+            Handled::Yes
+        );
+        assert!(harness.get_widget_with_id(item_ids[1]).ctx().is_active());
+        assert_eq!(
+            harness.process_text_event(TextEvent::key_up(Key::Named(NamedKey::Enter))),
+            Handled::Yes
+        );
+
+        assert_eq!(
+            harness.pop_action::<SelectionChanged>(),
+            Some((
+                SelectionChanged {
+                    selected_content: "Beta".into(),
+                    index: 1,
+                },
+                selector_id,
+            ))
+        );
+        assert_eq!(selector_label(&mut harness, selector_tag), "Beta");
+        assert!(!selector_is_open(&harness, selector_tag));
+        assert!(harness.try_get_widget_with_id(menu_id).is_none());
+        assert_eq!(harness.focused_widget_id(), Some(selector_id));
+
+        // Stray Enter key-up on Selector must not reopen the menu.
+        assert_eq!(
+            harness.process_text_event(TextEvent::key_up(Key::Named(NamedKey::Enter))),
+            Handled::No
+        );
+        assert!(!selector_is_open(&harness, selector_tag));
+
+        // Reopen, hold Enter on Beta, move to Gamma with ArrowDown, then release Enter:
+        // moving focus disarms the held key so Gamma is not accidentally confirmed.
+        assert_eq!(
+            harness.process_text_event(TextEvent::key_down(Key::Named(NamedKey::ArrowDown))),
+            Handled::Yes
+        );
+        let (_, item_ids) = open_menu_ids(&mut harness);
+        assert_eq!(harness.focused_widget_id(), Some(item_ids[1]));
+        assert_eq!(
+            harness.process_text_event(TextEvent::key_down(Key::Named(NamedKey::Enter))),
+            Handled::Yes
+        );
+        assert_eq!(
+            harness.process_text_event(TextEvent::key_down(Key::Named(NamedKey::ArrowDown))),
+            Handled::Yes
+        );
+        assert_eq!(harness.focused_widget_id(), Some(item_ids[2]));
+        assert_eq!(
+            harness.process_text_event(TextEvent::key_up(Key::Named(NamedKey::Enter))),
+            Handled::No
+        );
+        assert!(selector_is_open(&harness, selector_tag));
+        assert_eq!(harness.pop_action::<SelectionChanged>(), None);
+
+        // Confirm Gamma with Space.
+        press_and_release(&mut harness, Key::Character(" ".into()));
+        assert_eq!(
+            harness.pop_action::<SelectionChanged>(),
+            Some((
+                SelectionChanged {
+                    selected_content: "Gamma".into(),
+                    index: 2,
+                },
+                selector_id,
+            ))
+        );
+        assert_eq!(selector_label(&mut harness, selector_tag), "Gamma");
+        assert!(!selector_is_open(&harness, selector_tag));
+        assert_eq!(harness.focused_widget_id(), Some(selector_id));
+
+        // Stray Space key-up on Selector must not reopen the menu.
+        assert_eq!(
+            harness.process_text_event(TextEvent::key_up(Key::Character(" ".into()))),
+            Handled::No
+        );
+        assert!(!selector_is_open(&harness, selector_tag));
+    }
+
+    #[test]
+    fn escape_cancels_and_restores_focus() {
+        let selector_tag = WidgetTag::unique();
+        let selector = Selector::new(options()).prepare().with_tag(selector_tag);
+        let mut harness = TestHarness::create_with_size(test_property_set(), selector, (240, 200));
+        let selector_id = harness.get_widget(selector_tag).id();
+        harness.focus_on(selector_tag);
+
+        press_and_release(&mut harness, Key::Named(NamedKey::Enter));
+        let (menu_id, _) = open_menu_ids(&mut harness);
+        assert_eq!(
+            harness.process_text_event(TextEvent::key_down(Key::Named(NamedKey::End))),
+            Handled::Yes
+        );
+
+        assert_eq!(
+            harness.process_text_event(TextEvent::key_down(Key::Named(NamedKey::Escape))),
+            Handled::Yes
+        );
+        assert!(!selector_is_open(&harness, selector_tag));
+        assert!(harness.try_get_widget_with_id(menu_id).is_none());
+        assert_eq!(harness.focused_widget_id(), Some(selector_id));
+        assert_eq!(harness.pop_action::<SelectionChanged>(), None);
+        assert_eq!(selector_label(&mut harness, selector_tag), "Alpha");
+    }
+
+    #[test]
+    fn focus_leaving_closes_menu() {
+        let before_tag = WidgetTag::unique();
+        let selector_tag = WidgetTag::unique();
+        let after_tag = WidgetTag::unique();
+        let root = Flex::column()
+            .with_fixed(Button::with_text("Before").prepare().with_tag(before_tag))
+            .with_fixed(Selector::new(options()).prepare().with_tag(selector_tag))
+            .with_fixed(Button::with_text("After").prepare().with_tag(after_tag))
+            .prepare();
+        let mut harness = TestHarness::create_with_size(test_property_set(), root, (240, 240));
+        let before_id = harness.get_widget(before_tag).id();
+        let selector_id = harness.get_widget(selector_tag).id();
+        let after_id = harness.get_widget(after_tag).id();
+
+        // Tab closes menu and moves focus to After without selecting.
+        harness.focus_on(selector_tag);
+        press_and_release(&mut harness, Key::Named(NamedKey::Enter));
+        let (menu_id, _) = open_menu_ids(&mut harness);
+        harness.process_text_event(TextEvent::key_down(Key::Named(NamedKey::ArrowDown)));
+        harness.press_tab_key(false);
+        assert!(!selector_is_open(&harness, selector_tag));
+        assert!(harness.try_get_widget_with_id(menu_id).is_none());
+        assert_eq!(harness.focused_widget_id(), Some(after_id));
+        assert_eq!(harness.pop_action::<SelectionChanged>(), None);
+        assert_eq!(selector_label(&mut harness, selector_tag), "Alpha");
+
+        // Shift+Tab closes menu and moves focus to Before.
+        harness.focus_on(selector_tag);
+        press_and_release(&mut harness, Key::Named(NamedKey::Enter));
+        let (menu_id, _) = open_menu_ids(&mut harness);
+        harness.press_tab_key(true);
+        assert!(!selector_is_open(&harness, selector_tag));
+        assert!(harness.try_get_widget_with_id(menu_id).is_none());
+        assert_eq!(harness.focused_widget_id(), Some(before_id));
+
+        // Programmatic focus on another widget closes menu without stealing focus back.
+        harness.focus_on(selector_tag);
+        press_and_release(&mut harness, Key::Named(NamedKey::Enter));
+        let (menu_id, _) = open_menu_ids(&mut harness);
+        harness.focus_on(before_tag);
+        assert!(!selector_is_open(&harness, selector_tag));
+        assert!(harness.try_get_widget_with_id(menu_id).is_none());
+        assert_eq!(harness.focused_widget_id(), Some(before_id));
+
+        // Clearing focus closes menu.
+        harness.focus_on(selector_tag);
+        press_and_release(&mut harness, Key::Named(NamedKey::Enter));
+        let (menu_id, _) = open_menu_ids(&mut harness);
+        harness.clear_focus();
+        assert!(!selector_is_open(&harness, selector_tag));
+        assert!(harness.try_get_widget_with_id(menu_id).is_none());
+        assert_eq!(harness.focused_widget_id(), None);
+
+        // Window blur closes menu cleanly without double-removing the subwindow.
+        harness.focus_on(selector_tag);
+        press_and_release(&mut harness, Key::Named(NamedKey::Enter));
+        let (menu_id, _) = open_menu_ids(&mut harness);
+        harness.process_text_event(TextEvent::WindowFocusChange(false));
+        assert!(!selector_is_open(&harness, selector_tag));
+        assert!(harness.try_get_widget_with_id(menu_id).is_none());
+        assert_eq!(harness.focused_widget_id(), Some(selector_id));
+    }
+
+    #[test]
+    fn tab_in_single_selector_and_focus_scope() {
+        // Standalone Selector: Tab closes menu and returns focus to the only focusable widget.
+        let selector_tag = WidgetTag::unique();
+        let mut harness = TestHarness::create_with_size(
+            test_property_set(),
+            Selector::new(options()).prepare().with_tag(selector_tag),
+            (240, 200),
+        );
+        let selector_id = harness.get_widget(selector_tag).id();
+        harness.focus_on(selector_tag);
+        press_and_release(&mut harness, Key::Named(NamedKey::Enter));
+        let (menu_id, _) = open_menu_ids(&mut harness);
+        harness.press_tab_key(false);
+        assert!(!selector_is_open(&harness, selector_tag));
+        assert!(harness.try_get_widget_with_id(menu_id).is_none());
+        assert_eq!(harness.focused_widget_id(), Some(selector_id));
+
+        // Selector inside a focus scope: Tab wraps within the scope and does not bounce into
+        // the closing menu.
+        let outside_tag = WidgetTag::unique();
+        let dlg_before_tag = WidgetTag::unique();
+        let dlg_selector_tag = WidgetTag::unique();
+        let dialog = Flex::column()
+            .with_fixed(
+                Button::with_text("Dialog Before")
+                    .prepare()
+                    .with_tag(dlg_before_tag),
+            )
+            .with_fixed(
+                Selector::new(options())
+                    .prepare()
+                    .with_tag(dlg_selector_tag),
+            )
+            .prepare()
+            .with_focus_scope(true);
+        let root = Flex::column()
+            .with_fixed(Button::with_text("Outside").prepare().with_tag(outside_tag))
+            .with_fixed(dialog)
+            .prepare();
+        let mut harness = TestHarness::create_with_size(test_property_set(), root, (240, 240));
+        let dlg_before_id = harness.get_widget(dlg_before_tag).id();
+        harness.focus_on(dlg_selector_tag);
+        press_and_release(&mut harness, Key::Named(NamedKey::Enter));
+        harness.press_tab_key(false);
+        assert!(!selector_is_open(&harness, dlg_selector_tag));
+        assert_eq!(harness.focused_widget_id(), Some(dlg_before_id));
+    }
+
+    #[test]
+    fn closed_selector_does_not_trap_focus_toward() {
+        let above_tag = WidgetTag::unique();
+        let selector_tag = WidgetTag::unique();
+        let below_tag = WidgetTag::unique();
+        let root = Flex::column()
+            .with_fixed(Button::with_text("Above").prepare().with_tag(above_tag))
+            .with_fixed(Selector::new(options()).prepare().with_tag(selector_tag))
+            .with_fixed(Button::with_text("Below").prepare().with_tag(below_tag))
+            .prepare();
+        let mut harness = TestHarness::create_with_size(test_property_set(), root, (240, 240));
+        let above_id = harness.get_widget(above_tag).id();
+        let below_id = harness.get_widget(below_tag).id();
+
+        // Closed Selector lets spatial focus move past it.
+        harness.focus_on(selector_tag);
+        assert_eq!(
+            harness.focus_toward(FocusDirection::Down),
+            FocusOutcome::Moved(below_id)
+        );
+        assert!(!selector_is_open(&harness, selector_tag));
+
+        harness.focus_on(selector_tag);
+        assert_eq!(
+            harness.focus_toward(FocusDirection::Up),
+            FocusOutcome::Moved(above_id)
+        );
+        assert!(!selector_is_open(&harness, selector_tag));
+
+        // Open SelectorMenu keeps spatial focus within the menu subwindow.
+        harness.focus_on(selector_tag);
+        press_and_release(&mut harness, Key::Named(NamedKey::Enter));
+        let (_, item_ids) = open_menu_ids(&mut harness);
+        assert_eq!(harness.focused_widget_id(), Some(item_ids[0]));
+        assert_eq!(
+            harness.focus_toward(FocusDirection::Down),
+            FocusOutcome::Moved(item_ids[1])
+        );
+        assert!(selector_is_open(&harness, selector_tag));
+    }
+
+    #[test]
+    fn accessibility_combobox_listbox_and_actions() {
+        let selector_tag = WidgetTag::unique();
+        let selector = Selector::new(options()).prepare().with_tag(selector_tag);
+        let mut harness = TestHarness::create_with_size(test_property_set(), selector, (240, 200));
+        let selector_id = harness.get_widget(selector_tag).id();
+        let _ = harness.render();
+
+        // Closed ComboBox metadata.
+        {
+            let node = harness.access_node(selector_tag).unwrap();
+            assert_eq!(node.role(), Role::ComboBox);
+            assert_eq!(node.data().is_expanded(), Some(false));
+            assert_eq!(node.data().has_popup(), Some(HasPopup::Listbox));
+            assert!(node.data().controls().is_empty());
+            assert_eq!(node.data().value(), Some("Alpha"));
+            assert!(node.data().supports_action(Action::Click));
+            assert!(node.data().supports_action(Action::SetValue));
+        }
+
+        // Open via AccessKit Click on Selector.
+        harness.process_access_event(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: selector_id.into(),
+            data: None,
+        });
+        assert!(selector_is_open(&harness, selector_tag));
+        let (menu_id, item_ids) = open_menu_ids(&mut harness);
+        assert_eq!(harness.focused_widget_id(), Some(item_ids[0]));
+        let _ = harness.render();
+
+        // Open ComboBox, ListBox, and ListBoxOption metadata.
+        {
+            let selector_node = harness.access_node(selector_tag).unwrap();
+            assert_eq!(selector_node.data().is_expanded(), Some(true));
+            assert_eq!(selector_node.data().controls(), &[NodeId::from(menu_id)]);
+
+            let state = harness.access_tree().state();
+            let menu_node = state
+                .node_by_tree_local_id(menu_id.into(), TreeId::ROOT)
+                .unwrap();
+            assert_eq!(menu_node.role(), Role::ListBox);
+            assert_eq!(menu_node.data().size_of_set(), Some(3));
+
+            for (i, item_id) in item_ids.iter().copied().enumerate() {
+                let item_node = state
+                    .node_by_tree_local_id(item_id.into(), TreeId::ROOT)
+                    .unwrap();
+                assert_eq!(item_node.role(), Role::ListBoxOption);
+                assert_eq!(item_node.data().is_selected(), Some(i == 0));
+                assert!(item_node.data().supports_action(Action::Click));
+                assert!(item_node.data().supports_action(Action::Focus));
+            }
+        }
+
+        // Choose Gamma (index 2) via AccessKit Click on its SelectorItem.
+        harness.process_access_event(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: item_ids[2].into(),
+            data: None,
+        });
+        assert_eq!(
+            harness.pop_action::<SelectionChanged>(),
+            Some((
+                SelectionChanged {
+                    selected_content: "Gamma".into(),
+                    index: 2,
+                },
+                selector_id,
+            ))
+        );
+        assert!(!selector_is_open(&harness, selector_tag));
+        assert_eq!(harness.focused_widget_id(), Some(selector_id));
+        let _ = harness.render();
+        {
+            let node = harness.access_node(selector_tag).unwrap();
+            assert_eq!(node.data().is_expanded(), Some(false));
+            assert!(node.data().controls().is_empty());
+            assert_eq!(node.data().value(), Some("Gamma"));
+        }
+
+        // SetValue directly on closed Selector selects Beta.
+        harness.process_access_event(ActionRequest {
+            action: Action::SetValue,
+            target_tree: TreeId::ROOT,
+            target_node: selector_id.into(),
+            data: Some(ActionData::Value("Beta".into())),
+        });
+        assert_eq!(
+            harness.pop_action::<SelectionChanged>(),
+            Some((
+                SelectionChanged {
+                    selected_content: "Beta".into(),
+                    index: 1,
+                },
+                selector_id,
+            ))
+        );
+        assert_eq!(selector_label(&mut harness, selector_tag), "Beta");
+        let _ = harness.render();
+        assert_eq!(
+            harness.access_node(selector_tag).unwrap().data().value(),
+            Some("Beta")
+        );
+
+        // Open and collapse via AccessKit Click on Selector restores focus to Selector.
+        harness.process_access_event(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: selector_id.into(),
+            data: None,
+        });
+        assert!(selector_is_open(&harness, selector_tag));
+        harness.process_access_event(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: selector_id.into(),
+            data: None,
+        });
+        assert!(!selector_is_open(&harness, selector_tag));
+        assert_eq!(harness.focused_widget_id(), Some(selector_id));
+    }
+
+    #[test]
+    fn pointer_open_select_and_toggle() {
+        let selector_tag = WidgetTag::unique();
+        let root = Selector::new(options()).prepare().with_tag(selector_tag);
+        let mut harness = TestHarness::create_with_size(test_property_set(), root, (240, 240));
+        let selector_id = harness.get_widget(selector_tag).id();
+
+        // Click Selector to open menu, then click Beta to select it.
+        harness.mouse_click_on(selector_tag, Some(PointerButton::Primary));
+        assert!(selector_is_open(&harness, selector_tag));
+        let (_, item_ids) = open_menu_ids(&mut harness);
+        let beta_center = {
+            let item = harness.get_widget_with_id(item_ids[1]);
+            item.ctx().window_transform() * item.ctx().border_box().center()
+        };
+        harness.mouse_move(beta_center);
+        harness.mouse_button_press(Some(PointerButton::Primary));
+        harness.mouse_button_release(Some(PointerButton::Primary));
+
+        assert_eq!(
+            harness.pop_action::<SelectionChanged>(),
+            Some((
+                SelectionChanged {
+                    selected_content: "Beta".into(),
+                    index: 1,
+                },
+                selector_id,
+            ))
+        );
+        assert_eq!(selector_label(&mut harness, selector_tag), "Beta");
+        assert!(!selector_is_open(&harness, selector_tag));
+        assert_eq!(harness.focused_widget_id(), Some(selector_id));
+
+        // Clicking Selector while open closes it instead of reopening.
+        harness.mouse_click_on(selector_tag, Some(PointerButton::Primary));
+        assert!(selector_is_open(&harness, selector_tag));
+        harness.mouse_click_on(selector_tag, Some(PointerButton::Primary));
+        assert!(!selector_is_open(&harness, selector_tag));
+    }
+
+    #[test]
+    fn pointer_outside_click_transfers_focus() {
+        let selector_tag = WidgetTag::unique();
+        let other_tag = WidgetTag::unique();
+        let root = Flex::row()
+            .with_fixed(Selector::new(options()).prepare().with_tag(selector_tag))
+            .with_fixed(Button::with_text("Other").prepare().with_tag(other_tag))
+            .prepare();
+        let mut harness = TestHarness::create_with_size(test_property_set(), root, (320, 200));
+        let other_id = harness.get_widget(other_tag).id();
+
+        harness.mouse_click_on(selector_tag, Some(PointerButton::Primary));
+        assert!(selector_is_open(&harness, selector_tag));
+
+        harness.mouse_click_on(other_tag, Some(PointerButton::Primary));
+        assert!(!selector_is_open(&harness, selector_tag));
+        assert_eq!(harness.focused_widget_id(), Some(other_id));
+        assert_eq!(
+            harness.pop_action::<ButtonPress>(),
+            Some((
+                ButtonPress {
+                    button: Some(PointerButton::Primary),
+                },
+                other_id,
+            ))
+        );
+        assert_eq!(harness.pop_action::<SelectionChanged>(), None);
+    }
+
+    #[test]
+    fn disable_and_set_options_close_open_menu() {
+        let selector_tag = WidgetTag::unique();
+        let selector = Selector::new(options()).prepare().with_tag(selector_tag);
+        let mut harness = TestHarness::create_with_size(test_property_set(), selector, (240, 200));
+        harness.focus_on(selector_tag);
+
+        press_and_release(&mut harness, Key::Named(NamedKey::Enter));
+        assert!(selector_is_open(&harness, selector_tag));
+        let (menu_id, _) = open_menu_ids(&mut harness);
+        harness.set_disabled(selector_tag, true);
+        assert!(!selector_is_open(&harness, selector_tag));
+        assert!(harness.try_get_widget_with_id(menu_id).is_none());
+
+        harness.set_disabled(selector_tag, false);
+        harness.focus_on(selector_tag);
+        press_and_release(&mut harness, Key::Named(NamedKey::Enter));
+        assert!(selector_is_open(&harness, selector_tag));
+        let (menu_id, _) = open_menu_ids(&mut harness);
+        harness.edit_widget(selector_tag, |mut selector| {
+            Selector::set_options(&mut selector, vec!["One".into(), "Two".into()]);
+        });
+        assert!(!selector_is_open(&harness, selector_tag));
+        assert!(harness.try_get_widget_with_id(menu_id).is_none());
+        assert_eq!(selector_label(&mut harness, selector_tag), "One");
+    }
 }

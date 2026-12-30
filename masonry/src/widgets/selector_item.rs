@@ -6,10 +6,11 @@ use std::any::TypeId;
 use accesskit::{Node, Role};
 use tracing::{Span, trace_span};
 
+use crate::core::keyboard::{Key, NamedKey};
 use crate::core::{
     AccessCtx, AccessEvent, ChildrenIds, EventCtx, LayoutCtx, MeasureCtx, NoAction, PaintCtx,
-    PointerEvent, PropertiesMut, PropertiesRef, RegisterCtx, TextEvent, Update, UpdateCtx, Widget,
-    WidgetId, WidgetMut, WidgetPod,
+    PointerButton, PointerButtonEvent, PointerEvent, PropertiesMut, PropertiesRef, RegisterCtx,
+    TextEvent, Update, UpdateCtx, Widget, WidgetId, WidgetMut, WidgetPod,
 };
 use crate::imaging::Painter;
 use crate::kurbo::{Axis, Size};
@@ -19,6 +20,9 @@ use crate::widgets::Label;
 /// An option in a [`SelectorMenu`](crate::subwindows::SelectorMenu).
 pub struct SelectorItem {
     child: WidgetPod<Label>,
+    selected: bool,
+    /// Whether Enter or Space was pressed on this item and not yet released or cancelled.
+    key_armed: bool,
 }
 
 // --- MARK: BUILDERS
@@ -27,12 +31,33 @@ impl SelectorItem {
     pub fn new(text: String) -> Self {
         Self {
             child: WidgetPod::new(Label::new(text)),
+            selected: false,
+            key_armed: false,
         }
+    }
+
+    /// Builder-style method to set whether this item is the currently selected option.
+    pub fn with_selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    /// Returns whether this item is marked as selected.
+    pub fn is_selected(&self) -> bool {
+        self.selected
     }
 }
 
 // --- MARK: WIDGETMUT
 impl SelectorItem {
+    /// Sets whether this item is marked as selected.
+    pub fn set_selected(this: &mut WidgetMut<'_, Self>, selected: bool) {
+        if this.widget.selected != selected {
+            this.widget.selected = selected;
+            this.ctx.request_accessibility_update();
+        }
+    }
+
     /// Returns a mutable reference to the child.
     pub fn child_mut<'t>(this: &'t mut WidgetMut<'_, Self>) -> WidgetMut<'t, Label> {
         this.ctx.get_mut(&mut this.widget.child)
@@ -49,22 +74,43 @@ impl Widget for SelectorItem {
         _props: &mut PropertiesMut<'_>,
         event: &PointerEvent,
     ) {
-        match event {
-            PointerEvent::Down(..) => {
-                ctx.request_focus();
-                ctx.capture_pointer();
-                ctx.request_paint_only();
-            }
-            _ => (),
+        if let PointerEvent::Down(PointerButtonEvent {
+            button: None | Some(PointerButton::Primary),
+            ..
+        }) = event
+        {
+            ctx.request_focus();
+            ctx.capture_pointer();
+            ctx.request_pre_paint();
+            ctx.request_paint_only();
         }
     }
 
     fn on_text_event(
         &mut self,
-        _ctx: &mut EventCtx<'_>,
+        ctx: &mut EventCtx<'_>,
         _props: &mut PropertiesMut<'_>,
-        _event: &TextEvent,
+        event: &TextEvent,
     ) {
+        match event {
+            TextEvent::Keyboard(event)
+                if matches!(&event.key, Key::Character(c) if c == " ")
+                    || event.key == Key::Named(NamedKey::Enter) =>
+            {
+                // Keep active styling in sync while the key is held; SelectorMenu handles
+                // activation and marks the event handled as it bubbles up.
+                if event.state.is_down() {
+                    self.key_armed = true;
+                    ctx.set_active(true);
+                } else if std::mem::take(&mut self.key_armed) {
+                    ctx.set_active(false);
+                }
+            }
+            TextEvent::WindowFocusChange(false) if std::mem::take(&mut self.key_armed) => {
+                ctx.set_active(false);
+            }
+            _ => (),
+        }
     }
 
     fn on_access_event(
@@ -77,10 +123,25 @@ impl Widget for SelectorItem {
 
     fn update(&mut self, ctx: &mut UpdateCtx<'_>, _props: &mut PropertiesMut<'_>, event: &Update) {
         match event {
-            Update::HoveredChanged(_)
-            | Update::ActiveChanged(_)
-            | Update::FocusChanged(_)
-            | Update::DisabledChanged(_) => {
+            Update::FocusChanged(focused) => {
+                if !focused && std::mem::take(&mut self.key_armed) {
+                    ctx.set_active(false);
+                }
+                ctx.request_pre_paint();
+                ctx.request_paint_only();
+            }
+            Update::DisabledChanged(disabled) => {
+                if *disabled && std::mem::take(&mut self.key_armed) {
+                    ctx.set_active(false);
+                }
+                ctx.request_pre_paint();
+                ctx.request_paint_only();
+            }
+            Update::StashedChanged(true) if std::mem::take(&mut self.key_armed) => {
+                ctx.set_active(false);
+            }
+            Update::HoveredChanged(_) | Update::ActiveChanged(_) => {
+                ctx.request_pre_paint();
                 ctx.request_paint_only();
             }
             _ => {}
@@ -143,7 +204,7 @@ impl Widget for SelectorItem {
     }
 
     fn accessibility_role(&self) -> Role {
-        Role::MenuItem
+        Role::ListBoxOption
     }
 
     fn accessibility(
@@ -153,10 +214,23 @@ impl Widget for SelectorItem {
         node: &mut Node,
     ) {
         node.add_action(accesskit::Action::Click);
+        node.set_selected(self.selected);
     }
 
     fn children_ids(&self) -> ChildrenIds {
         ChildrenIds::from_slice(&[self.child.id()])
+    }
+
+    fn propagates_pointer_interaction(&self) -> bool {
+        false
+    }
+
+    fn accepts_focus(&self) -> bool {
+        true
+    }
+
+    fn accepts_text_input(&self) -> bool {
+        false
     }
 
     fn make_trace_span(&self, id: WidgetId) -> Span {

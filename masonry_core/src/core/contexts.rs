@@ -202,6 +202,17 @@ impl_context_method!(
             self.widget_state.subwindow_id
         }
 
+        /// Returns the attached subwindow created by this widget with the given type `W`.
+        ///
+        /// See [`EventCtx::create_attached_subwindow`] for more details.
+        pub fn get_attached_subwindow<W: Widget + ?Sized>(&self) -> Option<SubwindowId> {
+            self.global_state
+                .attached_subwindows
+                .get(&self.widget_id())?
+                .get(&TypeId::of::<W>())
+                .copied()
+        }
+
         #[allow(dead_code, reason = "Copy-pasted for some types that don't need it")]
         /// Helper method to get a direct reference to a child widget from its `WidgetPod`.
         fn get_child<Child: Widget>(&self, child: &'_ WidgetPod<Child>) -> &'_ Child {
@@ -2328,17 +2339,6 @@ impl_context_method!(
                 .insert(subwindow_id, (type_id, self_id));
 
             subwindow_id
-        }
-
-        /// Returns the attached subwindow created by this widget with the given type `W`.
-        ///
-        /// See [`Self::create_attached_subwindow`] for more details.
-        pub fn get_attached_subwindow<W: Widget + ?Sized>(&self) -> Option<SubwindowId> {
-            self.global_state
-                .attached_subwindows
-                .get(&self.widget_id())?
-                .get(&TypeId::of::<W>())
-                .copied()
         }
 
         /// Removes the subwindow with the specified widget as root.
