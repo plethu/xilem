@@ -48,7 +48,7 @@ fn coverage_uses_child_defaults_and_focus_without_changing_hit_targets() {
 }
 
 #[test]
-fn coverage_uses_the_childs_resolved_state() {
+fn coverage_tracks_the_disabled_style_of_a_child() {
     let tag = WidgetTag::unique();
     let mut background = PropertyStack::new();
     background.push_layer(
