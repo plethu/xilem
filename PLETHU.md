@@ -36,6 +36,11 @@ Compose rebuilds a widget's accessibility node only when its own transform chang
 every descendant of a moved widget, although AccessKit transforms are parent-relative, so panning
 Writer's map resent every card each frame.
 
+`RenderRoot::handle_access_event` ignores requests targeting the window root node, removed widgets,
+or other non-widget nodes instead of panicking, and routes `ScrollIntoView` (and `SetTextSelection`)
+targeting a widget's child nodes such as `Role::TextRun` to the owning widget using the child
+node's bounds (#35).
+
 ## Accessibility properties
 
 Eight core properties (`AccessibleLabel`, `AccessibleDescription`, `AccessibleRole`,

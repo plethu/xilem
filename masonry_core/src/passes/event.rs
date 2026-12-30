@@ -1,6 +1,7 @@
 // Copyright 2024 the Xilem Authors
 // SPDX-License-Identifier: Apache-2.0
 
+use kurbo::Rect;
 use tracing::{info_span, trace};
 
 use crate::app::{RenderRoot, RenderRootSignal};
@@ -392,9 +393,15 @@ pub(crate) fn run_on_access_event_pass(
     root: &mut RenderRoot,
     event: &AccessEvent,
     target: WidgetId,
+    scroll_rect: Option<Rect>,
 ) -> Handled {
     let _span = info_span!("access_event").entered();
     trace!("Running ON_ACCESS_EVENT pass with {}", event.short_name());
+
+    if !root.has_widget(target) {
+        trace!("Ignoring access event for non-existent widget {target}");
+        return Handled::No;
+    }
 
     if event.action == accesskit::Action::Click {
         root.drop_owed_focus();
@@ -427,14 +434,18 @@ pub(crate) fn run_on_access_event_pass(
             handled = Handled::Yes;
         }
         accesskit::Action::ScrollIntoView if !handled.is_handled() => {
-            let widget_state = root.widget_arena.get_state(target);
-            let request = ScrollRequest {
-                target,
-                rect: widget_state.border_box(),
-                room: 0.,
-            };
-            root.global_state.scroll_requests.push(request);
-            handled = Handled::Yes;
+            if let Some(node) = root.widget_arena.nodes.find(target)
+                && !node.item.state.is_stashed
+            {
+                let rect = scroll_rect.unwrap_or_else(|| node.item.state.border_box());
+                let request = ScrollRequest {
+                    target,
+                    rect,
+                    room: 0.,
+                };
+                root.global_state.scroll_requests.push(request);
+                handled = Handled::Yes;
+            }
         }
         _ => {}
     }

@@ -197,6 +197,13 @@ pub(crate) struct RenderRootState {
     /// Whether the next accessibility pass tree should be updated during `render()`.
     pub(crate) access_tree_active: bool,
 
+    /// Map from non-widget AccessKit node IDs (such as `Role::TextRun`) to their owning widget
+    /// and bounds in that widget's border-box coordinate space.
+    pub(crate) child_access_nodes: HashMap<NodeId, ChildAccessNode>,
+
+    /// Non-widget AccessKit node IDs emitted during the last accessibility pass for each widget.
+    pub(crate) widget_child_access_nodes: HashMap<WidgetId, Vec<NodeId>>,
+
     /// Queue of pending widget timers.
     pub(crate) timers: TimerQueue<TimerData>,
 
@@ -226,6 +233,14 @@ pub(crate) struct RenderRootState {
 
     /// Whether to paint widget's bounding boxes and other visual helpers.
     pub(crate) debug_paint: bool,
+}
+
+/// Information about a non-widget AccessKit node (such as a `Role::TextRun`) emitted by a widget.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ChildAccessNode {
+    pub(crate) owner: WidgetId,
+    /// Bounds in the owner widget's border-box coordinate space, if the node reported bounds.
+    pub(crate) bounds: Option<Rect>,
 }
 
 pub(crate) struct MutateCallback {
@@ -454,6 +469,8 @@ impl RenderRoot {
                     hovered_widget: None,
                 },
                 access_tree_active: false,
+                child_access_nodes: HashMap::new(),
+                widget_child_access_nodes: HashMap::new(),
                 timers: TimerQueue::new(),
                 timer_ids: HashMap::new(),
                 tooltip_timer_id: None,
@@ -644,6 +661,8 @@ impl RenderRoot {
             }
             WindowEvent::DisableAccessTree => {
                 self.global_state.access_tree_active = false;
+                self.global_state.child_access_nodes.clear();
+                self.global_state.widget_child_access_nodes.clear();
                 Handled::Yes
             }
         }
@@ -689,16 +708,38 @@ impl RenderRoot {
             );
             return;
         }
-        let Ok(id) = event.target_node.0.try_into() else {
-            warn!("Received ActionRequest with id 0. This shouldn't be possible.");
+        if event.target_node == self.global_state.window_node_id {
             return;
+        }
+        let (target, scroll_rect) = if let Some(child_node) = self
+            .global_state
+            .child_access_nodes
+            .get(&event.target_node)
+            .copied()
+        {
+            if !matches!(
+                event.action,
+                accesskit::Action::ScrollIntoView | accesskit::Action::SetTextSelection
+            ) {
+                return;
+            }
+            (child_node.owner, child_node.bounds)
+        } else {
+            let Ok(id) = event.target_node.0.try_into() else {
+                warn!("Received ActionRequest with id 0. This shouldn't be possible.");
+                return;
+            };
+            (WidgetId(id), None)
         };
+        if !self.has_widget(target) {
+            return;
+        }
         let event = AccessEvent {
             action: event.action,
             data: event.data,
         };
 
-        run_on_access_event_pass(self, &event, WidgetId(id));
+        run_on_access_event_pass(self, &event, target, scroll_rect);
         self.run_rewrite_passes();
     }
 
@@ -1302,7 +1343,7 @@ impl RenderRoot {
                 action: step.direction.scroll_action(),
                 data: None,
             };
-            let handled = run_on_access_event_pass(self, &event, area);
+            let handled = run_on_access_event_pass(self, &event, area, None);
             self.run_rewrite_passes();
             if !handled.is_handled() {
                 return outcome;
@@ -1509,6 +1550,14 @@ impl RenderRootState {
                 TimerData::WidgetTimer(widget_id, _) => *widget_id != target,
                 TimerData::TooltipHover(_) => true,
             });
+        }
+    }
+
+    pub(crate) fn clear_widget_child_access_nodes(&mut self, widget_id: WidgetId) {
+        if let Some(node_ids) = self.widget_child_access_nodes.remove(&widget_id) {
+            for node_id in node_ids {
+                self.child_access_nodes.remove(&node_id);
+            }
         }
     }
 
