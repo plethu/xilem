@@ -13,7 +13,9 @@ mod visual_layers;
 pub use damage::{CullingSink, Damage};
 pub(crate) use focus_toward::first_stop;
 pub use focus_toward::{FocusOutcome, FocusStep};
-pub use render_root::{RenderRoot, RenderRootOptions, RenderRootSignal, WindowSizePolicy};
+pub use render_root::{
+    ClipboardRequest, RenderRoot, RenderRootOptions, RenderRootSignal, WindowSizePolicy,
+};
 pub use tracing_backend::{
     TracingSubscriberHasBeenSetError, default_tracing_subscriber, try_init_test_tracing,
     try_init_tracing,

@@ -35,6 +35,8 @@ pub enum MasonryUserEvent {
     ///
     /// Higher-level GUI frameworks may send these to winit from background threads to wake up the event loop.
     WakeUp(WakeUpEvent),
+    /// The clipboard worker has finished a read. The reply travels on a private channel.
+    ClipboardReady,
 }
 
 impl From<accesskit_winit::Event> for MasonryUserEvent {

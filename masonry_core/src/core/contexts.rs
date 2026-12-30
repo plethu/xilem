@@ -1889,6 +1889,12 @@ impl_context_method!(
                 global_state.scene_cache.remove(&state.id);
                 global_state.damage.removed(state.paint_record.as_deref());
                 global_state.remove_widget_timers(state.id);
+                if global_state
+                    .clipboard_request
+                    .is_some_and(|request| request.widget() == state.id)
+                {
+                    global_state.clipboard_request = None;
+                }
                 global_state.clear_widget_child_access_nodes(state.id);
                 if !global_state.widget_tags.is_empty() {
                     global_state.widget_tags.retain(|_, id| *id != state.id);
@@ -2214,6 +2220,18 @@ impl_context_method!(
             trace!("set_clipboard");
             self.global_state
                 .emit_signal(RenderRootSignal::ClipboardStore(contents));
+        }
+
+        /// Requests the platform clipboard's text for this widget.
+        ///
+        /// Returns whether the widget can request a read now. The widget must be enabled,
+        /// unstashed and focused in the active window. Repeated requests while a read is
+        /// pending share a single reply. A successful reply arrives as
+        /// [`TextEvent::ClipboardPaste`](crate::core::TextEvent::ClipboardPaste).
+        pub fn request_clipboard(&mut self) -> bool {
+            !self.widget_state.is_disabled
+                && !self.widget_state.is_stashed
+                && self.global_state.request_clipboard(self.widget_state.id)
         }
 
         /// Starts a window drag.

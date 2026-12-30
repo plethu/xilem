@@ -313,6 +313,40 @@ focus (#32).
 Upstream has nothing on moving the focus by direction, and is likely to question a new `Widget`
 method. Without it the host has to know every widget that uses arrow keys.
 
+## Clipboard reads
+
+Editable `TextArea` handles Cmd+V on macOS and Ctrl+V elsewhere. AltGr stays available
+for typing. A host menu can send `TextEvent::PasteRequest` to the window's `RenderRoot`.
+A focused widget can call `ctx.request_clipboard()` in response to a command and receive
+`TextEvent::ClipboardPaste` when the host replies. The same root coalesces repeat requests
+until the read completes. Focus loss, removal, disabling, stashing, and the start of IME
+preedit expire a pending request.
+
+Custom hosts should handle `RenderRootSignal::ClipboardLoad(request)` and return the
+original token with `render_root.complete_clipboard_request(request, text)` on the emitting
+window. Pass `None` on error or cancellation. The token is single use, and a valid reply
+goes only to the original widget. Send `TextEvent::WindowFocusChange` to each root,
+including when its window starts inactive. Close the root with its window and discard
+replies for closed windows. Hosts that already have text to inject synchronously can still send
+`TextEvent::ClipboardPaste(text)` through the ordinary text event path.
+
+Segno can remove its paste shortcut interception, `Ask::Paste` destination tracking,
+and late-focus check when it adopts this API. Exhaustive matches on `TextEvent` and
+`RenderRootSignal` need the new variants. Hosts delegating winit callbacks to `MasonryApp`
+must forward the `MasonryUserEvent::ClipboardReady` wakeup and can forward
+`ApplicationHandler::exiting` to discard queued jobs promptly.
+
+The winit worker owns the platform clipboard and keeps the winit display alive on Wayland.
+It accepts a single read across all windows at a time. Accepted copies and reads run in
+submission order, with a bounded queue. A busy or failed read is completed without text.
+A copy that cannot enter the queue is dropped. Shutdown discards queued jobs, and an
+already running native call can finish without delaying shutdown. Android and iOS have no
+native provider in this backend.
+
+AccessKit's `ReplaceSelectedText` lets an adapter supply replacement text directly for
+an enabled editable area. It uses the same selection edit, newline filtering, and undo
+behavior as paste. The pinned AccessKit API has no system clipboard paste action.
+
 ## Keyboard events without focus
 
 `RenderRoot::handle_keyboard_event_with_target` lets a host send one key to a scrollable

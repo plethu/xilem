@@ -303,7 +303,12 @@ pub(crate) fn run_on_text_event_pass(
     event: &TextEvent,
     target_if_unfocused: Option<WidgetId>,
 ) -> Handled {
+    if let TextEvent::WindowFocusChange(focused) = event {
+        root.global_state.window_focused = *focused;
+    }
+
     if matches!(event, TextEvent::WindowFocusChange(false)) {
+        root.global_state.clipboard_request = None;
         run_on_pointer_event_pass(
             root,
             &PointerEvent::Cancel(PointerInfo {
@@ -318,14 +323,14 @@ pub(crate) fn run_on_text_event_pass(
 
     trace!("Running ON_TEXT_EVENT pass with {}", event.short_name());
 
-    if let TextEvent::WindowFocusChange(focused) = event {
-        root.global_state.window_focused = *focused;
-    }
-
     let is_input = match event {
         TextEvent::Keyboard(key) => key.state == KeyState::Down,
         TextEvent::Ime(Ime::Commit(_)) | TextEvent::ClipboardPaste(_) => true,
-        TextEvent::Ime(_) | TextEvent::WindowFocusChange(_) => false,
+        TextEvent::Ime(Ime::Preedit(text, _)) if !text.is_empty() => {
+            root.global_state.clipboard_request = None;
+            false
+        }
+        TextEvent::Ime(_) | TextEvent::WindowFocusChange(_) | TextEvent::PasteRequest => false,
     };
     if is_input {
         root.drop_owed_focus();
@@ -393,6 +398,26 @@ pub(crate) fn run_on_text_event_pass(
     );
 
     handled
+}
+
+pub(crate) fn run_clipboard_event_pass(
+    root: &mut RenderRoot,
+    target: WidgetId,
+    event: &TextEvent,
+) -> Handled {
+    run_event_pass(
+        root,
+        Some(target),
+        event,
+        true,
+        false,
+        |widget, ctx, props, event| {
+            if ctx.widget_id() == target {
+                widget.on_text_event(ctx, props, event);
+            }
+        },
+        false,
+    )
 }
 
 // --- MARK: ACCESS EVENT
