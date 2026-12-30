@@ -5,8 +5,9 @@
 
 use std::num::NonZeroUsize;
 
-use crate::core::{BrushIndex, StyleSet};
+use crate::core::{BrushIndex, StyleProperty, StyleSet};
 use crate::parley::{FontContext, Layout, LayoutContext};
+use crate::properties::TextSize;
 
 /// The text a capped label draws in place of its own, and that text's layout.
 pub(super) struct Abbreviation {
@@ -21,6 +22,7 @@ const EPSILON: f32 = 0.001;
 pub(super) struct Abbreviator<'a> {
     pub(super) text: &'a str,
     pub(super) styles: &'a StyleSet,
+    pub(super) default_size: TextSize,
     pub(super) max_advance: Option<f32>,
     pub(super) fonts: &'a mut FontContext,
     pub(super) layouts: &'a mut LayoutContext<BrushIndex>,
@@ -38,6 +40,7 @@ impl Abbreviator<'_> {
         }
         let mut layout = Layout::new();
         let mut builder = self.layouts.ranged_builder(self.fonts, &text, 1.0, true);
+        builder.push_default(StyleProperty::FontSize(self.default_size.0));
         for property in self.styles.inner().values() {
             builder.push_default(property.to_owned());
         }

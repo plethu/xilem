@@ -122,7 +122,10 @@ where
         self
     }
 
-    /// Sets default properties of widget tree.
+    /// Sets default properties for the app's widget trees.
+    ///
+    /// To set the default font size, use
+    /// [`masonry::theme::set_default_text_size`] on the properties before passing them here.
     pub fn with_default_properties(mut self, default_properties: DefaultProperties) -> Self {
         self.default_properties = Some(default_properties);
         self

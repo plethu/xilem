@@ -72,6 +72,9 @@ impl<State> WindowView<State> {
     ///
     /// Applied on `Arc` identity change; cache the value so a new identity
     /// only appears when the theme actually changes.
+    ///
+    /// To change the default font size, use [`masonry::theme::set_default_text_size`]
+    /// on the new properties. Pass the original properties to reset the size.
     pub fn with_default_properties(mut self, default_properties: Arc<DefaultProperties>) -> Self {
         self.default_properties = Some(default_properties);
         self

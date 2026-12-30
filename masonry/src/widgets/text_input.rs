@@ -114,6 +114,10 @@ impl TextInput {
 
     /// Sets a style property for the placeholder, such as the font its text area uses.
     ///
+    /// The placeholder uses the label's [`TextSize`](crate::properties::TextSize) by default.
+    /// [`set_default_text_size`](crate::theme::set_default_text_size) sets the same
+    /// default for the placeholder and the text area.
+    ///
     /// To modify this on active text input, use [`placeholder_mut`](Self::placeholder_mut).
     pub fn with_placeholder_style(mut self, property: impl Into<StyleProperty>) -> Self {
         self.placeholder_styles.push(property.into());

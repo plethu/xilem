@@ -39,7 +39,7 @@ pub const PLACEHOLDER_COLOR: Color = Color::from_rgba8(0xFF, 0xFF, 0xFF, 0x8F);
 pub const TEXT_BACKGROUND_COLOR: Color = Color::from_rgb8(0x16, 0x16, 0x16);
 pub const FOCUS_COLOR: Color = Color::from_rgb8(0xff, 0xff, 0xff);
 
-// TODO: The following constants are not being used in properties
+/// Fallback font size in logical pixels.
 pub const TEXT_SIZE_NORMAL: f32 = 15.0;
 /// The line height [`default_text_styles`] gives text areas and labels.
 pub const TEXT_LINE_HEIGHT: LineHeight = LineHeight::FontSizeRelative(1.2);
@@ -461,6 +461,21 @@ pub fn default_property_set() -> DefaultProperties {
     default_step_input_style::<f64>(&mut properties);
 
     properties
+}
+
+/// Sets the default font size in logical pixels for labels and both kinds of text area.
+///
+/// This includes text and placeholders in composite controls. Explicit font size
+/// styles still take precedence. Use a fresh [`default_property_set`] to restore
+/// the standard theme, or install the size in each of your application's themes.
+///
+/// Pass the properties to `RenderRootOptions` at startup or replace them at runtime
+/// with [`RenderRoot::set_default_properties`](crate::app::RenderRoot::set_default_properties).
+pub fn set_default_text_size(properties: &mut DefaultProperties, size: f32) {
+    let size = TextSize(size);
+    properties.insert::<Label, _>(size);
+    properties.insert::<TextArea<true>, _>(size);
+    properties.insert::<TextArea<false>, _>(size);
 }
 
 /// Applies the default text styles for Masonry into `styles`.

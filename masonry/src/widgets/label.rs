@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::any::TypeId;
-use std::mem::Discriminant;
+use std::mem::{Discriminant, discriminant};
 use std::num::NonZeroUsize;
 
 use accesskit::{Node, Role};
@@ -20,7 +20,7 @@ use crate::imaging::Painter;
 use crate::kurbo::{Affine, Axis, Point, Size};
 use crate::layout::{AsUnit, LenReq, Length};
 use crate::parley::{FontContext, Layout, LayoutContext, YieldData};
-use crate::properties::{ContentColor, LineBreaking};
+use crate::properties::{ContentColor, LineBreaking, TextSize};
 use crate::theme::default_text_styles;
 use crate::util::debug_panic;
 use crate::{TextAlign, TextAlignOptions, theme};
@@ -35,7 +35,7 @@ use abbreviation::{Abbreviation, Abbreviator};
 /// need support for displaying text, such as a button.
 ///
 /// You can customize the look of this label with the
-/// [`LineBreaking`] and [`ContentColor`] properties.
+/// [`LineBreaking`], [`ContentColor`], and [`TextSize`] properties.
 ///
 /// A wrapping label can stop at a number of lines with an ellipsis, through
 /// [`with_max_lines`](Self::with_max_lines). Assistive technology still reads the whole text.
@@ -249,6 +249,7 @@ impl Label {
     /// To change the font size, use `with_style`, setting [`StyleProperty::FontSize`](crate::parley::StyleProperty::FontSize).
     pub fn new(text: impl Into<ArcStr>) -> Self {
         let mut styles = StyleSet::new(theme::TEXT_SIZE_NORMAL);
+        styles.remove(discriminant(&StyleProperty::FontSize(0.0)));
         default_text_styles(&mut styles);
         Self {
             layouts: Vec::new(),
@@ -277,6 +278,8 @@ impl Label {
     }
 
     /// Sets a style property for the new label, returning the old value.
+    ///
+    /// For a font size, the returned value is the previous explicit style, if any.
     ///
     /// Most users should prefer [`with_style`](Self::with_style) instead.
     pub fn try_with_style(
@@ -388,7 +391,7 @@ impl Label {
     /// Styles which are removed return to Parley's default values.
     /// In most cases, these are the defaults for this widget.
     ///
-    /// Of note, behaviour is unspecified for unsetting the [`FontSize`](crate::parley::StyleProperty::FontSize).
+    /// Removing [`FontSize`](crate::parley::StyleProperty::FontSize) restores [`TextSize`].
     pub fn retain_styles(this: &mut WidgetMut<'_, Self>, f: impl FnMut(&StyleProperty) -> bool) {
         this.widget.styles.retain(f);
 
@@ -405,7 +408,7 @@ impl Label {
     /// Styles which are removed return to Parley's default values.
     /// In most cases, these are the defaults for this widget.
     ///
-    /// Of note, behaviour is unspecified for unsetting the [`FontSize`](crate::parley::StyleProperty::FontSize).
+    /// Removing [`FontSize`](crate::parley::StyleProperty::FontSize) restores [`TextSize`].
     pub fn remove_style(
         this: &mut WidgetMut<'_, Self>,
         property: Discriminant<StyleProperty>,
@@ -485,6 +488,7 @@ impl Label {
         font_ctx: &mut FontContext,
         layout_ctx: &mut LayoutContext<BrushIndex>,
         max_advance: Option<f32>,
+        default_size: TextSize,
     ) -> usize {
         let timestamp = self.cache_time();
 
@@ -520,6 +524,7 @@ impl Label {
         // TODO: Should we use a different scale?
         // See https://github.com/linebender/xilem/issues/1264
         let mut builder = layout_ctx.ranged_builder(font_ctx, &self.text, 1.0, true);
+        builder.push_default(StyleProperty::FontSize(default_size.0));
         for prop in self.styles.inner().values() {
             builder.push_default(prop.to_owned());
         }
@@ -530,6 +535,7 @@ impl Label {
             let mut abbreviator = Abbreviator {
                 text: &self.text,
                 styles: &self.styles,
+                default_size,
                 max_advance,
                 fonts: font_ctx,
                 layouts: layout_ctx,
@@ -587,6 +593,7 @@ impl Label {
 
 impl UsesProperty<ContentColor> for Label {}
 impl UsesProperty<LineBreaking> for Label {}
+impl UsesProperty<TextSize> for Label {}
 
 /// The max advance `layout` breaks lines at, with `None` meaning unbounded.
 fn layout_max_advance(line_break_mode: LineBreaking, size: Size) -> Option<f32> {
@@ -609,6 +616,15 @@ impl Widget for Label {
     fn property_changed(&mut self, ctx: &mut UpdateCtx<'_>, property_type: TypeId) {
         LineBreaking::prop_changed(ctx, property_type);
         ContentColor::prop_changed(ctx, property_type);
+        if property_type == TypeId::of::<TextSize>()
+            && !self
+                .styles
+                .inner()
+                .contains_key(&discriminant(&StyleProperty::FontSize(0.0)))
+        {
+            self.clear_cache();
+            ctx.request_layout();
+        }
     }
 
     fn update(&mut self, ctx: &mut UpdateCtx<'_>, _props: &mut PropertiesMut<'_>, event: &Update) {
@@ -671,8 +687,9 @@ impl Widget for Label {
         }
         .map(|v| v.get() as f32);
 
+        let default_size = props.get_copy::<TextSize>(cache);
         let (font_ctx, layout_ctx) = ctx.text_contexts();
-        let layout_idx = self.build_and_break(font_ctx, layout_ctx, max_advance);
+        let layout_idx = self.build_and_break(font_ctx, layout_ctx, max_advance, default_size);
         let layout = &self.layouts[layout_idx];
 
         let length = if axis == inline {
@@ -693,8 +710,9 @@ impl Widget for Label {
         let cache = ctx.property_cache();
         let max_advance = layout_max_advance(*props.get::<LineBreaking>(cache), size);
 
+        let default_size = props.get_copy::<TextSize>(cache);
         let (font_ctx, layout_ctx) = ctx.text_contexts();
-        let layout_idx = self.build_and_break(font_ctx, layout_ctx, max_advance);
+        let layout_idx = self.build_and_break(font_ctx, layout_ctx, max_advance, default_size);
         self.layouts[layout_idx].baselines()
     }
 
@@ -710,8 +728,9 @@ impl Widget for Label {
 
         let max_advance = layout_max_advance(*line_break_mode, size);
 
+        let default_size = props.get_copy::<TextSize>(cache);
         let (font_ctx, layout_ctx) = ctx.text_contexts();
-        self.active_layout = self.build_and_break(font_ctx, layout_ctx, max_advance);
+        self.active_layout = self.build_and_break(font_ctx, layout_ctx, max_advance, default_size);
         let layout = &mut self.layouts[self.active_layout];
 
         layout.align(self.text_alignment, inline_space);

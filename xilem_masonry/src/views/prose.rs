@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::marker::PhantomData;
+use std::mem::discriminant;
 
 use masonry::core::{ArcStr, NewWidget, PropertySet, StyleProperty};
 use masonry::parley::{FontFamily, FontFamilyName, FontWeight, GenericFamily, LineHeight};
@@ -18,7 +19,7 @@ pub fn prose<State: 'static, Action: 'static>(content: impl Into<ArcStr>) -> Pro
         content: content.into(),
         text_color: None,
         text_alignment: TextAlign::default(),
-        text_size: masonry::theme::TEXT_SIZE_NORMAL,
+        text_size: None,
         line_break_mode: LineBreaking::WordWrap,
         weight: FontWeight::NORMAL,
         line_height: masonry::theme::TEXT_LINE_HEIGHT,
@@ -47,7 +48,7 @@ pub struct Prose<State, Action> {
 
     text_color: Option<Color>,
     text_alignment: TextAlign,
-    text_size: f32,
+    text_size: Option<f32>,
     line_break_mode: LineBreaking,
     weight: FontWeight,
     line_height: LineHeight,
@@ -72,10 +73,10 @@ impl<State, Action> Prose<State, Action> {
         self
     }
 
-    /// Set the font size of the text.
+    /// Sets an explicit text size in logical pixels. The theme supplies the size by default.
     #[doc(alias = "font_size")]
     pub fn text_size(mut self, text_size: f32) -> Self {
-        self.text_size = text_size;
+        self.text_size = Some(text_size);
         self
     }
 
@@ -119,13 +120,15 @@ impl<State: 'static, Action: 'static> View<State, Action, ViewCtx> for Prose<Sta
     type ViewState = ();
 
     fn build(&self, ctx: &mut ViewCtx, _: &mut State) -> (Self::Element, Self::ViewState) {
-        let text_area = widgets::TextArea::new_immutable(&self.content)
+        let mut text_area = widgets::TextArea::new_immutable(&self.content)
             .with_text_alignment(self.text_alignment)
-            .with_style(StyleProperty::FontSize(self.text_size))
             .with_style(StyleProperty::FontWeight(self.weight))
             .with_style(StyleProperty::LineHeight(self.line_height))
             .with_style(StyleProperty::FontFamily(self.font.clone()))
             .with_word_wrap(self.line_break_mode == LineBreaking::WordWrap);
+        if let Some(size) = self.text_size {
+            text_area = text_area.with_style(StyleProperty::FontSize(size));
+        }
 
         // TODO - Replace this with properties on the Prose view
         // once we implement property inheritance or something like it.
@@ -167,10 +170,14 @@ impl<State: 'static, Action: 'static> View<State, Action, ViewCtx> for Prose<Sta
             widgets::TextArea::set_text_alignment(&mut text_area, self.text_alignment);
         }
         if prev.text_size != self.text_size {
-            widgets::TextArea::insert_style(
-                &mut text_area,
-                StyleProperty::FontSize(self.text_size),
-            );
+            if let Some(size) = self.text_size {
+                widgets::TextArea::insert_style(&mut text_area, StyleProperty::FontSize(size));
+            } else {
+                widgets::TextArea::remove_style(
+                    &mut text_area,
+                    discriminant(&StyleProperty::FontSize(0.0)),
+                );
+            }
         }
         if prev.weight != self.weight {
             widgets::TextArea::insert_style(&mut text_area, StyleProperty::FontWeight(self.weight));
