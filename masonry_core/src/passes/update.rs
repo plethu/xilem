@@ -1043,7 +1043,8 @@ pub(crate) fn run_update_focus_pass(root: &mut RenderRoot) {
             // would move under the held button and turn the press into a
             // drag selection.
             if into_view {
-                let request = ScrollRequest::focused(next_focused, widget_state.border_box());
+                let request =
+                    ScrollRequest::focused(next_focused, widget_state.border_box().size());
                 root.global_state.scroll_requests.push(request);
             }
 
@@ -1085,10 +1086,10 @@ pub(crate) struct ScrollRequest {
 }
 
 impl ScrollRequest {
-    pub(crate) fn focused(target: WidgetId, rect: Rect) -> Self {
+    pub(crate) fn focused(target: WidgetId, size: Size) -> Self {
         Self {
             target,
-            rect,
+            rect: size.to_rect(),
             room: FOCUS_ROOM,
         }
     }

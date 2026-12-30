@@ -15,7 +15,7 @@ use crate::core::{
 use crate::kurbo::{Axis, Point, Size};
 use crate::layout::{AsUnit, Length, UnitPoint};
 use crate::properties::types::CrossAxisAlignment;
-use crate::properties::{Background, BorderColor, BorderWidth, Dimensions, Gap};
+use crate::properties::{Background, BorderColor, BorderWidth, Dimensions, Gap, Padding};
 use crate::testing::{ModularWidget, TestHarness};
 use crate::theme::test_property_set;
 use crate::widgets::{
@@ -361,6 +361,37 @@ fn a_step_costs_in_proportion_to_the_tree() {
     let of_few = passes(5);
     assert!(of_few > 0, "a step passes the milestone");
     assert_eq!(passes(500), of_few);
+}
+
+#[test]
+fn revealing_focus_costs_the_same_in_a_longer_list() {
+    let passes = |rows: usize| {
+        let passed = Rc::new(Cell::new(0));
+        let page = WidgetTag::unique();
+        let mut content = Flex::column()
+            .with_fixed(stop("first", 60, 20))
+            .with_fixed(words(60, 220))
+            .with_fixed(milestone(passed.clone()));
+        for _ in 0..rows {
+            content = content.with_fixed(stop("row", 60, 20));
+        }
+        let mut harness = show(Flex::column().with_fixed(closed(content, 100).with_tag(page)));
+        focus(&mut harness, "first");
+        let page = harness.get_widget(page).id();
+        assert_eq!(harness.focus_toward(Down), FocusOutcome::Scrolled(page));
+        passed.set(0);
+        assert_eq!(harness.focus_toward(Up), FocusOutcome::Scrolled(page));
+        let count = passed.get();
+        assert_eq!(at(&harness), "first");
+        assert_eq!(
+            harness.focused_widget().unwrap().ctx().bounding_box().y0,
+            0.
+        );
+        count
+    };
+    let short = passes(5);
+    assert!(short <= 1);
+    assert_eq!(passes(500), short);
 }
 
 // --- MARK: SCROLLING
@@ -765,6 +796,54 @@ fn all_that_the_lists_on_a_page_tell_shows_on_the_way() {
             }
         }
     }
+}
+
+#[test]
+fn reversing_shows_the_whole_padded_control_below_the_view() {
+    let (page, control) = (WidgetTag::unique(), WidgetTag::unique());
+    let button = stop("in it", 60, 30)
+        .with_props(Padding::all(12.px()))
+        .with_tag(control);
+    let content = Flex::column()
+        .with_fixed(words(60, 250))
+        .with_fixed(button)
+        .with_fixed(words(60, 30));
+    let mut harness = show(Flex::column().with_fixed(closed(content, 100).with_tag(page)));
+    harness.focus_on(control);
+    harness.edit_widget(page, |mut page| {
+        Portal::set_viewport_pos(&mut page, Point::ORIGIN);
+    });
+    let page_id = harness.get_widget(page).id();
+    assert_eq!(harness.focus_toward(Down), FocusOutcome::Scrolled(page_id));
+    assert_eq!(at(&harness), "in it");
+    let page = harness.get_widget(page).ctx().bounding_box();
+    let button = harness.get_widget(control).ctx().bounding_box();
+    assert!(
+        page.contains_rect(button),
+        "{page:?} should show {button:?}"
+    );
+}
+
+#[test]
+fn a_padded_list_is_shown_whole_before_its_text_scrolls() {
+    let (page, list) = (WidgetTag::unique(), WidgetTag::unique());
+    let content = Flex::column()
+        .with_fixed(words(60, 380))
+        .with_fixed(stop("last", 60, 20));
+    let list_widget = closed(content, 200)
+        .with_props(Padding::all(6.px()))
+        .with_tag(list);
+    let content = Flex::column()
+        .with_fixed(stop("above", 60, 30))
+        .with_fixed(list_widget)
+        .with_fixed(stop("below", 60, 30));
+    let mut harness = show(Flex::column().with_fixed(closed(content, 200).with_tag(page)));
+    focus(&mut harness, "above");
+    let page_id = harness.get_widget(page).id();
+    assert_eq!(harness.focus_toward(Down), FocusOutcome::Scrolled(page_id));
+    let page = harness.get_widget(page).ctx().bounding_box();
+    let list = harness.get_widget(list).ctx().bounding_box();
+    assert!(page.contains_rect(list), "{page:?} should show {list:?}");
 }
 
 #[test]

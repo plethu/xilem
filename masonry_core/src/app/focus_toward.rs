@@ -151,7 +151,7 @@ pub(crate) fn find_next(
             Origin::Reveal(area) => {
                 return Some(Next::Show {
                     area,
-                    request: ScrollRequest::focused(from, focused.ctx().border_box()),
+                    request: ScrollRequest::focused(from, focused.ctx().border_box().size()),
                 });
             }
         };
@@ -268,7 +268,7 @@ fn search_origin<'a>(
     }
     let clipped = move_into(rect, window);
     if clipped.is_zero_area()
-        && focused.ctx().focus_target_id() == Some(focused.id())
+        && focused.ctx().is_focus_target()
         && let Some(area) = reveal_in
     {
         return Origin::Reveal(area);
@@ -624,17 +624,21 @@ fn scroll(
     direction: FocusDirection,
     within: Option<WidgetId>,
 ) -> Option<Next> {
-    let around = path_within(root, area.id(), within)?.into_iter().skip(1);
-    let around = around.filter_map(|id| root.get_widget(id));
-    let mut areas = vec![area];
-    areas.extend(around.filter(|&around| can_scroll(around, direction)));
-    let next = areas.windows(2).rev().find_map(|pair| {
-        let [inner, outer] = pair else {
-            return None;
-        };
-        show_in(*outer, *inner, direction)
-    });
-    Some(next.unwrap_or(Next::Scroll(area.id())))
+    let mut areas = path_within(root, area.id(), within)?
+        .into_iter()
+        .skip(1)
+        .rev()
+        .filter_map(|id| root.get_widget(id))
+        .filter(|&outer| can_scroll(outer, direction))
+        .chain(std::iter::once(area));
+    let mut outer = areas.next()?;
+    for inner in areas {
+        if let Some(next) = show_in(outer, inner, direction) {
+            return Some(next);
+        }
+        outer = inner;
+    }
+    Some(Next::Scroll(area.id()))
 }
 
 /// Scrolls `outer` in this direction to where it shows all of `inner`, or only that if `inner` is
@@ -659,12 +663,11 @@ fn show_in(outer: Node<'_>, inner: Node<'_>, direction: FocusDirection) -> Optio
         return Some(Next::Scroll(outer.id()));
     }
     let shown = direction.translate(view, ahead).intersect(place);
-    let origin = inner.ctx().to_window(Point::ORIGIN).to_vec2();
     Some(Next::Show {
         area: outer.id(),
         request: ScrollRequest {
             target: inner.id(),
-            rect: shown - origin,
+            rect: shown - place.origin().to_vec2(),
             room: 0.,
         },
     })
