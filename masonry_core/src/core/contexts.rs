@@ -326,7 +326,10 @@ impl MutateCtx<'_> {
             widget_state: &mut node_mut.item.state,
             properties: PropertiesMut {
                 local: &mut node_mut.item.properties,
-                default_map: self.properties.default_map,
+                default_map: self
+                    .property_arena
+                    .default_properties
+                    .for_widget(child_type_id),
                 stack: child_stack,
                 class_set: &node_mut.item.class_set,
             },
@@ -392,7 +395,10 @@ impl<'w> QueryCtx<'w> {
             widget_state: &child_node.item.state,
             properties: PropertiesRef {
                 local: &child_node.item.properties,
-                default_map: self.properties.default_map,
+                default_map: self
+                    .property_arena
+                    .default_properties
+                    .for_widget(child_type_id),
                 stack: child_stack,
                 class_set: &child_node.item.class_set,
             },
@@ -1863,6 +1869,9 @@ impl_context_method!(
                 global_state.scene_cache.remove(&state.id);
                 global_state.damage.removed(state.paint_record.as_deref());
                 global_state.remove_widget_timers(state.id);
+                if !global_state.widget_tags.is_empty() {
+                    global_state.widget_tags.retain(|_, id| *id != state.id);
+                }
 
                 if let Some(subwindows) = global_state.attached_subwindows.remove(&state.id) {
                     for (_, subwindow_id) in subwindows {
