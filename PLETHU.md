@@ -144,7 +144,7 @@ set `BorderColor` or `Outline` for `with_focused(true)`. So does a look that rep
 
 A focused `Portal` or `VirtualScroll` has an `Outline` along its inside, over its content, so that
 someone with a keyboard sees what the next arrow scrolls (#69). `Outline::Auto` is a white line and a
-black one there, as anything can be behind it. It covers 4 px of content that goes to the edge, unless
+black one there, as anything can be behind it. It covers 2 px of content that goes to the edge, unless
 the area has that much `Padding`. Upstream shows nothing.
 
 ## Virtual scroll lists

@@ -361,6 +361,9 @@ fn a_focused_scrolling_area_has_an_outline_on_any_background() {
             assert!(new == old || !inside.contains(at));
         }
 
+        harness.clear_focus();
+        assert!(harness.render() == unfocused);
+        harness.focus_on(tag);
         harness.edit_widget(tag, |mut area| {
             area.insert_prop(Outline::None);
         });
