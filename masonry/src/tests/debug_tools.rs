@@ -7,6 +7,7 @@ use crate::app::{Damage, RenderRoot, RenderRootOptions, RenderRootSignal, Window
 use crate::core::keyboard::{Key, KeyState, Modifiers, NamedKey};
 use crate::core::{KeyboardEvent, TextEvent, Widget, WidgetTag};
 use crate::dpi::PhysicalSize;
+use crate::layout::AsUnit;
 use crate::testing::{ModularWidget, TestHarness};
 use crate::theme::test_property_set;
 use crate::widgets::{Button, Flex, Label};
@@ -125,6 +126,28 @@ fn shortcut_dispatch_preserves_widget_priority_and_host_fallback() {
     signals.try_iter().for_each(drop);
     root.toggle_debug_paint();
     assert!(signals.try_iter().any(is_redraw));
+    root.redraw();
+    signals.try_iter().for_each(drop);
+
+    // With focus, an unclaimed plain key still reaches the host until re-enabled.
+    for key in [NamedKey::F11, NamedKey::F12] {
+        assert!(
+            !root
+                .handle_text_event(TextEvent::Keyboard(press(key)))
+                .is_handled()
+        );
+        assert!(matches!(
+            signals.try_recv(),
+            Ok(RenderRootSignal::UnhandledTextEvent(TextEvent::Keyboard(event)))
+            if event.key == Key::Named(key)
+        ));
+    }
+    root.set_debug_shortcuts_enabled(true);
+    assert!(
+        root.handle_text_event(TextEvent::Keyboard(press(NamedKey::F11)))
+            .is_handled()
+    );
+    assert!(signals.try_iter().any(is_redraw));
 }
 
 fn is_redraw(signal: RenderRootSignal) -> bool {
@@ -142,6 +165,9 @@ fn removing_debug_overlays_damages_the_previous_frame() {
     if std::env::var("MASONRY_DEBUG_PAINT").is_ok_and(|value| !value.is_empty()) {
         harness.render_root().toggle_debug_paint();
     }
+    harness.mouse_move_to(button);
+    let hovered = harness.render();
+    harness.mouse_move((150.0, 90.0));
     let baseline = harness.render();
 
     harness.render_root().toggle_widget_inspector();
@@ -162,20 +188,83 @@ fn removing_debug_overlays_damages_the_previous_frame() {
     assert_eq!(harness.redraw().0.damage, Damage::Full);
     harness.process_text_event(TextEvent::Keyboard(press(NamedKey::F11)));
     assert_eq!(harness.redraw().0.damage, Damage::Full);
-    assert_eq!(harness.render(), baseline);
+    assert_eq!(harness.render(), hovered);
 
     // Starting a new pick must wait for pointer motion before highlighting again.
     harness.process_text_event(TextEvent::Keyboard(press(NamedKey::F11)));
-    assert_eq!(harness.render(), baseline);
+    assert_eq!(harness.render(), hovered);
     harness.render_root().toggle_widget_inspector();
 
     harness.process_text_event(TextEvent::Keyboard(press(NamedKey::F12)));
     let debug_paint = harness.render();
     if super::has_pixels() {
-        assert_ne!(debug_paint, baseline);
+        assert_ne!(debug_paint, hovered);
     }
     harness.render_root().toggle_debug_paint();
     assert_eq!(harness.redraw().0.damage, Damage::Full);
-    assert_eq!(harness.render(), baseline);
+    assert_eq!(harness.render(), hovered);
     assert!(harness.redraw().0.damage.is_empty());
+}
+
+#[test]
+fn leaving_the_inspector_restores_hover_without_another_move() {
+    let first = WidgetTag::unique();
+    let second = WidgetTag::unique();
+    let root = Flex::column()
+        .with_fixed(Button::with_text("First").prepare().with_tag(first))
+        .with_fixed(Button::with_text("Second").prepare().with_tag(second));
+    let mut harness = TestHarness::create_with_size(test_property_set(), root.prepare(), (160, 96));
+    harness.mouse_move_to(first);
+    assert!(harness.get_widget(first).ctx().is_hovered());
+
+    harness.render_root().toggle_widget_inspector();
+    harness.mouse_move_to(second);
+    let _ = harness.redraw();
+    harness.process_text_event(TextEvent::Keyboard(press(NamedKey::F11)));
+    assert!(!harness.get_widget(first).ctx().is_hovered());
+    assert!(harness.get_widget(second).ctx().is_hovered());
+
+    harness.render_root().toggle_widget_inspector();
+    harness.mouse_move_to(first);
+    harness.render_root().toggle_widget_inspector();
+    let _ = harness.redraw();
+    assert!(harness.get_widget(first).ctx().is_hovered());
+    assert!(!harness.get_widget(second).ctx().is_hovered());
+}
+
+#[test]
+fn debug_paint_refreshes_cached_widgets_once_per_toggle() {
+    const COUNT: usize = 16;
+    let (send, paints) = mpsc::channel();
+    let mut root = Flex::column();
+    for index in 0..COUNT {
+        let send = send.clone();
+        let child = ModularWidget::new(())
+            .measure_fn(|_, _, _, _, _, _| 8.px())
+            .paint_fn(move |_, ctx, _, _| send.send((index, ctx.debug_paint_enabled())).unwrap());
+        root = root.with_fixed(child.prepare());
+    }
+    let mut harness =
+        TestHarness::create_with_size(test_property_set(), root.prepare(), (100, 480));
+    let _ = harness.redraw();
+    let initial = std::env::var("MASONRY_DEBUG_PAINT").is_ok_and(|value| !value.is_empty());
+    let check_paints = |enabled| {
+        let mut seen = [0; COUNT];
+        for (index, debug_paint) in paints.try_iter() {
+            assert_eq!(debug_paint, enabled);
+            seen[index] += 1;
+        }
+        assert_eq!(seen, [1; COUNT]);
+    };
+    check_paints(initial);
+    let idle_nodes = harness.redraw().1.nodes.len();
+    for enabled in [!initial, initial] {
+        harness.render_root().toggle_debug_paint();
+        let (frame, access) = harness.redraw();
+        assert_eq!(frame.damage, Damage::Full);
+        check_paints(enabled);
+        assert_eq!(access.nodes.len(), idle_nodes);
+        let _ = harness.redraw();
+        assert!(paints.try_recv().is_err());
+    }
 }

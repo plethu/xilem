@@ -677,7 +677,7 @@ impl RenderRoot {
                 // or for the next redraw. The old size at the new scale is too small or too
                 // large, and a portal would clamp its scroll position to it.
                 self.request_layout_all();
-                self.request_render_all();
+                self.request_render_all(true);
                 Handled::Yes
             }
             WindowEvent::Resize(size) => {
@@ -743,6 +743,10 @@ impl RenderRoot {
         let inspector = &mut self.global_state.inspector_state;
         inspector.is_picking_widget = !inspector.is_picking_widget;
         inspector.hovered_widget = None;
+        // Pointer motion while picking bypasses normal hover and cursor updates.
+        if !inspector.is_picking_widget {
+            self.global_state.needs_pointer_pass = true;
+        }
         self.global_state
             .emit_signal(RenderRootSignal::RequestRedraw);
     }
@@ -754,7 +758,7 @@ impl RenderRoot {
     pub fn toggle_debug_paint(&mut self) {
         self.global_state.debug_paint = !self.global_state.debug_paint;
         // Cached widget scenes may depend on PaintCtx::debug_paint_enabled.
-        self.request_render_all();
+        self.request_render_all(false);
     }
 
     /// Handles a text event.
@@ -1246,27 +1250,29 @@ impl RenderRoot {
         request_layout_all_in(root_node);
     }
 
-    pub(crate) fn request_render_all(&mut self) {
-        fn request_render_all_in(node: ArenaMut<'_, WidgetArenaNode>) {
+    fn request_render_all(&mut self, include_accessibility: bool) {
+        fn request_render_all_in(node: ArenaMut<'_, WidgetArenaNode>, include_accessibility: bool) {
             let children = node.children;
             let widget = &mut *node.item.widget;
             let state = &mut node.item.state;
 
             state.needs_paint = true;
-            state.needs_accessibility = true;
             state.request_pre_paint = true;
             state.request_paint = true;
-            state.request_accessibility = true;
             state.request_post_paint = true;
+            if include_accessibility {
+                state.needs_accessibility = true;
+                state.request_accessibility = true;
+            }
 
             let id = state.id;
             recurse_on_children(id, widget, children, |node| {
-                request_render_all_in(node);
+                request_render_all_in(node, include_accessibility);
             });
         }
 
         let root_node = self.widget_arena.get_node_mut(self.root_id());
-        request_render_all_in(root_node);
+        request_render_all_in(root_node, include_accessibility);
         self.global_state.damage.invalidate();
         self.global_state
             .emit_signal(RenderRootSignal::RequestRedraw);
