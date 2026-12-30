@@ -577,6 +577,23 @@ pub(crate) fn find_next_focusable(root: &mut RenderRoot, forward: bool) -> Optio
         focus_anchor_id = None;
     }
 
+    // If the anchor is inside a subwindow that is already closing, continue Tab
+    // navigation from the widget that opened it rather than from the doomed subwindow.
+    if let Some(id) = focus_anchor_id
+        && !root.global_state.removing_subwindows.is_empty()
+    {
+        let path = get_id_path(root, Some(id));
+        if let Some(creator) = path.into_iter().find_map(|ancestor| {
+            let subwindow_id = root.widget_arena.get_state(ancestor).subwindow_id?;
+            root.global_state
+                .removing_subwindows
+                .get(&subwindow_id)
+                .copied()
+        }) {
+            focus_anchor_id = creator.filter(|&creator_id| root.has_widget(creator_id));
+        }
+    }
+
     // A focus scope is searched as if it were the entire tree, along with what opened over it.
     let parts = match root.focus_scope() {
         Some(scope) => [vec![scope], root.subwindows_over(scope)].concat(),
@@ -646,6 +663,14 @@ pub(crate) fn find_first_focusable(
     let item = root.widget_arena.get_node_mut(node);
     let widget = &mut *item.item.widget;
     let state = &mut item.item.state;
+    if let Some(subwindow_id) = state.subwindow_id
+        && root
+            .global_state
+            .removing_subwindows
+            .contains_key(&subwindow_id)
+    {
+        return None;
+    }
     let accepts_focus = state.accepts_focus;
 
     if !state.descendant_is_focusable {

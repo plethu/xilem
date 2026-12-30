@@ -4,6 +4,7 @@
 use accesskit::{Node, Role};
 use tracing::{Span, trace_span};
 
+use crate::core::keyboard::{Key, NamedKey};
 use crate::core::{
     AccessCtx, AccessEvent, ChildrenIds, CollectionWidget, ComposeCtx, EventCtx, LayoutCtx,
     MeasureCtx, NewWidget, NoAction, PaintCtx, PointerButton, PointerButtonEvent, PointerEvent,
@@ -20,6 +21,10 @@ use crate::widgets::{SelectionChanged, Selector};
 pub struct SelectorMenu {
     creator: WidgetId,
     children: Vec<WidgetPod<dyn Widget>>,
+    /// Whether removal of this menu subwindow has already been requested.
+    closed: bool,
+    /// Item on which Enter or Space was pressed and not yet released or cancelled.
+    armed_item: Option<WidgetId>,
 }
 
 // --- MARK: BUILDERS
@@ -29,6 +34,8 @@ impl SelectorMenu {
         Self {
             creator,
             children: Vec::new(),
+            closed: false,
+            armed_item: None,
         }
     }
 
@@ -136,8 +143,72 @@ impl CollectionWidget<()> for SelectorMenu {
     }
 }
 
-// --- MARK: ARRANGE
+// --- MARK: HELPERS
 impl SelectorMenu {
+    fn child_index(&self, target: WidgetId) -> Option<usize> {
+        self.children.iter().position(|child| child.id() == target)
+    }
+
+    fn focus_child(&self, ctx: &mut EventCtx<'_>, index: usize) {
+        if let Some(child) = self.children.get(index) {
+            ctx.set_focus(child.id());
+        }
+    }
+
+    fn select_and_close(&mut self, ctx: &mut EventCtx<'_>, index: usize) {
+        if self.closed {
+            return;
+        }
+        let Some(self_id) = ctx.subwindow_id() else {
+            return;
+        };
+        self.closed = true;
+        self.armed_item = None;
+        let menu_widget_id = ctx.widget_id();
+        ctx.remove_subwindow(self_id);
+        ctx.set_focus(self.creator);
+
+        ctx.mutate_later(self.creator, move |mut selector| {
+            let mut selector = selector.downcast::<Selector>();
+            if selector.widget.open_menu_id == Some(menu_widget_id) {
+                selector.widget.open_menu_id = None;
+            }
+            if let Some(selected_content) = selector.widget.options.get(index).cloned() {
+                let action = SelectionChanged {
+                    selected_content,
+                    index,
+                };
+                selector.ctx.submit_action::<SelectionChanged>(action);
+                Selector::select_option(&mut selector, index);
+            } else {
+                selector.ctx.request_accessibility_update();
+            }
+        });
+    }
+
+    fn dismiss(&mut self, ctx: &mut EventCtx<'_>, restore_focus: bool) {
+        if self.closed {
+            return;
+        }
+        let Some(self_id) = ctx.subwindow_id() else {
+            return;
+        };
+        self.closed = true;
+        self.armed_item = None;
+        let menu_widget_id = ctx.widget_id();
+        ctx.remove_subwindow(self_id);
+        if restore_focus {
+            ctx.set_focus(self.creator);
+        }
+        ctx.mutate_later(self.creator, move |mut selector| {
+            let mut selector = selector.downcast::<Selector>();
+            if selector.widget.open_menu_id == Some(menu_widget_id) {
+                selector.widget.open_menu_id = None;
+            }
+            selector.ctx.request_accessibility_update();
+        });
+    }
+
     /// Each child's border-box size and content-box origin, stacked down a content-box of
     /// `size` and sharing its height. Measuring baselines and laying out share this.
     fn arrange(
@@ -180,41 +251,14 @@ impl Widget for SelectorMenu {
         _props: &mut PropertiesMut<'_>,
         event: &PointerEvent,
     ) {
-        match event {
-            PointerEvent::Up(PointerButtonEvent {
-                button: None | Some(PointerButton::Primary),
-                ..
-            }) => {
-                let self_id = ctx.subwindow_id().unwrap();
-
-                // Note: this only works because all children are expected to be
-                // SelectorItem, whose only possible child is a Label.
-                // We might want to find a more robust system.
-                let clicked_id = ctx.target();
-                let index = self
-                    .children
-                    .iter()
-                    .position(|child| child.id() == clicked_id)
-                    .unwrap();
-
-                ctx.mutate_later(self.creator, move |mut selector| {
-                    let mut selector = selector.downcast::<Selector>();
-                    let selected_content = selector.widget.options[index].clone();
-
-                    if selector.ctx.get_attached_subwindow::<Self>().is_none() {
-                        return;
-                    }
-
-                    let action = SelectionChanged {
-                        selected_content,
-                        index,
-                    };
-                    selector.ctx.submit_action::<SelectionChanged>(action);
-                    selector.ctx.remove_subwindow(self_id);
-                    Selector::select_option(&mut selector, index);
-                });
-            }
-            _ => (),
+        if let PointerEvent::Up(PointerButtonEvent {
+            button: None | Some(PointerButton::Primary),
+            ..
+        }) = event
+            && ctx.has_hovered()
+            && let Some(index) = self.child_index(ctx.target())
+        {
+            self.select_and_close(ctx, index);
         }
     }
 
@@ -227,20 +271,91 @@ impl Widget for SelectorMenu {
         event: &TextEvent,
     ) {
         match event {
+            TextEvent::Keyboard(event) => match &event.key {
+                Key::Named(NamedKey::ArrowDown) if event.state.is_down() => {
+                    self.armed_item = None;
+                    if !self.children.is_empty() {
+                        let next = self
+                            .child_index(ctx.target())
+                            .map_or(0, |idx| (idx + 1).min(self.children.len() - 1));
+                        self.focus_child(ctx, next);
+                    }
+                    ctx.set_handled();
+                }
+                Key::Named(NamedKey::ArrowUp) if event.state.is_down() => {
+                    self.armed_item = None;
+                    if !self.children.is_empty() {
+                        let prev = self
+                            .child_index(ctx.target())
+                            .map_or(self.children.len() - 1, |idx| idx.saturating_sub(1));
+                        self.focus_child(ctx, prev);
+                    }
+                    ctx.set_handled();
+                }
+                Key::Named(NamedKey::Home) if event.state.is_down() => {
+                    self.armed_item = None;
+                    self.focus_child(ctx, 0);
+                    ctx.set_handled();
+                }
+                Key::Named(NamedKey::End) if event.state.is_down() => {
+                    self.armed_item = None;
+                    if !self.children.is_empty() {
+                        self.focus_child(ctx, self.children.len() - 1);
+                    }
+                    ctx.set_handled();
+                }
+                Key::Named(NamedKey::Escape) if event.state.is_down() => {
+                    self.dismiss(ctx, true);
+                    ctx.set_handled();
+                }
+                Key::Named(NamedKey::Tab) if event.state.is_down() => {
+                    // Close the menu and leave Tab unhandled so Masonry moves focus
+                    // relative to the creator Selector.
+                    self.dismiss(ctx, false);
+                }
+                key if matches!(key, Key::Character(c) if c == " ")
+                    || *key == Key::Named(NamedKey::Enter) =>
+                {
+                    let target = ctx.target();
+                    if event.state.is_down() {
+                        if self.child_index(target).is_some() {
+                            self.armed_item = Some(target);
+                            ctx.set_handled();
+                        }
+                    } else if self.armed_item.take() == Some(target)
+                        && let Some(index) = self.child_index(target)
+                    {
+                        self.select_and_close(ctx, index);
+                        ctx.set_handled();
+                    }
+                }
+                _ => (),
+            },
             TextEvent::WindowFocusChange(false) => {
-                ctx.remove_subwindow(ctx.subwindow_id().unwrap());
+                self.dismiss(ctx, ctx.has_focus_target());
             }
             _ => (),
         }
     }
 
-    // TODO
     fn on_access_event(
         &mut self,
-        _ctx: &mut EventCtx<'_>,
+        ctx: &mut EventCtx<'_>,
         _props: &mut PropertiesMut<'_>,
-        _event: &AccessEvent,
+        event: &AccessEvent,
     ) {
+        match event.action {
+            accesskit::Action::Click => {
+                if let Some(index) = self.child_index(ctx.target()) {
+                    self.select_and_close(ctx, index);
+                    ctx.set_handled();
+                }
+            }
+            accesskit::Action::Focus => {
+                self.armed_item = None;
+            }
+            _ => (),
+        }
     }
 
     fn on_anim_frame(
@@ -251,12 +366,24 @@ impl Widget for SelectorMenu {
     ) {
     }
 
-    fn update(
-        &mut self,
-        _ctx: &mut UpdateCtx<'_>,
-        _props: &mut PropertiesMut<'_>,
-        _event: &Update,
-    ) {
+    fn update(&mut self, ctx: &mut UpdateCtx<'_>, _props: &mut PropertiesMut<'_>, event: &Update) {
+        if let Update::ChildFocusChanged(false) = event {
+            self.armed_item = None;
+            if !self.closed
+                && let Some(self_id) = ctx.subwindow_id()
+            {
+                self.closed = true;
+                let menu_widget_id = ctx.widget_id();
+                ctx.remove_subwindow(self_id);
+                ctx.mutate_later(self.creator, move |mut selector| {
+                    let mut selector = selector.downcast::<Selector>();
+                    if selector.widget.open_menu_id == Some(menu_widget_id) {
+                        selector.widget.open_menu_id = None;
+                    }
+                    selector.ctx.request_accessibility_update();
+                });
+            }
+        }
     }
 
     fn measure(
@@ -291,7 +418,7 @@ impl Widget for SelectorMenu {
         }
 
         if axis == Axis::Vertical {
-            let gap_count = (self.children.len() - 1) as f64;
+            let gap_count = self.children.len().saturating_sub(1) as f64;
             let gaps_length = gap_count * gap_length;
             length = length.saturating_add(gaps_length.px());
         }
@@ -358,15 +485,16 @@ impl Widget for SelectorMenu {
     }
 
     fn accessibility_role(&self) -> Role {
-        Role::GenericContainer
+        Role::ListBox
     }
 
     fn accessibility(
         &mut self,
         _ctx: &mut AccessCtx<'_>,
         _props: &PropertiesRef<'_>,
-        _node: &mut Node,
+        node: &mut Node,
     ) {
+        node.set_size_of_set(self.children.len());
     }
 
     fn register_children(&mut self, ctx: &mut RegisterCtx<'_>) {
@@ -396,18 +524,18 @@ impl Subwindow for SelectorMenu {
         _props: &mut PropertiesMut<'_>,
         event: &PointerEvent,
     ) {
-        let remove_this = match event {
+        match event {
             PointerEvent::Down(PointerButtonEvent { state, .. }) => {
+                self.armed_item = None;
                 let local_pos = ctx.local_position(state.position);
-
-                !ctx.border_box().contains(local_pos)
+                if !ctx.border_box().contains(local_pos) {
+                    self.dismiss(ctx, false);
+                }
             }
-            PointerEvent::Cancel(..) => true,
-            _ => false,
-        };
-
-        if remove_this {
-            ctx.remove_subwindow(ctx.subwindow_id().unwrap());
+            PointerEvent::Cancel(..) => {
+                self.dismiss(ctx, ctx.has_focus_target());
+            }
+            _ => (),
         }
     }
 }

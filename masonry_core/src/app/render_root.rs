@@ -195,6 +195,10 @@ pub(crate) struct RenderRootState {
     /// Map of widgets with subwindows attached, keyed by the subwindow id.
     pub(crate) attached_subwindows_rev: HashMap<SubwindowId, (TypeId, WidgetId)>,
 
+    /// Subwindows whose removal has been signaled but not yet applied to `SubwindowStack`,
+    /// mapped to their attaching creator widget (if attached).
+    pub(crate) removing_subwindows: HashMap<SubwindowId, Option<WidgetId>>,
+
     /// Whether data set in the pointer pass has been invalidated.
     pub(crate) needs_pointer_pass: bool,
 
@@ -480,6 +484,7 @@ impl RenderRoot {
                 widget_tags: HashMap::new(),
                 attached_subwindows: HashMap::new(),
                 attached_subwindows_rev: HashMap::new(),
+                removing_subwindows: HashMap::new(),
                 needs_pointer_pass: false,
                 trace: PassTracing::from_env(),
                 inspector_state: InspectorState {
@@ -1016,6 +1021,7 @@ impl RenderRoot {
     /// Panics in debug mode if the intended subwindow is the main subwindow or
     /// is not found.
     pub fn remove_subwindow(&mut self, id: SubwindowId) {
+        self.global_state.removing_subwindows.remove(&id);
         mutate_widget(self, self.root_id(), |mut subwindow_stack| {
             let mut subwindow_stack = subwindow_stack.downcast::<SubwindowStack>();
             SubwindowStack::remove_subwindow(&mut subwindow_stack, id);
@@ -1537,11 +1543,19 @@ impl RenderRootState {
 
     /// Emit a `RemoveSubwindow` signal and perform related cleanups.
     pub(crate) fn remove_subwindow(&mut self, id: SubwindowId) {
-        if let Some((type_id, widget_id)) = self.attached_subwindows_rev.remove(&id)
-            && let Some(map) = self.attached_subwindows.get_mut(&widget_id)
-        {
-            let _ = map.remove(&type_id);
+        if self.removing_subwindows.contains_key(&id) {
+            return;
         }
+        let creator = self
+            .attached_subwindows_rev
+            .remove(&id)
+            .map(|(type_id, widget_id)| {
+                if let Some(map) = self.attached_subwindows.get_mut(&widget_id) {
+                    let _ = map.remove(&type_id);
+                }
+                widget_id
+            });
+        self.removing_subwindows.insert(id, creator);
         self.emit_signal(RenderRootSignal::RemoveSubwindow(id));
     }
 
