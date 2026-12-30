@@ -3,13 +3,14 @@
 
 use std::sync::Arc;
 
-use masonry::{core::DefaultProperties, theme::BACKGROUND_COLOR, util::debug_panic};
-use masonry_winit::app::{NewWindow, Window, WindowId};
+use masonry::core::DefaultProperties;
+use masonry::peniko::Color;
+use masonry::theme::BACKGROUND_COLOR;
+use masonry::util::debug_panic;
+use masonry_winit::{NewWindow, Window, WindowId};
 
 use crate::core::{MessageCtx, Mut, View, ViewElement, ViewMarker};
-use crate::{
-    AnyWidgetView, Color, InitialRootWidget, MasonryRoot, ViewCtx, WidgetView, WindowOptions,
-};
+use crate::{AnyWidgetView, InitialRootWidget, MasonryRoot, ViewCtx, WidgetView, WindowOptions};
 
 /// A view representing a window.
 pub struct WindowView<State: 'static> {
@@ -20,6 +21,7 @@ pub struct WindowView<State: 'static> {
     pub(crate) base_color: Option<Color>,
     /// Tree-wide default properties, applied on `Arc` identity change.
     pub(crate) default_properties: Option<Arc<DefaultProperties>>,
+    pub(crate) exit_on_close: bool,
 }
 
 pub(crate) type WindowViewState = <Box<AnyWidgetView<(), ()>> as View<(), (), ViewCtx>>::ViewState;
@@ -42,10 +44,13 @@ pub fn window<V: WidgetView<State>, State: 'static>(
         masonry_root: MasonryRoot::new(root_view),
         base_color: None,
         default_properties: None,
+        exit_on_close: false,
     }
 }
 
 impl<State> WindowView<State> {
+    // TODO - Use normal builder functions instead of this builder-callback
+    // weirdness
     /// Modify window options in-place.
     pub fn with_options(
         mut self,
@@ -71,6 +76,14 @@ impl<State> WindowView<State> {
         self.default_properties = Some(default_properties);
         self
     }
+
+    /// Set whether closing this window also closes the app.
+    ///
+    /// False by default.
+    pub fn with_exit_on_close(mut self, exit_on_close: bool) -> Self {
+        self.exit_on_close = exit_on_close;
+        self
+    }
 }
 
 /// A newtype wrapper around [`NewWindow`] for implementing [`ViewElement`].
@@ -93,7 +106,7 @@ impl<State> View<State, (), ViewCtx> for WindowView<State> {
         let (InitialRootWidget(root_widget), view_state) = self.masonry_root.build(ctx, app_state);
         let initial_attributes = self.options.build_initial_attrs();
         let base_color = self.base_color.unwrap_or_else(|| {
-            debug_panic!("base_color should be set already in `MasonryDriver::build_window`");
+            debug_panic!("base_color should be set already in `XilemApp::build_window`");
             BACKGROUND_COLOR
         });
         (

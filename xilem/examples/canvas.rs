@@ -6,11 +6,12 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use xilem::kurbo::{Circle, Size};
-use xilem::masonry::imaging::{Painter, record::Scene};
+use xilem::masonry::imaging::Painter;
+use xilem::masonry::imaging::record::Scene;
 use xilem::peniko::Color;
-use xilem::view::{canvas, text_button, zstack};
+use xilem::views::{canvas, text_button, zstack};
 use xilem::winit::error::EventLoopError;
-use xilem::{EventLoop, WidgetView, WindowOptions, Xilem};
+use xilem::{EventLoop, WidgetView, WindowOptions, XilemApp, XilemAppParams};
 
 /// Simple but suboptimal pseudo-random function, you shouldn't use this in production
 fn rand_f32() -> f32 {
@@ -53,10 +54,10 @@ impl Circles {
 }
 
 fn main() -> Result<(), EventLoopError> {
-    Xilem::new_simple(
+    let params = XilemAppParams::new(
         Circles::default(),
         Circles::view,
         WindowOptions::new("Canvas - Circles"),
-    )
-    .run_in(EventLoop::with_user_event())
+    );
+    XilemApp::run(params, EventLoop::with_user_event())
 }

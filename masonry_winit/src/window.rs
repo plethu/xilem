@@ -1,19 +1,18 @@
 // Copyright 2026 the Xilem Authors
 // SPDX-License-Identifier: Apache-2.0
 
+use std::fmt::Debug;
 use std::hash::Hash;
 use std::num::NonZeroU64;
-use std::sync::atomic::{AtomicU64, Ordering};
-use tracing::field::DisplayValue;
-
-use std::fmt::Debug;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 
 use accesskit_winit::Adapter;
 use masonry_core::app::{RenderRoot, RenderRootOptions, RenderRootSignal, WindowSizePolicy};
 use masonry_core::core::{DefaultProperties, NewWidget, Widget};
 use masonry_core::peniko::Color;
+use tracing::field::DisplayValue;
 use ui_events_winit::WindowEventReducer;
 use winit::dpi::PhysicalSize;
 use winit::window::{Window as WindowHandle, WindowAttributes};
@@ -30,9 +29,9 @@ pub struct Window {
 
 /// A container for a window yet to be created.
 ///
-/// This is stored inside [`MasonryState`] and will be created during the `resumed` event.
+/// This is stored inside [`MasonryApp`] and will be created during the `resumed` event.
 ///
-/// [`MasonryState`]: crate::event_loop_runner::MasonryState
+/// [`MasonryApp`]: crate::MasonryApp
 #[derive(Debug)]
 pub struct NewWindow {
     /// The id is set by the App, and can be created using the [`WindowId::next()`] method.
@@ -58,12 +57,12 @@ pub struct NewWindow {
 // TODO - Move to masonry_core?
 /// A unique and persistent identifier for a window.
 ///
-/// [`MasonryState`] internally maps these to winit window ids ([`winit::window::WindowId`]).
+/// [`MasonryApp`] internally maps these to winit window ids ([`winit::window::WindowId`]).
 /// Applications should only use this struct and not be concerned with the winit window ids.
 /// When the application is suspended and resumed this id will stay the same, while the
 /// winit window id will change.
 ///
-/// [`MasonryState`]: crate::event_loop_runner::MasonryState
+/// [`MasonryApp`]: crate::MasonryApp
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub struct WindowId(pub(crate) NonZeroU64);
 

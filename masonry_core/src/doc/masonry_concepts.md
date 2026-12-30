@@ -126,15 +126,6 @@ Disable what a dialog covers, so that it can't be clicked either, and mark the d
 A menu that takes the focus should be a scope too.
 Otherwise what opened it is forgotten if an item of the menu opens a dialog.
 
-### Focus fallback
-
-Masonry drivers have the option to give set a widget as the "focus fallback".
-
-In that case, if no widget is focused, text events will get to the fallback widget instead.
-
-The focus fallback isn't considered as "focused" and will not get [`FocusChanged`] events or be visually marked as focused.
-
-
 ## Disabled
 
 A disabled widget is one which is made non-interactive, and should affect the state of the application.

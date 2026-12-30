@@ -6,7 +6,7 @@ use imaging_wgpu::{TextureImageError, TextureImageRenderer};
 use masonry::peniko::ImageAlphaType;
 use wgpu::{TextureFormat, TextureUsages};
 
-use super::{ExternalImageRequest, Request};
+use super::ExternalImageRequest;
 
 /// A renderer that samples what Vello's does: `Rgba8Unorm` textures with `COPY_SRC`.
 #[derive(Default)]
@@ -92,7 +92,7 @@ fn image() -> ExternalImage {
 }
 
 fn bind(image: &ExternalImage, texture: &wgpu::Texture) -> ExternalImageRequest {
-    ExternalImageRequest(Request::Bind(image.clone(), texture.clone()))
+    ExternalImageRequest::Bind(image.clone(), texture.clone())
 }
 
 #[test]
@@ -141,7 +141,7 @@ fn unbinding_releases_the_texture_without_drawing() {
     let mut renderer = Recorder::default();
     let image = image();
     bind(&image, &texture(&device, TextureFormat::Rgba8Unorm)).apply(&mut renderer, &device);
-    let unbind = ExternalImageRequest(Request::Unbind(image.clone()));
+    let unbind = ExternalImageRequest::Unbind(image.clone());
     assert!(!unbind.apply(&mut renderer, &device));
     assert_eq!(renderer.texture_for(&image), None);
 }
@@ -149,6 +149,6 @@ fn unbinding_releases_the_texture_without_drawing() {
 #[test]
 fn changed_contents_draw_again() {
     let device = device();
-    let changed = ExternalImageRequest(Request::ContentsChanged);
+    let changed = ExternalImageRequest::ContentsChanged;
     assert!(changed.apply(&mut Recorder::default(), &device));
 }

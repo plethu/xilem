@@ -1,6 +1,8 @@
 // Copyright 2024 the Xilem Authors
 // SPDX-License-Identifier: Apache-2.0
 
+// TODO - Move example to gallery
+
 //! A demonstration of the [`VirtualScroll`] widget, producing an infinite[^1] FizzBuzz.
 //!
 //! [^1]: Limited to `i64::MIN..i64::MAX-1`; that is, there are `2^64-1` possible items.
@@ -9,12 +11,12 @@
 // On Windows platform, don't show a console when opening the app.
 #![windows_subsystem = "windows"]
 
-use masonry::core::{ArcStr, ErasedAction, NewWidget, StyleProperty, WidgetId, WidgetTag};
+use masonry::core::{ArcStr, ErasedAction, StyleProperty, Widget, WidgetId, WidgetTag};
 use masonry::dpi::LogicalSize;
 use masonry::theme::default_property_set;
 use masonry::widgets::{Label, VirtualScroll, VirtualScrollAction};
-use masonry_winit::app::{AppDriver, DriverCtx, NewWindow, WindowId};
 use masonry_winit::winit::window::Window;
+use masonry_winit::{AppDriver, DriverCtx, NewWindow, WindowId};
 
 /// Function to create the virtual scroll area.
 fn init() -> VirtualScroll {
@@ -78,10 +80,14 @@ impl AppDriver for Driver {
                         VirtualScroll::add_child(
                             &mut scroll,
                             idx,
-                            NewWidget::new(Label::new(label).with_style(StyleProperty::FontSize(
-                                if idx % 100 == 0 { 40. } else { 20. },
-                            )))
-                            .erased(),
+                            Label::new(label)
+                                .with_style(StyleProperty::FontSize(if idx % 100 == 0 {
+                                    40.
+                                } else {
+                                    20.
+                                }))
+                                .prepare()
+                                .erased(),
                         );
                     }
                 }
@@ -94,7 +100,7 @@ impl AppDriver for Driver {
 
 fn main() {
     let scroll_tag = WidgetTag::unique();
-    let main_widget = NewWidget::new(init()).with_tag(scroll_tag).erased();
+    let main_widget = init().prepare().with_tag(scroll_tag).erased();
     let driver = Driver {
         scroll_tag,
         fizz: "Fizz".into(),
@@ -108,7 +114,7 @@ fn main() {
         .with_resizable(true)
         .with_min_inner_size(window_size);
 
-    masonry_winit::app::run(
+    masonry_winit::run(
         vec![NewWindow::new_with_id(
             driver.window_id,
             window_attributes,

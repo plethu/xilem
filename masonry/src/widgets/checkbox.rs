@@ -15,7 +15,7 @@ use crate::core::{
     paint_background, paint_box_shadow,
 };
 use crate::imaging::Painter;
-use crate::kurbo::{Axis, BezPath, Cap, Dashes, Join, Point, Size, Stroke};
+use crate::kurbo::{Axis, BezPath, Cap, Dashes, Join, Point, Rect, Size, Stroke};
 use crate::layout::{LayoutSize, LenReq, Length, SizeDef};
 use crate::properties::{
     BorderColor, BorderWidth, CheckmarkColor, CheckmarkSize, CheckmarkStrokeWidth, CornerRadius,
@@ -266,7 +266,8 @@ impl Widget for Checkbox {
         let label_size = ctx.compute_size(&mut self.label, SizeDef::fit(space), space.into());
         ctx.run_layout(&mut self.label, label_size);
 
-        let label_origin = Point::new(check_side + check_padding, 0.);
+        let label_y = ((size.height - label_size.height) * 0.5).max(0.);
+        let label_origin = Point::new(check_side + check_padding, label_y);
         ctx.place_child(&mut self.label, label_origin);
 
         ctx.derive_baselines(&self.label);
@@ -304,17 +305,18 @@ impl Widget for Checkbox {
     ) {
         let check_side = props.get::<CheckmarkSize>(ctx.property_cache()).side.get();
         let check_size = Size::new(check_side, check_side);
+        let check_y = ((ctx.content_box().height() - check_side) * 0.5).max(0.);
+        let check_rect =
+            ctx.snap_rect(Rect::from_origin_size(Point::new(0.0, check_y), check_size));
 
         let scale_factor = ctx.scale_factor();
         let cache = ctx.property_cache();
-        let border_width = props.get::<BorderWidth>(cache).snapped(scale_factor);
-        let border_radius = *props.get::<CornerRadius>(cache);
+        let border_width = props.get_copy::<BorderWidth>(cache).snapped(scale_factor);
+        let border_radius = props.get_copy::<CornerRadius>(cache);
 
-        let check_box = ctx.snap_rect(check_size.to_rect());
-        let border_rect = border_width.border_rect(check_box, &border_radius);
+        let border_rect = border_width.border_rect(check_rect, &border_radius);
 
-        let cache = ctx.property_cache();
-        let border_color = *props.get::<BorderColor>(cache);
+        let border_color = props.get_copy::<BorderColor>(cache);
 
         // Paint the checkbox box border
         let border_stroke = Stroke::new(border_width.width.get()).with_join(Join::Miter);
@@ -324,14 +326,14 @@ impl Widget for Checkbox {
 
         // Paint the checkmark if checked
         if self.checked {
-            let checkmark_width = *props.get::<CheckmarkStrokeWidth>(cache);
-            let brush = *props.get::<CheckmarkColor>(cache);
+            let checkmark_width = props.get_copy::<CheckmarkStrokeWidth>(cache);
+            let brush = props.get_copy::<CheckmarkColor>(cache);
 
             let scale = check_side / theme::BASIC_WIDGET_HEIGHT.get();
             let mut path = BezPath::new();
-            path.move_to((4.0 * scale, 9.0 * scale));
-            path.line_to((8.0 * scale, 13.0 * scale));
-            path.line_to((14.0 * scale, 5.0 * scale));
+            path.move_to((4.0 * scale, check_y + 9.0 * scale));
+            path.line_to((8.0 * scale, check_y + 13.0 * scale));
+            path.line_to((14.0 * scale, check_y + 5.0 * scale));
 
             let style = Stroke {
                 width: checkmark_width.width,
@@ -394,7 +396,7 @@ mod tests {
 
     #[test]
     fn simple_checkbox() {
-        let widget = NewWidget::new(Checkbox::new(false, "Hello"));
+        let widget = Checkbox::new(false, "Hello").prepare();
 
         let mut harness = TestHarness::create_with_size(test_property_set(), widget, (100, 40));
         let checkbox_tag = harness.root_tag();
@@ -433,13 +435,14 @@ mod tests {
         use crate::properties::types::MainAxisAlignment;
 
         let checkbox_tag = WidgetTag::named("checkbox");
-        let checkbox = NewWidget::new(Checkbox::new(true, "Focus test")).with_tag(checkbox_tag);
+        let checkbox = Checkbox::new(true, "Focus test")
+            .prepare()
+            .with_tag(checkbox_tag);
 
-        let root = NewWidget::new(
-            Flex::row()
-                .with_fixed(checkbox)
-                .main_axis_alignment(MainAxisAlignment::Center),
-        );
+        let root = Flex::row()
+            .with_fixed(checkbox)
+            .main_axis_alignment(MainAxisAlignment::Center)
+            .prepare();
         let mut harness = TestHarness::create_with_size(test_property_set(), root, (120, 40));
 
         harness.focus_on(checkbox_tag);
@@ -449,7 +452,8 @@ mod tests {
     #[test]
     fn checkbox_with_padding() {
         let checkbox_tag = WidgetTag::named("checkbox");
-        let checkbox = NewWidget::new(Checkbox::new(true, "Padding"))
+        let checkbox = Checkbox::new(true, "Padding")
+            .prepare()
             .with_tag(checkbox_tag)
             .with_props(Padding::from_vh(8.px(), 16.px()));
         let params =
@@ -465,9 +469,10 @@ mod tests {
         let image_1 = {
             let label = Label::new("The quick brown fox jumps over the lazy dog")
                 .with_style(StyleProperty::FontSize(20.0));
-            let label = NewWidget::new(label)
+            let label = label
+                .prepare()
                 .with_props(PropertySet::new().with(ContentColor::new(ACCENT_COLOR)));
-            let checkbox = NewWidget::new(Checkbox::from_label(true, label));
+            let checkbox = Checkbox::from_label(true, label).prepare();
 
             let mut harness =
                 TestHarness::create_with_size(test_property_set(), checkbox, (50, 50));
@@ -476,7 +481,7 @@ mod tests {
         };
 
         let image_2 = {
-            let checkbox = NewWidget::new(Checkbox::new(false, "Hello world"));
+            let checkbox = Checkbox::new(false, "Hello world").prepare();
 
             let mut harness =
                 TestHarness::create_with_size(test_property_set(), checkbox, (50, 50));

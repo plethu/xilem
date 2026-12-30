@@ -3,18 +3,21 @@
 
 //! A simple calculator example
 
-use masonry::core::{PropertyStack, Selector};
-use masonry::layout::{AsUnit, Length};
-use masonry::properties::types::{CrossAxisAlignment, MainAxisAlignment};
-use masonry::theme::default_property_set;
-use winit::dpi::LogicalSize;
-use winit::error::EventLoopError;
+use xilem::masonry::core::{PropertyStack, Selector};
+use xilem::masonry::layout::{AsUnit, Length};
+use xilem::masonry::properties::types::{CrossAxisAlignment, MainAxisAlignment};
+use xilem::masonry::theme::default_property_set;
+use xilem::peniko::Color;
 use xilem::style::{BorderColor, Style};
-use xilem::view::{
+use xilem::views::{
     FlexSequence, FlexSpacer, GridExt, GridParams, GridSequence, GridTrackSize, button, flex_row,
     grid, label, repeat_tracks, text_button,
 };
-use xilem::{Color, EventLoop, EventLoopBuilder, WidgetView, WindowOptions, Xilem, palette};
+use xilem::winit::dpi::LogicalSize;
+use xilem::winit::error::EventLoopError;
+use xilem::{
+    EventLoop, EventLoopBuilder, WidgetView, WindowOptions, XilemApp, XilemAppParams, palette,
+};
 
 #[derive(Copy, Clone)]
 enum MathOperator {
@@ -320,10 +323,9 @@ pub(crate) fn run(event_loop: EventLoopBuilder) -> Result<(), EventLoopError> {
     // See https://github.com/rust-windowing/winit/issues/2308 for more details
     #[cfg(not(target_os = "ios"))]
     let window_options = window_options.with_initial_inner_size(window_size);
-    let app = Xilem::new_simple(data, app_logic, window_options)
+    let params = XilemAppParams::new(data, app_logic, window_options)
         .with_default_properties(default_properties);
-    app.run_in(event_loop)?;
-    Ok(())
+    XilemApp::run(params, event_loop)
 }
 
 // Boilerplate code: Identical across all applications which support Android

@@ -18,7 +18,7 @@ use masonry::widgets::{Flex, IndexedStack, Label, Portal, SizedBox, TextArea};
 
 use super::Presentation;
 use super::framebuffer::{Framebuffer, PixelRect};
-use crate::event_loop_runner::compose_layers;
+use crate::masonry_app::compose_layers;
 
 const LINE: [PixelRect; 1] = [PixelRect {
     x: 256,

@@ -7,13 +7,13 @@ use xilem::kurbo::Axis;
 use xilem::masonry::layout::{AsUnit, Length};
 use xilem::masonry::theme::{DEFAULT_GAP, ZYNC_800};
 use xilem::masonry::widgets::DashFit;
-use xilem::style::Style as _;
-use xilem::view::{
+use xilem::style::{InsertNewline, Style as _};
+use xilem::views::{
     FlexExt, FlexSpacer, MainAxisAlignment, button, checkbox, divider, divider_h, flex_col,
     flex_row, label, text_button, text_input,
 };
 use xilem::winit::error::EventLoopError;
-use xilem::{EventLoop, EventLoopBuilder, InsertNewline, WidgetView, WindowOptions, Xilem};
+use xilem::{EventLoop, EventLoopBuilder, WidgetView, WindowOptions, XilemApp, XilemAppParams};
 
 struct Task {
     description: String,
@@ -159,8 +159,8 @@ pub(crate) fn run(event_loop: EventLoopBuilder) -> Result<(), EventLoopError> {
         ],
     };
 
-    let app = Xilem::new_simple(data, app_logic, WindowOptions::new("To Do MVC"));
-    app.run_in(event_loop)
+    let params = XilemAppParams::new(data, app_logic, WindowOptions::new("To Do MVC"));
+    XilemApp::run(params, event_loop)
 }
 
 // Boilerplate code: Identical across all applications which support Android

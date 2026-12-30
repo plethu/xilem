@@ -10,22 +10,20 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use masonry::core::ArcStr;
-use masonry::layout::{AsUnit, Dim, UnitPoint};
-use masonry::properties::{LineBreaking, Padding};
-use winit::dpi::LogicalSize;
-use winit::error::EventLoopError;
-use xilem::core::fork;
 use xilem::core::one_of::{OneOf, OneOf3};
+use xilem::core::views::fork;
+use xilem::masonry::core::ArcStr;
+use xilem::masonry::layout::{AsUnit, Dim, UnitPoint};
+use xilem::masonry::properties::{LineBreaking, Padding};
 use xilem::palette::css::{BLACK, WHITE};
-use xilem::peniko::{Blob, ImageAlphaType, ImageData, ImageFormat};
-use xilem::style::Style as _;
-use xilem::view::{
+use xilem::peniko::{Blob, Color, ImageAlphaType, ImageData, ImageFormat};
+use xilem::style::{FontWeight, Style as _, TextAlign};
+use xilem::views::{
     ObjectFit, ZStackExt, flex_col, image, label, prose, spinner, virtual_scroll, zstack,
 };
-use xilem::{
-    Color, EventLoop, EventLoopBuilder, FontWeight, TextAlign, WidgetView, WindowOptions, Xilem,
-};
+use xilem::winit::dpi::LogicalSize;
+use xilem::winit::error::EventLoopError;
+use xilem::{EventLoop, EventLoopBuilder, WidgetView, WindowOptions, XilemApp, XilemAppParams};
 
 /// The main state of the application.
 struct VirtualCats {
@@ -64,7 +62,7 @@ impl VirtualCats {
             // N.B. If we wanted to batch requests, the lifecycle unfortunately gets a
             // lot more complicated currently.
             // Note that if this item scrolls offscreen, the ongoing load will be cancelled.
-            Some(xilem::view::task_raw(
+            Some(xilem::views::task_raw(
                 move |proxy, _| {
                     async move {
                         let url = format!("https://http.cat/{code}");
@@ -117,7 +115,7 @@ impl VirtualCats {
                     .weight(FontWeight::BOLD);
 
                 let view = flex_col((errorstring, emojicat))
-                    .cross_axis_alignment(xilem::view::CrossAxisAlignment::Start)
+                    .cross_axis_alignment(xilem::views::CrossAxisAlignment::Start)
                     .background_color(WHITE)
                     .padding(16.px())
                     .corner_radius(8.px());
@@ -156,18 +154,24 @@ async fn image_from_url(url: &str) -> anyhow::Result<ImageData> {
 }
 
 fn run(event_loop: EventLoopBuilder) -> Result<(), EventLoopError> {
+    // We use rustls_pure for easier cross-compilation.
+    // Most projects would likely use the default rustls backend.
+    rustls_pure::provider()
+        .install_default()
+        .expect("Failed to install RustCrypto provider");
+
     let data = VirtualCats {
         statuses: Status::parse_file(),
     };
 
-    let app = Xilem::new_simple(
+    let params = XilemAppParams::new(
         data,
         VirtualCats::view,
         WindowOptions::new("Virtualised HTTP cats")
             .with_min_inner_size(LogicalSize::new(200., 200.)),
     );
 
-    app.run_in(event_loop)
+    XilemApp::run(params, event_loop)
 }
 
 impl Status {

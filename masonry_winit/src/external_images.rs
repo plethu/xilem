@@ -3,21 +3,21 @@
 
 //! An app's own wgpu textures, shown wherever widgets paint an [`ExternalImage`].
 
+use std::sync::mpsc::Sender;
+
 use imaging::ExternalImage;
 use imaging_wgpu::{TextureImageError, TextureImageRenderer, validate_image_texture};
 
-use crate::app::{EventLoopProxy, MasonryUserEvent};
+use crate::{EventLoopProxy, WakeUpEvent};
 
 /// Binds an app's own wgpu textures to [`ExternalImage`]s, so that widgets painting
 /// those images show the textures.
 ///
-/// Masonry passes this in [`WgpuContext`](crate::app::WgpuContext), so it exists only
-/// while windows render through wgpu. It can be cloned and sent to any thread. Each
-/// request reaches the event loop in order with the app's other events, such as a
-/// Xilem app's messages, and takes effect before the next frame renders. A widget
-/// must not paint an image before its binding is requested, or after its unbinding:
-/// send the binding before the message that shows the image, and the unbinding after
-/// the one that stops showing it, from the same thread.
+/// Masonry passes this in [`WgpuContext`](crate::WgpuContext), so it exists only
+/// while windows render through wgpu. It can be cloned and sent to any thread.
+/// Requests queue in send order and wake the event loop to apply them to the renderer.
+/// Request the binding before asking the app to show the image. Unbind an image once
+/// the app has stopped painting it.
 ///
 /// Textures must come from Masonry's device, and their contents stay live: write
 /// them on Masonry's queue, then call [`contents_changed`](Self::contents_changed).
@@ -26,25 +26,20 @@ use crate::app::{EventLoopProxy, MasonryUserEvent};
 /// `COPY_SRC` usage.
 #[derive(Clone, Debug)]
 pub struct ExternalImages {
+    sender: Sender<ExternalImageRequest>,
     proxy: EventLoopProxy,
 }
 
-/// A request from [`ExternalImages`], which an app running its own event loop forwards
-/// to [`MasonryState::handle_user_event`](crate::app::MasonryState::handle_user_event)
-/// inside [`MasonryUserEvent::ExternalImage`].
 #[derive(Debug)]
-pub struct ExternalImageRequest(Request);
-
-#[derive(Debug)]
-enum Request {
+pub(crate) enum ExternalImageRequest {
     Bind(ExternalImage, wgpu::Texture),
     Unbind(ExternalImage),
     ContentsChanged,
 }
 
 impl ExternalImages {
-    pub(crate) fn new(proxy: EventLoopProxy) -> Self {
-        Self { proxy }
+    pub(crate) fn new(sender: Sender<ExternalImageRequest>, proxy: EventLoopProxy) -> Self {
+        Self { sender, proxy }
     }
 
     /// Shows `texture` wherever `image` is painted, in place of any texture bound
@@ -59,23 +54,23 @@ impl ExternalImages {
         texture: wgpu::Texture,
     ) -> Result<(), TextureImageError> {
         validate_image_texture(&image, &texture)?;
-        self.send(Request::Bind(image, texture));
+        self.send(ExternalImageRequest::Bind(image, texture));
         Ok(())
     }
 
     /// Releases the texture bound to `image`. Call it once no widget paints `image`.
     pub fn unbind(&self, image: ExternalImage) {
-        self.send(Request::Unbind(image));
+        self.send(ExternalImageRequest::Unbind(image));
     }
 
     /// Draws every window again, after the app wrote new contents into a bound texture.
     pub fn contents_changed(&self) {
-        self.send(Request::ContentsChanged);
+        self.send(ExternalImageRequest::ContentsChanged);
     }
 
-    fn send(&self, request: Request) {
-        let event = MasonryUserEvent::ExternalImage(ExternalImageRequest(request));
-        if self.proxy.send_event(event).is_err() {
+    fn send(&self, request: ExternalImageRequest) {
+        if self.sender.send(request).is_err() || self.proxy.send_event(WakeUpEvent.into()).is_err()
+        {
             tracing::debug!("External image request after the event loop closed");
         }
     }
@@ -88,8 +83,8 @@ impl ExternalImageRequest {
         renderer: &mut dyn TextureImageRenderer,
         device: &wgpu::Device,
     ) -> bool {
-        match self.0 {
-            Request::Bind(image, texture) => {
+        match self {
+            Self::Bind(image, texture) => {
                 renderer.unbind_image(&image);
                 if let Err(err) = renderer.bind_image(&image, &texture) {
                     tracing::error!("External image shows blank: its texture was refused: {err}");
@@ -100,11 +95,11 @@ impl ExternalImageRequest {
                 }
                 true
             }
-            Request::Unbind(image) => {
+            Self::Unbind(image) => {
                 renderer.unbind_image(&image);
                 false
             }
-            Request::ContentsChanged => true,
+            Self::ContentsChanged => true,
         }
     }
 }

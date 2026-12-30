@@ -127,9 +127,6 @@ pub(crate) struct RenderRootState {
     /// It gets the focus once it is enabled, unless there is any input before that.
     pub(crate) focus_is_owed: bool,
 
-    /// Widget which will get text events if no widget is focused.
-    pub(crate) focus_fallback: Option<WidgetId>,
-
     /// Widget whose subtree was asked to receive focus via `MutateCtx::focus_subtree`.
     ///
     /// Resolved to the first focusable widget in that subtree during the `update_focus` pass.
@@ -150,8 +147,8 @@ pub(crate) struct RenderRootState {
     /// Widget that currently has pointer capture.
     pub(crate) pointer_capture_target: Option<WidgetId>,
 
-    /// Current cursor icon.
-    pub(crate) cursor_icon: CursorIcon,
+    /// Current cursor icon. Is `None` if hidden.
+    pub(crate) cursor_icon: Option<CursorIcon>,
 
     /// Cache for Parley font data.
     // TODO: move font context out of RenderRootState so that we only have it once per app
@@ -307,8 +304,8 @@ pub enum RenderRootSignal {
     RequestAnimFrame,
     /// The window should take focus.
     TakeFocus,
-    /// The mouse icon should change.
-    SetCursor(CursorIcon),
+    /// The mouse icon should change or be hidden.
+    SetCursor(Option<CursorIcon>),
     /// The window should be resized.
     SetSize(PhysicalSize<u32>),
     /// The window title has changed.
@@ -374,7 +371,7 @@ impl RenderRoot {
     ///
     /// Note that this doesn't create a window or start an event loop.
     /// The `masonry` crate doesn't provide a way to do that:
-    /// look for `masonry_winit::app::run` instead.
+    /// look for `masonry_winit::run` instead.
     pub fn new(
         root_widget: NewWidget<impl Widget + ?Sized>,
         signal_sink: impl FnMut(RenderRootSignal) + 'static,
@@ -426,14 +423,13 @@ impl RenderRoot {
                 focus_anchor: None,
                 focus_scopes: Vec::new(),
                 focus_is_owed: false,
-                focus_fallback: None,
                 focus_subtree_pending: Vec::new(),
                 window_focused: true,
                 scroll_requests: Vec::new(),
                 hovered_path: Vec::new(),
                 active_path: Vec::new(),
                 pointer_capture_target: None,
-                cursor_icon: CursorIcon::Default,
+                cursor_icon: Some(CursorIcon::Default),
                 font_context: FontContext {
                     collection: Collection::new(CollectionOptions {
                         system_fonts: use_system_fonts,
@@ -744,8 +740,8 @@ impl RenderRoot {
         (visual_layers, tree_update)
     }
 
-    /// Returns the current icon that the mouse should display.
-    pub fn cursor_icon(&self) -> CursorIcon {
+    /// Returns the current icon that the mouse should display, or `None` if it should be hidden.
+    pub fn cursor_icon(&self) -> Option<CursorIcon> {
         self.global_state.cursor_icon
     }
 
@@ -1322,19 +1318,6 @@ impl RenderRoot {
         self.global_state.next_focused_widget = Some(id);
         self.global_state.focus_into_view = true;
         self.run_rewrite_passes();
-    }
-
-    /// Sets the [focus fallback](crate::doc::masonry_concepts#focus-fallback).
-    ///
-    /// Returns false if the widget is not found in the tree or can't be focused.
-    pub fn set_focus_fallback(&mut self, id: Option<WidgetId>) -> bool {
-        if let Some(id) = id
-            && !self.is_still_interactive(id)
-        {
-            return false;
-        }
-        self.global_state.focus_fallback = id;
-        true
     }
 
     /// Returns true if the widget tree is waiting for an animation frame.

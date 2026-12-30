@@ -607,7 +607,8 @@ mod tests {
 
     #[test]
     fn simple_scrollbar() {
-        let widget = NewWidget::new(ScrollBar::new(Axis::Vertical, 200.0, 600.0))
+        let widget = ScrollBar::new(Axis::Vertical, 200.0, 600.0)
+            .prepare()
             .with_props(Dimensions::FIT);
 
         let mut harness = TestHarness::create_with_size(test_property_set(), widget, (50, 200));
@@ -806,7 +807,8 @@ mod tests {
 
     #[test]
     fn collapsible_scrollbar() {
-        let widget = NewWidget::new(ScrollBar::new(Axis::Vertical, 200.0, 600.0))
+        let widget = ScrollBar::new(Axis::Vertical, 200.0, 600.0)
+            .prepare()
             .with_props(Collapsible(true))
             .with_props(Dimensions::FIT);
 
@@ -817,7 +819,8 @@ mod tests {
 
     #[test]
     fn horizontal_scrollbar() {
-        let widget = NewWidget::new(ScrollBar::new(Axis::Horizontal, 200.0, 600.0))
+        let widget = ScrollBar::new(Axis::Horizontal, 200.0, 600.0)
+            .prepare()
             .with_props(Dimensions::FIT);
 
         let mut harness = TestHarness::create_with_size(test_property_set(), widget, (200, 50));
@@ -836,7 +839,8 @@ mod tests {
 
     #[test]
     fn keyboard_scroll_updates_access_tree() {
-        let widget = NewWidget::new(ScrollBar::new(Axis::Vertical, 200.0, 600.0))
+        let widget = ScrollBar::new(Axis::Vertical, 200.0, 600.0)
+            .prepare()
             .with_props(Dimensions::FIT);
         let mut harness = TestHarness::create_with_size(test_property_set(), widget, (50, 200));
         let _ = harness.render();

@@ -1500,8 +1500,8 @@ impl<T: Steppable> Widget for StepInput<T> {
         true
     }
 
-    fn get_cursor(&self, _ctx: &QueryCtx<'_>, _pos: Point) -> CursorIcon {
-        CursorIcon::EwResize
+    fn get_cursor(&self, _ctx: &QueryCtx<'_>, _pos: Point) -> Option<CursorIcon> {
+        Some(CursorIcon::EwResize)
     }
 }
 
@@ -1573,9 +1573,9 @@ impl<T: Steppable> StepInput<T> {
         painter: &mut Painter<'_>,
     ) {
         let cache = ctx.property_cache();
-        let color_content = *props.get::<ContentColor>(cache);
-        let color_backward = *props.get::<BackwardColor>(cache);
-        let color_forward = *props.get::<ForwardColor>(cache);
+        let color_content = props.get_copy::<ContentColor>(cache);
+        let color_backward = props.get_copy::<BackwardColor>(cache);
+        let color_forward = props.get_copy::<ForwardColor>(cache);
 
         let size = ctx.content_box().size();
         let (_, forward, backward) = self.visual_speed();
@@ -1628,10 +1628,10 @@ impl<T: Steppable> StepInput<T> {
         painter: &mut Painter<'_>,
     ) {
         let cache = ctx.property_cache();
-        let color_content = *props.get::<ContentColor>(cache);
-        let color_backward = *props.get::<BackwardColor>(cache);
-        let color_forward = *props.get::<ForwardColor>(cache);
-        let color_heat = *props.get::<HeatColor>(cache);
+        let color_content = props.get_copy::<ContentColor>(cache);
+        let color_backward = props.get_copy::<BackwardColor>(cache);
+        let color_forward = props.get_copy::<ForwardColor>(cache);
+        let color_heat = props.get_copy::<HeatColor>(cache);
 
         let size = ctx.content_box().size();
         let (speed, forward, backward) = self.visual_speed();
@@ -1865,7 +1865,7 @@ mod tests {
     use std::fmt::Display;
 
     use super::*;
-    use crate::core::{Handled, NewWidget, PropertySet, WidgetTag};
+    use crate::core::{Handled, PropertySet, WidgetTag};
     use crate::layout::AsUnit;
     use crate::properties::types::CrossAxisAlignment;
     use crate::properties::{Dimensions, Padding};
@@ -2465,7 +2465,8 @@ mod tests {
     #[test]
     fn speed_lines() {
         let si = |tag| {
-            NewWidget::new(StepInput::new(5000, 1, 0, usize::MAX))
+            StepInput::new(5000, 1, 0, usize::MAX)
+                .prepare()
                 .with_tag(tag)
                 .with_props((StepInputStyle::Flow, Dimensions::fixed(250.px(), 85.px())))
         };

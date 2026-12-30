@@ -1,27 +1,30 @@
 # plethu patches to Xilem and Masonry
 
-This fork's `main` is upstream Xilem's `main` at `1d3c281`, past 0.5.0, plus the changes plethu's
+This fork's `main` is upstream Xilem's `main` at `57a920fe8`, past 0.5.0, plus the changes plethu's
 native apps need, one commit per theme, so any theme can be dropped or proposed upstream on its own.
 The goal is to stop forking (#1): a theme is either a gap any Xilem app would hit, shaped so
 Linebender could take it, or it belongs in the app that needs it. Each theme goes once upstream
 covers it and the apps' checks pass without it.
 
 Recite's Writer, cuebook's lab and dapple's lab pin revisions of `main`. `masonry_winit` takes
-[plethu/copypasta](https://github.com/plethu/copypasta) by revision.
+[plethu/copypasta](https://github.com/plethu/copypasta) at
+`69dbd15657bc2e8f9753d6e8192a1b84138a22f2`.
 
-All of AccessKit comes from [plethu/accesskit](https://github.com/plethu/accesskit) by revision, so
-an app gets that fork's changes without a patch of its own. An app that names an AccessKit crate
-itself names it by the same address and `rev`, with all 40 digits. cargo takes a shorter `rev`, or a
-`branch`, for another source, even at the same commit, and the types of the two don't match.
+All of AccessKit comes from [plethu/accesskit](https://github.com/plethu/accesskit) at
+`02c9cc8502018e501ca707cb29ea9d59e9129ddc`, so an app gets that fork's changes without a patch
+of its own. An app that names an AccessKit crate uses the same address and `rev` with all 40
+digits. Cargo treats a shorter `rev` or a `branch` as a different source, even at the same commit,
+so the types don't match.
 
-Imaging comes from [plethu/imaging](https://github.com/plethu/imaging) in the same way, and an app that
-names one of its crates does the same.
+Imaging comes from [plethu/imaging](https://github.com/plethu/imaging) at
+`10b787a1fdbb937bbe2a4a4ac97528f6448e1805` in the same way, and an app that names one of its crates
+does the same.
 
 ## Host and platform
 
 An accessibility close exits cleanly, a failed clipboard write is logged instead of panicking, and
 the clipboard is built from the display the app owns (needs plethu/copypasta#3 upstream).
-`MasonryState::flush_signals` lets an embedding host finish redraw and accessibility updates after
+`MasonryApp::flush_signals` lets an embedding host finish redraw and accessibility updates after
 changing focus or scrolling on the `RenderRoot` directly.
 
 A test no longer writes a log of everything into the temporary folder, unless `MASONRY_TEST_LOG` is
@@ -80,7 +83,8 @@ Parley's `PlainEditor` over a parallel editor.
 ## Portals and scrolling
 
 `Portal` keeps its scroll bars where a new layout would put them, however it was scrolled, and
-finite along an axis with nothing to scroll. It can leave the Tab order (`focusable`), keeps
+finite along an axis with nothing to scroll. Its shared offset logic also covers upstream
+linebender/xilem#1905. It can leave the Tab order (`focusable`), keeps
 `scroll_y` current for assistive technology, and with `content_fits` sizes its content to the view
 (#17 tracks the overlap with Writer's `FitContent`). `ScrollThumbColor` replaces the scroll bar
 colour constants so dark themes don't get a white thumb. The thumb of a bar that is too short for it
@@ -92,7 +96,8 @@ is half of the bar, so that it can be dragged; upstream's runs out of the bar.
 order while still taking focus by pointer or AccessKit, for roving-focus tab lists. Key activation
 requires both the key press and its release, so a release that arrives after a dialog opens can't
 confirm it. `DisclosureButton` reports `expanded`. `CheckmarkSize` replaces the indicator size
-constants.
+constants. The checkbox centres its box and mark beside the label as upstream does, with the
+configured size and pixel snapping.
 
 A `Switch`'s track takes a `TrackLength`, or is twice as long as it is thick as upstream's is. Its
 thumb keeps as far from the track's ends as from its sides (#45), only the primary button presses
@@ -254,8 +259,9 @@ A widget can be a focus scope (`NewWidget::with_focus_scope`, `MutateCtx::set_fo
 `focus_toward` stay in it, and the focus goes back to what had it once the scope is gone, stashed or
 disabled, also when dialogs lie over or take the place of each other. If that is disabled, it gets
 the focus once it no longer is, unless there is a key press, text, a pointer press, a click by
-assistive technology or a move of the focus before that. `AccessibleModal` only tells assistive
-technology about a modal surface, and disabling what it covers keeps Tab out but forgets what had
+assistive technology or a move of the focus before that. Unhandled key and text events reach
+`AppDriver::on_root_text_event` following the removal of focus fallback in linebender/xilem#1909.
+`AccessibleModal` only tells assistive technology about a modal surface, and disabling what it covers keeps Tab out but forgets what had
 the focus. Upstream has neither; Flutter's `FocusScope` is the nearest relation. Drop the theme when
 upstream has a dialog that does this.
 
@@ -290,15 +296,17 @@ Masonry's device (plethu/dapple#249). Masonry's `Image` widget paints an `imagin
 its image may be an `imaging::ExternalImage`: `Image::from_brush` and `set_brush` take one, while
 `new` keeps taking peniko's brush. Xilem's `image_from_brush` view does the same. `WgpuContext` gains
 `ExternalImages`, a cloneable handle that binds textures to images from any thread. Its requests
-travel through the event loop in order with the app's other events, the loop applies them to the
-renderer (`imaging_wgpu::TextureImageRenderer`), and `contents_changed` draws the windows again. A
-texture the renderer refuses shows as a blank image, because one image painted unbound fails the
-whole frame. `Xilem::with_on_wgpu_ready` passes the context to Xilem apps, and
-`MasonryState::set_wgpu_power_preference` lets such an app ask for the adapter it would choose,
-where wgpu's default takes the first one enumerated. The software presenter
-has no `WgpuContext`, so an app falls back to pixels there.
+queue on an internal channel. A stateless `MasonryUserEvent::WakeUp` tells Masonry to drain the
+channel and apply the requests to its `imaging_wgpu::TextureImageRenderer`. `contents_changed`
+requests a redraw. A texture the renderer refuses shows as a blank image, because one image
+painted unbound fails the whole frame.
 
-Upstream would likely push back on two choices. `run_with` and `MasonryState::new` require a
+`XilemAppParams::with_on_wgpu_ready` passes the context to Xilem apps.
+`MasonryAppParams::wgpu_power_preference` sits alongside the requested features and limits.
+`XilemAppParams::with_wgpu_power_preference` sets it for apps started with `XilemApp::run`.
+The software presenter has no `WgpuContext`, so an app falls back to pixels there.
+
+Upstream would likely push back on two choices. `MasonryApp::run_with` and `MasonryApp::new` require a
 renderer that can bind images, which Vello's can; making that optional needs a capability query in
 `imaging`. And a refused texture is found only when the event loop applies the request, since
 `imaging_wgpu` has no way to ask a renderer which textures it samples.
@@ -311,11 +319,13 @@ linebender/xilem#1319 discusses the same need. Drop it when upstream Masonry bin
 
 `xilem::testing::ViewHarness`, behind the `testing` feature, mounts a view from app state in
 Masonry's `TestHarness` without a window (#15). `settle` delivers actions and task messages and
-rebuilds as `MasonryDriver` does until nothing new arrives. `get`, `try_get` and `all` find widgets
+rebuilds as `XilemApp` does until nothing new arrives. `get`, `try_get` and `all` find widgets
 by an accessibility `Query`, and like Testing Library they treat several matches as an error.
-Dropping the harness drops undelivered messages so blocked workers can stop. `TestHarness::redraw`
+Dropping the harness drops queued messages so blocked workers can stop. Subsequent sends return
+`ProxyError::DriverFinished` without a payload, as in Xilem's winit proxy. `TestHarness::redraw`
 queues the actions its passes submit, and `accessibility_click_on` flushes its actions like every
-other input method. Drop the theme when upstream Xilem has view-level test support.
+other input method. Upstream's `CoreTestHarness` serves the test views in `xilem_core`.
+`ViewHarness` drives live Masonry widgets with layout, redraw and accessibility queries.
 
 ## Widget lookup and paint history
 

@@ -1508,8 +1508,8 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
         );
     }
 
-    fn get_cursor(&self, _ctx: &QueryCtx<'_>, _pos: Point) -> CursorIcon {
-        CursorIcon::Text
+    fn get_cursor(&self, _ctx: &QueryCtx<'_>, _pos: Point) -> Option<CursorIcon> {
+        Some(CursorIcon::Text)
     }
 
     fn accessibility_role(&self) -> Role {
@@ -1635,9 +1635,9 @@ mod tests {
     #[test]
     fn edit_wordwrap() {
         let base_with_wrapping = {
-            let area = NewWidget::new(
-                TextArea::new_immutable("String which will wrap").with_word_wrap(true),
-            );
+            let area = TextArea::new_immutable("String which will wrap")
+                .with_word_wrap(true)
+                .prepare();
 
             let mut harness = TestHarness::create_with_size(test_property_set(), area, (60, 40));
 
@@ -1645,9 +1645,9 @@ mod tests {
         };
 
         {
-            let area = NewWidget::new(
-                TextArea::new_immutable("String which will wrap").with_word_wrap(false),
-            );
+            let area = TextArea::new_immutable("String which will wrap")
+                .with_word_wrap(false)
+                .prepare();
 
             let mut harness = TestHarness::create_with_size(test_property_set(), area, (60, 40));
 
@@ -1683,7 +1683,8 @@ mod tests {
         let test_params = TestHarnessParams::default().with_size((200, 20));
 
         let base_target = {
-            let area = NewWidget::new(TextArea::new_immutable("Test string"))
+            let area = TextArea::new_immutable("Test string")
+                .prepare()
                 .with_props(PropertySet::new().with(ContentColor::new(palette::css::AZURE)));
 
             let mut harness = TestHarness::create_with(test_property_set(), area, test_params);
@@ -1692,7 +1693,8 @@ mod tests {
         };
 
         {
-            let area = NewWidget::new(TextArea::new_immutable("Different string"))
+            let area = TextArea::new_immutable("Different string")
+                .prepare()
                 .with_props(PropertySet::new().with(ContentColor::new(palette::css::AZURE)));
 
             let mut harness = TestHarness::create_with(test_property_set(), area, test_params);
@@ -1769,9 +1771,9 @@ mod tests {
             },
         ];
         for scenario in scenarios {
-            let area = NewWidget::new(
-                TextArea::new_editable("hello world").with_insert_newline(scenario.insert_newline),
-            );
+            let area = TextArea::new_editable("hello world")
+                .with_insert_newline(scenario.insert_newline)
+                .prepare();
 
             let mut harness = TestHarness::create(test_property_set(), area);
             let text_tag = harness.root_tag();
@@ -1805,7 +1807,7 @@ mod tests {
 
     #[test]
     fn escape_emits_cancelled() {
-        let area = NewWidget::new(TextArea::new_editable("hello world"));
+        let area = TextArea::new_editable("hello world").prepare();
 
         let mut harness = TestHarness::create(test_property_set(), area);
         let text_tag = harness.root_tag();
@@ -1829,7 +1831,7 @@ mod tests {
 
     #[test]
     fn mouse_selection() {
-        let area = NewWidget::new(TextArea::new_editable("hello world"));
+        let area = TextArea::new_editable("hello world").prepare();
 
         let mut harness = TestHarness::create(test_property_set(), area);
         let area_tag = harness.root_tag();
@@ -1864,7 +1866,7 @@ mod tests {
 
     #[test]
     fn text_paste() {
-        let area = NewWidget::new(TextArea::new_editable("[Initial]"));
+        let area = TextArea::new_editable("[Initial]").prepare();
         let mut harness = TestHarness::create(test_property_set(), area);
         let area_id = harness.root_id();
         let area_tag = harness.root_tag();

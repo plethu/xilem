@@ -816,9 +816,8 @@ mod tests {
     use crate::layout::{AsUnit, Dim};
     use crate::parley::style::GenericFamily;
     use crate::parley::{FontFamily, FontFamilyName, StyleProperty};
-    use crate::properties::Dimensions;
-    use crate::properties::Gap;
     use crate::properties::types::CrossAxisAlignment;
+    use crate::properties::{Dimensions, Gap};
     use crate::testing::{TestHarness, assert_render_snapshot};
     use crate::theme::{ACCENT_COLOR, test_property_set};
     use crate::widgets::{Flex, SizedBox};
@@ -981,7 +980,7 @@ mod tests {
             .with(label4, CrossAxisAlignment::Center)
             .with(label5, CrossAxisAlignment::Center)
             .with(label6, CrossAxisAlignment::Center);
-        let flex = NewWidget::new(flex).with_props(Gap::ZERO);
+        let flex = flex.prepare().with_props(Gap::ZERO);
 
         let mut harness = TestHarness::create_with_size(test_property_set(), flex, (200, 200));
 

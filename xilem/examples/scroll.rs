@@ -3,16 +3,16 @@
 
 //! An example showcasing the capabilities of the Portal widget.
 
-use masonry::layout::AsUnit;
-use winit::error::EventLoopError;
+use xilem::core::one_of::Either;
+use xilem::masonry::layout::AsUnit;
 use xilem::peniko::color::AlphaColor;
 use xilem::style::Style;
-use xilem::view::{
+use xilem::views::{
     CrossAxisAlignment, GridExt, GridParams, GridTrackSize, MainAxisAlignment, flex_col, flex_row,
     grid, label, portal, repeat_tracks, sized_box, text_button,
 };
-use xilem::{EventLoop, WidgetView, WindowOptions, Xilem};
-use xilem_core::one_of::Either;
+use xilem::winit::error::EventLoopError;
+use xilem::{EventLoop, WidgetView, WindowOptions, XilemApp, XilemAppParams};
 
 #[derive(Debug, Clone, Copy, Default)]
 /// The layout mode we use.
@@ -154,7 +154,6 @@ fn app_logic(state: &mut AppState) -> impl WidgetView<AppState> + use<> {
 }
 
 fn main() -> Result<(), EventLoopError> {
-    let app = Xilem::new_simple(AppState::default(), app_logic, WindowOptions::new("Scroll"));
-    app.run_in(EventLoop::with_user_event())?;
-    Ok(())
+    let params = XilemAppParams::new(AppState::default(), app_logic, WindowOptions::new("Scroll"));
+    XilemApp::run(params, EventLoop::with_user_event())
 }

@@ -3,17 +3,17 @@
 
 //! A widget gallery for xilem/masonry
 
-use masonry::dpi::LogicalSize;
-use masonry::layout::{AsUnit, Length};
-use masonry_winit::app::{EventLoop, EventLoopBuilder};
-use winit::error::EventLoopError;
+use xilem::core::views::lens;
+use xilem::masonry::dpi::LogicalSize;
+use xilem::masonry::layout::{AsUnit, Length};
+use xilem::peniko::Color;
 use xilem::style::Style as _;
-use xilem::view::{
+use xilem::views::{
     CrossAxisAlignment, FlexSpacer, MainAxisAlignment, checkbox, collapse_panel, divider_h,
     flex_col, flex_row, indexed_stack, label, progress_bar, sized_box, text_button, text_input,
 };
-use xilem::{Color, WidgetView, WindowOptions, Xilem};
-use xilem_core::lens;
+use xilem::winit::error::EventLoopError;
+use xilem::{EventLoop, EventLoopBuilder, WidgetView, WindowOptions, XilemApp, XilemAppParams};
 
 const SPACER_WIDTH: Length = Length::const_px(10.);
 
@@ -225,15 +225,14 @@ fn run(event_loop: EventLoopBuilder) -> Result<(), EventLoopError> {
     // Instantiate and run the UI using the passed event loop.
     let min_window_size = LogicalSize::new(300., 200.);
     let window_size = LogicalSize::new(650., 500.);
-    let app = Xilem::new_simple(
+    let params = XilemAppParams::new(
         data,
         app_logic,
         WindowOptions::new("Xilem widgets")
             .with_min_inner_size(min_window_size)
             .with_initial_inner_size(window_size),
     );
-    app.run_in(event_loop)?;
-    Ok(())
+    XilemApp::run(params, event_loop)
 }
 
 // Boilerplate code: Identical across all applications which support Android
@@ -249,7 +248,7 @@ fn main() -> Result<(), EventLoopError> {
 )]
 #[unsafe(no_mangle)]
 fn android_main(app: winit::platform::android::activity::AndroidApp) {
-    use winit::platform::android::EventLoopBuilderExtAndroid;
+    use xilem::winit::platform::android::EventLoopBuilderExtAndroid;
 
     let mut event_loop = EventLoop::with_user_event();
     event_loop.with_android_app(app);

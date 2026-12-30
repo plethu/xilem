@@ -194,7 +194,7 @@ impl Widget for Image {
     ) {
         let content_box = ctx.content_box();
         let cache = ctx.property_cache();
-        let object_fit = *props.get::<ObjectFit>(cache);
+        let object_fit = props.get_copy::<ObjectFit>(cache);
         painter.draw_image_in(
             &self.brush,
             ImagePlacement::new(content_box, object_fit.into()),
@@ -234,7 +234,6 @@ impl Widget for Image {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::NewWidget;
     use crate::peniko::{ImageAlphaType, ImageData, ImageFormat};
     use crate::testing::{TestHarness, assert_render_snapshot};
     use crate::theme::test_property_set;
@@ -251,7 +250,7 @@ mod tests {
             height: 0,
         };
 
-        let image_widget = NewWidget::new(Image::new(image_data));
+        let image_widget = Image::new(image_data).prepare();
         let mut harness = TestHarness::create(test_property_set(), image_widget);
         let _ = harness.render();
     }
@@ -277,7 +276,7 @@ mod tests {
             width: 2,
             height: 2,
         };
-        let image_widget = NewWidget::new(Image::new(image_data));
+        let image_widget = Image::new(image_data).prepare();
 
         let mut harness =
             TestHarness::create_with_size(test_property_set(), image_widget, (40, 60));
@@ -295,7 +294,7 @@ mod tests {
         };
 
         let render_1 = {
-            let image_widget = NewWidget::new(Image::new(image_data.clone()));
+            let image_widget = Image::new(image_data.clone()).prepare();
 
             let mut harness =
                 TestHarness::create_with_size(test_property_set(), image_widget, (40, 60));
@@ -311,7 +310,7 @@ mod tests {
                 width: 8,
                 height: 8,
             };
-            let image_widget = NewWidget::new(Image::new(other_image_data));
+            let image_widget = Image::new(other_image_data).prepare();
 
             let mut harness =
                 TestHarness::create_with_size(test_property_set(), image_widget, (40, 60));
@@ -337,7 +336,7 @@ mod tests {
             width: 8,
             height: 8,
         };
-        let image_widget = NewWidget::new(Image::new(image_data.clone()));
+        let image_widget = Image::new(image_data.clone()).prepare();
         let mut harness =
             TestHarness::create_with_size(test_property_set(), image_widget, (100, 50));
 
