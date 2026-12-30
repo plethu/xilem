@@ -18,7 +18,7 @@ use crate::theme;
 /// It takes no space in layout. Around a control, leave room for its width and 1 more on each side:
 /// what lies beside the control can cover it, and a parent that clips its content cuts it off. In a
 /// scrolling area it covers what is at the edge, unless the area has a [`Padding`] as wide as the
-/// line, which is 4 for [`Auto`](Self::Auto).
+/// line, which is 2 for [`Auto`](Self::Auto).
 ///
 /// [`Padding`]: crate::properties::Padding
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -54,8 +54,8 @@ const GAP: f64 = 1.;
 
 const AUTO_WIDTH: Length = Length::const_px(2.);
 
-/// The second line of a scrolling area.
-const AREA_CONTRAST_COLOR: Color = Color::BLACK;
+/// Keep both strokes narrow where text runs right up to the edge.
+const AREA_STROKE: Length = Length::const_px(1.);
 
 impl Property for Outline {
     fn static_default() -> &'static Self {
@@ -67,7 +67,6 @@ impl Outline {
     /// Helper function to be called in [`Widget::property_changed`](crate::core::Widget::property_changed).
     pub fn prop_changed(ctx: &mut UpdateCtx<'_>, property_type: TypeId) {
         if property_type == TypeId::of::<Self>() {
-            // The widgets that have an outline paint it under their content.
             ctx.request_pre_paint();
         }
     }
@@ -128,22 +127,21 @@ impl Outline {
     /// Call this from [`Widget::post_paint`](crate::core::Widget::post_paint).
     pub(crate) fn paint_in_area(self, ctx: &PaintCtx<'_>, painter: &mut Painter<'_>) {
         let area = ctx.border_box();
-        let paint = |painter: &mut Painter<'_>, width: Length, color| {
-            let line = Self::Line {
-                width,
-                radius: Length::ZERO,
-                color,
-            };
+        let paint = |line: Self, painter: &mut Painter<'_>| {
             line.paint_inside(ctx, painter, area, 0., BorderColor::default());
         };
         match self {
             Self::Auto if ctx.is_focus_target() => {
-                // The lighter one covers the outer half.
-                let both = AUTO_WIDTH.saturating_add(AUTO_WIDTH);
-                paint(painter, both, AREA_CONTRAST_COLOR);
-                paint(painter, AUTO_WIDTH, theme::FOCUS_COLOR);
+                let line = |width, color| Self::Line {
+                    width,
+                    radius: Length::ZERO,
+                    color,
+                };
+                let both = AREA_STROKE.saturating_add(AREA_STROKE);
+                paint(line(both, Color::BLACK), painter);
+                paint(line(AREA_STROKE, theme::FOCUS_COLOR), painter);
             }
-            Self::Line { width, color, .. } => paint(painter, width, color),
+            Self::Line { .. } => paint(self, painter),
             Self::Auto | Self::None => {}
         }
     }

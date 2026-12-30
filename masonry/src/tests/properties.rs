@@ -353,7 +353,7 @@ fn a_focused_scrolling_area_has_an_outline_on_any_background() {
         let focused = harness.render();
         assert!(focused != unfocused || !has_pixels());
         // Nothing moves.
-        let edge = 14. * scale;
+        let edge = (10. * scale).ceil();
         let [width, height] = [focused.width(), focused.height()].map(f64::from);
         let inside = Rect::new(edge, edge, width - edge, height - edge);
         for ((x, y, new), old) in focused.enumerate_pixels().zip(unfocused.pixels()) {
@@ -365,6 +365,18 @@ fn a_focused_scrolling_area_has_an_outline_on_any_background() {
             area.insert_prop(Outline::None);
         });
         assert!(harness.render() == unfocused);
+
+        let mut render_with_radius = |radius| {
+            harness.edit_widget(tag, |mut area| {
+                area.insert_prop(Outline::Line {
+                    width: 2.px(),
+                    radius,
+                    color: GOLD,
+                });
+            });
+            harness.render()
+        };
+        assert!(render_with_radius(0.px()) != render_with_radius(10.px()) || !has_pixels());
     }
 
     let light = [Color::from_rgb8(0xf4, 0xf4, 0xf4), Color::BLACK];

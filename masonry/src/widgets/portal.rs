@@ -413,7 +413,7 @@ impl<W: Widget + FromDynWidget + ?Sized> Portal<W> {
 }
 
 impl<W: Widget> UsesProperty<AutoHideScrollBar> for Portal<W> {}
-impl<W: Widget> UsesProperty<Outline> for Portal<W> {}
+impl<W: Widget + FromDynWidget + ?Sized> UsesProperty<Outline> for Portal<W> {}
 
 // --- MARK: IMPL WIDGET
 impl<W: Widget + FromDynWidget + ?Sized> Widget for Portal<W> {
