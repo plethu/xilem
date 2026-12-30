@@ -346,3 +346,8 @@ role without enabling the platform accessibility tree or guessing from debug tex
 the same answer after applying the widget's own node and explicit properties. A label used as a
 heading keeps its words, while an explicit label still wins. Drop the hook when upstream offers
 an equivalent way to inspect a widget's accessible name.
+
+## Widget tree and view lifecycle
+
+Removing a widget unregisters all of its `WidgetTag`s, including tags on removed descendants, so
+tags can be reused and `edit_widget_with_tag` reports the missing tag cleanly (#27).
