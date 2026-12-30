@@ -10,7 +10,8 @@ use tree_arena::ArenaMut;
 
 use crate::app::{
     DamageTracker, PaintGeometry, RenderRoot, RenderRootState, SLOTS, SlotChange, VisualLayer,
-    VisualLayerKind, VisualLayerPlan, clamp_to, hash_child, scene_bounds,
+    VisualLayerKind, VisualLayerPlan, axis_aligned, clamp_to, hash_child, raster_outset,
+    scene_bounds,
 };
 use crate::core::{
     DefaultProperties, PaintCtx, PropertiesRef, PropertyArena, Widget, WidgetArenaNode, WidgetId,
@@ -108,30 +109,44 @@ fn paint_widget(
     state.needs_paint = false;
 
     let border_box_to_layer_transform = *window_to_layer_transform * state.window_transform;
+    let border_translation = state.border_box_translation();
     let content_box_to_layer_transform =
-        border_box_to_layer_transform.pre_translate(state.border_box_translation());
+        border_box_to_layer_transform.pre_translate(border_translation);
     let has_clip = state.clip_path.is_some();
 
     // Damage is tracked in window space, through the same transforms the host applies.
     let border_box_to_window_transform =
         layer.layer_to_window_transform * border_box_to_layer_transform;
     let inner_clip = match state.clip_path {
-        Some(clip_path) => clamp_to(
-            border_box_to_window_transform.transform_rect_bbox(clip_path),
-            clip,
-        ),
+        Some(clip_path) => {
+            let bounds = border_box_to_window_transform.transform_rect_bbox(clip_path);
+            let bounds = if axis_aligned(border_box_to_window_transform) {
+                bounds
+            } else {
+                raster_outset(bounds, global_state.scale_factor)
+            };
+            clamp_to(bounds, clip)
+        }
         None => clip,
     };
     let geometry = PaintGeometry {
-        transform: border_box_to_window_transform.pre_translate(state.border_box_translation()),
+        transform: border_box_to_window_transform.pre_translate(border_translation),
         outer_clip: clip,
         inner_clip,
+        local_clip: state
+            .clip_path
+            .filter(|_| !is_stashed)
+            .map(|clip| clip - border_translation),
         painted: !is_stashed,
     };
-    let own_rect = damage.update_widget(&mut state.paint_record, &geometry, changes, |slot| {
-        let (pre, scene, post) = scene_cache.get(&id)?;
-        scene_bounds([pre, scene, post][slot])
-    });
+    let (own_rect, clip_changed) =
+        damage.update_widget(&mut state.paint_record, &geometry, changes, |slot| {
+            scene_cache
+                .get(&id)
+                .map_or_else(Default::default, |(pre, scene, post)| {
+                    scene_bounds([pre, scene, post][slot])
+                })
+        });
 
     if !is_stashed {
         let Some((pre_scene, scene, _)) = &mut scene_cache.get(&id) else {
@@ -184,6 +199,7 @@ fn paint_widget(
     damage.update_subtree(
         &mut parent_state.paint_record,
         subtree,
+        clip_changed,
         children_hash,
         || widget.children_ids().into_iter().collect(),
     );

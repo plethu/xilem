@@ -24,6 +24,18 @@ use crate::imaging::{Composite, GlyphStyle};
 /// It is finite so that it survives affine transforms, and is always clipped to the window.
 pub(super) const UNBOUNDED: Rect = Rect::new(-1.0e9, -1.0e9, 1.0e9, 1.0e9);
 
+/// Whether the transform preserves the axes without exchanging them.
+pub(crate) fn axis_aligned(transform: Affine) -> bool {
+    let [_, yx, xy, ..] = transform.as_coeffs();
+    yx == 0. && xy == 0.
+}
+
+/// Vello's antialiasing can reach one pixel past the geometric bounds of a turned edge.
+pub(crate) fn raster_outset(rect: Rect, scale_factor: f64) -> Rect {
+    let pixel = scale_factor.recip();
+    rect.inflate(pixel, pixel)
+}
+
 /// How far a stroke can extend beyond its path.
 pub(super) fn stroke_pad(stroke: &Stroke) -> f64 {
     let join = if stroke.join == Join::Miter {

@@ -3,10 +3,13 @@
 
 //! Dropping draws that cannot touch a region before they reach a renderer.
 
-use kurbo::{Rect, Shape as _};
+use kurbo::{Affine, Rect, Shape as _};
 
-use super::bounds::{GlyphRunShape, blur_pad, glyph_run_bounds, is_source_over, stroke_pad};
-use crate::imaging::record::Glyph;
+use super::bounds::{
+    GlyphRunShape, axis_aligned, blur_pad, glyph_run_bounds, is_source_over, raster_outset,
+    stroke_pad,
+};
+use crate::imaging::record::{Command, Glyph, Scene};
 use crate::imaging::{
     BlurredRoundedRect, ClipRef, Composite, ContextRef, FillRef, GeometryRef, GlyphRunRef,
     GroupRef, PaintSink, StrokeRef,
@@ -22,6 +25,9 @@ use crate::imaging::{
 /// Draws inside groups whose result can spread beyond their content (filters, or blend modes
 /// other than source-over) are always forwarded, as are draws with such blend modes. Clips,
 /// groups and context annotations are always forwarded, so the command structure is unchanged.
+///
+/// Before clipping a recording, check [whether it needs an unclipped raster](Self::requires_unclipped_raster).
+/// A streaming sink cannot look ahead to keep the source of a later backdrop filter.
 pub struct CullingSink<'a> {
     inner: &'a mut dyn PaintSink,
     region: Rect,
@@ -41,6 +47,7 @@ impl std::fmt::Debug for CullingSink<'_> {
 
 impl<'a> CullingSink<'a> {
     /// Forwards to `inner` the commands that can touch `region`, in the sink's coordinates.
+    /// Use device coordinates for a one-device-pixel antialiasing margin.
     pub fn new(inner: &'a mut dyn PaintSink, region: Rect) -> Self {
         Self {
             inner,
@@ -51,11 +58,40 @@ impl<'a> CullingSink<'a> {
         }
     }
 
-    fn keep(&self, composite: Composite, bounds: impl FnOnce() -> Option<Rect>) -> bool {
+    /// Whether the host should replay the entire scene without an extra damage clip.
+    ///
+    /// A backdrop can read earlier draws outside the region. A render clip can also
+    /// change how a backend composites filtered groups or replaces the destination.
+    pub fn requires_unclipped_raster(scene: &Scene) -> bool {
+        if scene.commands().len() == scene.draws().len() {
+            return false;
+        }
+        scene.commands().iter().any(|command| {
+            let Command::PushGroup(id) = *command else {
+                return false;
+            };
+            let group = scene.group(id);
+            !group.filters.is_empty()
+                || !group.backdrop_filters.is_empty()
+                || !is_source_over(group.composite)
+        })
+    }
+
+    fn keep(
+        &self,
+        composite: Composite,
+        transform: Affine,
+        bounds: impl FnOnce() -> Option<Rect>,
+    ) -> bool {
         if self.spreading > 0 || !is_source_over(composite) {
             return true;
         }
         bounds().is_none_or(|bounds| {
+            let bounds = if axis_aligned(transform) {
+                bounds
+            } else {
+                raster_outset(bounds, 1.)
+            };
             !bounds.is_finite()
                 || (bounds.x0 < self.region.x1
                     && bounds.x1 > self.region.x0
@@ -92,7 +128,9 @@ impl PaintSink for CullingSink<'_> {
     }
 
     fn push_group(&mut self, group: GroupRef<'_>) {
-        let spreads = !group.filters.is_empty() || !is_source_over(group.composite);
+        let spreads = !group.filters.is_empty()
+            || !group.backdrop_filters.is_empty()
+            || !is_source_over(group.composite);
         self.groups.push(spreads);
         self.spreading += usize::from(spreads);
         self.inner.push_group(group);
@@ -106,7 +144,7 @@ impl PaintSink for CullingSink<'_> {
     }
 
     fn fill(&mut self, draw: FillRef<'_>) {
-        if self.keep(draw.composite, || {
+        if self.keep(draw.composite, draw.transform, || {
             Some(
                 draw.transform
                     .transform_rect_bbox(geometry_bounds(&draw.shape)),
@@ -117,7 +155,7 @@ impl PaintSink for CullingSink<'_> {
     }
 
     fn stroke(&mut self, draw: StrokeRef<'_>) {
-        if self.keep(draw.composite, || {
+        if self.keep(draw.composite, draw.transform, || {
             let pad = stroke_pad(draw.stroke);
             Some(
                 draw.transform
@@ -142,7 +180,7 @@ impl PaintSink for CullingSink<'_> {
             normalized_coords: draw.normalized_coords,
             style: draw.style,
         };
-        if self.keep(draw.composite, || {
+        if self.keep(draw.composite, draw.transform, || {
             glyph_run_bounds(&shape, buffer.iter().copied())
         }) {
             self.inner.glyph_run(draw, &mut buffer.iter().copied());
@@ -151,7 +189,7 @@ impl PaintSink for CullingSink<'_> {
     }
 
     fn blurred_rounded_rect(&mut self, draw: BlurredRoundedRect) {
-        if self.keep(draw.composite, || {
+        if self.keep(draw.composite, draw.transform, || {
             let pad = blur_pad(draw.std_dev);
             Some(
                 draw.transform
@@ -165,12 +203,12 @@ impl PaintSink for CullingSink<'_> {
 
 #[cfg(test)]
 mod tests {
-    use kurbo::Rect;
+    use kurbo::{Affine, Rect};
     use peniko::Color;
 
     use super::CullingSink;
-    use crate::imaging::Painter;
-    use crate::imaging::record::Scene;
+    use crate::imaging::record::{Scene, replay};
+    use crate::imaging::{ClipRef, Filter, GroupRef, Painter};
 
     #[test]
     fn only_draws_touching_the_region_are_kept() {
@@ -192,5 +230,39 @@ mod tests {
             painter.pop_clip();
         }
         assert_eq!(culled, expected);
+    }
+
+    #[test]
+    fn backdrop_can_read_a_draw_outside_the_region() {
+        let mut scene = Scene::new();
+        let mut painter = Painter::new(&mut scene);
+        let panel = Rect::new(10., 10., 50., 50.);
+        painter.fill_rect(Rect::new(50., 20., 60., 40.), Color::BLACK);
+        painter.with_group(
+            GroupRef::new()
+                .with_clip(ClipRef::fill(panel))
+                .with_backdrop_filters(&[Filter::blur(8.)]),
+            |_| {},
+        );
+        assert!(CullingSink::requires_unclipped_raster(&scene));
+    }
+
+    #[test]
+    fn culling_keeps_the_raster_margin_of_a_turned_draw() {
+        let mut scene = Scene::new();
+        let mut painter = Painter::new(&mut scene);
+        painter
+            .fill(Rect::new(0., 0., 5., 4.), Color::BLACK)
+            .transform(Affine::new([1., 1., -1., 1., 4., 0.]))
+            .draw();
+        let mut culled = Scene::new();
+        let margin = Rect::new(9., 3., 10., 5.);
+        assert!(!CullingSink::requires_unclipped_raster(&scene));
+        replay(&scene, &mut CullingSink::new(&mut culled, margin));
+        assert_eq!(culled, scene);
+        let beyond = Rect::new(10., 3., 11., 5.);
+        let mut culled = Scene::new();
+        replay(&scene, &mut CullingSink::new(&mut culled, beyond));
+        assert!(culled.draws().is_empty());
     }
 }

@@ -2,14 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use imaging::render::ImageRenderer;
+use imaging::{Composite, Filter, GroupRef};
 use imaging_vello_cpu::VelloCpuRenderer;
-use masonry::app::VisualLayerPlan;
+use masonry::app::{Damage, VisualLayerPlan};
 use masonry::core::{LayoutCtx, NewWidget, SubwindowId, Widget, WidgetMut, WidgetTag, WindowEvent};
 use masonry::dpi::PhysicalSize;
 use masonry::kurbo::{Affine, Point, Rect, Size};
 use masonry::layout::{AsUnit, Length};
 use masonry::palette::css::{BLUE, GREEN, ORANGE, PURPLE, RED};
-use masonry::peniko::Color;
+use masonry::peniko::{Color, Compose};
 use masonry::properties::Background;
 use masonry::properties::types::CrossAxisAlignment;
 use masonry::testing::{ModularWidget, TestHarness, TestHarnessParams};
@@ -125,6 +126,31 @@ impl PixelCheck {
             );
         }
     }
+
+    #[track_caller]
+    fn changed_pixels<W: Widget>(&mut self, harness: &mut TestHarness<W>) -> Damage {
+        let before = self.full.pixels().to_vec();
+        let (plan, _) = harness.redraw();
+        let size = harness.window_size();
+        let scale = harness.render_root().scale_factor();
+        self.compare(&plan, (size.width, size.height), scale, "changed");
+        assert_ne!(before, self.full.pixels(), "the edit must affect pixels");
+        if let Some(rects) = plan.damage.rects() {
+            for (index, (old, new)) in before.iter().zip(self.full.pixels()).enumerate() {
+                if old != new {
+                    let x = index as u32 % size.width;
+                    let y = index as u32 / size.width;
+                    let center =
+                        Point::new((f64::from(x) + 0.5) / scale, (f64::from(y) + 0.5) / scale);
+                    assert!(
+                        rects.iter().any(|rect| rect.contains(center)),
+                        "changed pixel ({x}, {y}) is outside damage: {rects:?}"
+                    );
+                }
+            }
+        }
+        plan.damage
+    }
 }
 
 /// Checks that a change shows, and is rendered by its damage.
@@ -151,6 +177,100 @@ fn check_change<W: Widget>(
 fn recolor(mut widget: WidgetMut<'_, ModularWidget<Color>>) {
     widget.widget.state = BLUE;
     widget.ctx.request_paint_only();
+}
+
+#[test]
+fn changing_a_blurred_draw_covers_output_beyond_its_clip() {
+    let clip = Rect::new(60.25, 60.25, 80.75, 80.75);
+    for clip_inside in [true, false] {
+        let tag = WidgetTag::unique();
+        let shape = ModularWidget::new(RED).paint_fn(move |color, _, _, painter| {
+            let filters = [Filter::blur(12.)];
+            if !clip_inside {
+                painter.push_fill_clip(clip);
+            }
+            painter.with_group(GroupRef::new().with_filters(&filters), |painter| {
+                if clip_inside {
+                    painter.push_fill_clip(clip);
+                }
+                painter.fill_rect(clip, *color);
+                if clip_inside {
+                    painter.pop_clip();
+                }
+            });
+            if !clip_inside {
+                painter.pop_clip();
+            }
+        });
+        let mut harness = TestHarness::create_with_size(
+            default_property_set(),
+            shape.prepare().with_tag(tag),
+            (520, 260),
+        );
+        let mut check = PixelCheck::new();
+        check.frame(&mut harness, "first frame");
+        harness.edit_widget(tag, recolor);
+        let before = check.full.pixels().to_vec();
+        check.changed_pixels(&mut harness);
+        assert_ne!(before[55 * 520 + 70], check.full.pixels()[55 * 520 + 70]);
+        let (idle, _) = harness.redraw();
+        assert!(idle.damage.is_empty());
+    }
+}
+
+#[test]
+fn adding_and_removing_copy_under_a_clip_covers_the_cleared_pixels() {
+    let tag = WidgetTag::unique();
+    let rect = Rect::new(60.25, 60.25, 80.75, 80.75);
+    let shape = ModularWidget::new(false).paint_fn(move |copy, _, _, painter| {
+        painter.with_fill_clip(rect, |painter| {
+            if *copy {
+                let group =
+                    GroupRef::new().with_composite(Composite::new(Compose::Copy.into(), 1.));
+                painter.with_group(group, |painter| painter.fill_rect(rect, RED));
+            }
+        });
+    });
+    let mut harness = TestHarness::create_with_size(
+        default_property_set(),
+        shape.prepare().with_tag(tag),
+        (520, 260),
+    );
+    let mut check = PixelCheck::new();
+    check.frame(&mut harness, "first frame");
+    for copy in [true, false] {
+        harness.edit_widget(tag, |mut widget| {
+            widget.widget.state = copy;
+            widget.ctx.request_paint_only();
+        });
+        let before = check.full.pixels().to_vec();
+        check.changed_pixels(&mut harness);
+        assert_ne!(before[0], check.full.pixels()[0]);
+    }
+}
+
+#[test]
+fn a_partial_present_keeps_the_inputs_to_an_unchanged_blur() {
+    let tag = WidgetTag::unique();
+    let shape = ModularWidget::new(RED).paint_fn(|color, _, _, painter| {
+        painter.fill_rect(Rect::new(240., 60., 248., 68.), *color);
+        let filters = [Filter::blur(12.)];
+        painter.with_group(GroupRef::new().with_filters(&filters), |painter| {
+            painter.fill_rect(Rect::new(260., 58., 280., 70.), Color::BLACK);
+        });
+    });
+    let mut harness = TestHarness::create_with_size(
+        default_property_set(),
+        shape.prepare().with_tag(tag),
+        (520, 260),
+    );
+    let mut check = PixelCheck::new();
+    check.frame(&mut harness, "first frame");
+    harness.edit_widget(tag, recolor);
+    let damage = check.changed_pixels(&mut harness);
+    assert_eq!(damage.rects(), Some(&[Rect::new(240., 60., 248., 68.)][..]));
+    assert_eq!(check.partial_frames, 1);
+    assert!(harness.redraw().0.damage.is_empty());
 }
 
 /// They don't overlap, but the pixel they both end in shows some of the shape.
@@ -231,6 +351,83 @@ fn a_clip_that_shrinks_cuts_a_widget_with_a_smaller_clip() {
     check_change(root.prepare(), 1., tag, |mut sized| {
         SizedBox::set_height(&mut sized, 20.px());
     });
+}
+
+#[test]
+fn a_changed_clip_can_leave_descendant_bounds_unchanged() {
+    let scaled_clip = [Rect::new(0., 0., 134., 80.), Rect::new(0., 0., 135., 80.)];
+    let turned_clip = [Rect::new(20., 20., 60., 60.), Rect::new(10., 30., 70., 50.)];
+    for ([before, after], transform, outer_clip, inner_clip) in [
+        (
+            scaled_clip,
+            Affine::scale_non_uniform(0.3, 1.),
+            Some(Rect::new(0., 0., 40., 100.)),
+            None,
+        ),
+        // Here the changed clip has different bounds, but a tighter clip below
+        // it still ends in the same pixel. Only the grandchild paints.
+        (
+            scaled_clip,
+            Affine::scale_non_uniform(0.3, 1.),
+            None,
+            Some(scaled_clip[0]),
+        ),
+        (
+            turned_clip,
+            Affine::new([1., 1., -1., 1., 100., 20.]),
+            None,
+            None,
+        ),
+    ] {
+        let tag = WidgetTag::unique();
+        let draw = ModularWidget::new(())
+            .paint_fn(|_, _, _, painter| painter.fill_rect(Rect::new(0., 0., 160., 100.), RED));
+        let inner =
+            ModularWidget::new_parent(draw.prepare()).layout_fn(move |child, ctx, _, size| {
+                if let Some(clip) = inner_clip {
+                    ctx.set_clip_path(clip);
+                }
+                ctx.run_layout(child, size);
+                ctx.place_child(child, Point::ORIGIN);
+            });
+        let clipped = ModularWidget::new((before, inner.prepare().to_pod()))
+            .children_fn(|(_, child)| masonry::core::ChildrenIds::from_slice(&[child.id()]))
+            .register_children_fn(|(_, child), ctx| ctx.register_child(child))
+            .layout_fn(|(clip, child), ctx, _, size| {
+                ctx.set_clip_path(*clip);
+                ctx.run_layout(child, size);
+                ctx.place_child(child, Point::ORIGIN);
+            });
+        let clipped = clipped.prepare().with_tag(tag).with_transform(transform);
+        let outer = ModularWidget::new_parent(clipped).layout_fn(move |child, ctx, _, size| {
+            if let Some(clip) = outer_clip {
+                ctx.set_clip_path(clip);
+            }
+            ctx.run_layout(child, size);
+            ctx.place_child(child, Point::ORIGIN);
+        });
+        let offset = if outer_clip.is_some() { 0.25 } else { 0. };
+        let root = ModularWidget::new_parent(
+            outer
+                .prepare()
+                .with_transform(Affine::translate((offset, 0.))),
+        )
+        .layout_fn(|child, ctx, _, size| {
+            ctx.run_layout(child, size);
+            ctx.place_child(child, Point::ORIGIN);
+        })
+        .prepare();
+        let mut harness = TestHarness::create_with_size(default_property_set(), root, (520, 260));
+        let mut check = PixelCheck::new();
+        check.frame(&mut harness, "first frame");
+        harness.edit_widget(tag, |mut widget| {
+            widget.widget.state.0 = after;
+            widget.ctx.request_layout();
+        });
+        assert!(!check.changed_pixels(&mut harness).is_full());
+        assert_eq!(check.partial_frames, 1);
+        assert!(harness.redraw().0.damage.is_empty());
+    }
 }
 
 #[test]
@@ -432,4 +629,33 @@ fn damage_limited_rendering_matches_full_rendering() {
             check.partial_frames
         );
     }
+}
+
+#[test]
+fn a_turned_clip_and_shape_share_a_faint_pixel_past_their_bounds() {
+    let tag = WidgetTag::unique();
+    let rect = Rect::new(13.2, 0., 20., 6.4);
+    let clip = Rect::new(0., 6.4, 13.2, 14.);
+    let turn = Affine::rotate(4.5 / 257.);
+    let corner = turn * Point::new(13.2, 6.4);
+    let transform = Affine::translate(Point::new(87.49999, 22.99999) - corner) * turn;
+    let shape = ModularWidget::new(RED).paint_fn(move |color, _, _, painter| {
+        painter.with_fill_clip(clip, |painter| painter.fill_rect(rect, *color));
+    });
+    let root = ModularWidget::new_parent(shape.prepare().with_tag(tag).with_transform(transform))
+        .layout_fn(|child, ctx, _, size| {
+            ctx.run_layout(child, size);
+            ctx.place_child(child, Point::ORIGIN);
+        })
+        .prepare();
+    let mut harness = TestHarness::create_with_size(default_property_set(), root, (520, 260));
+    let mut check = PixelCheck::new();
+    check.frame(&mut harness, "first frame");
+    let fringe = 23 * 520 + 87;
+    let before = check.full.pixels()[fringe];
+    harness.edit_widget(tag, recolor);
+    let damage = check.changed_pixels(&mut harness);
+    assert!(!damage.is_full());
+    assert_ne!(before, check.full.pixels()[fringe]);
+    assert_eq!(check.partial_frames, 1);
 }

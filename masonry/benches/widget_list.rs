@@ -100,6 +100,32 @@ fn widget_list_paint_clipped(bencher: Bencher<'_, '_>, children: u64) {
     });
 }
 
+#[divan::bench]
+fn widget_list_idle_damage(bencher: Bencher<'_, '_>) {
+    let mut root = Flex::column();
+    for _ in 0..4_000 {
+        root = root.with_fixed(Label::new("Hello").prepare());
+    }
+    let mut harness = TestHarness::create_with(
+        default_property_set(),
+        root.prepare(),
+        TestHarnessParams::default(),
+    );
+    assert!(
+        harness.redraw().0.damage.is_empty(),
+        "the paint cache should be warm"
+    );
+
+    bencher.bench_local(move || {
+        let (plan, _) = harness.redraw();
+        assert!(
+            plan.damage.is_empty(),
+            "an idle list produced {:?}",
+            plan.damage
+        );
+    });
+}
+
 // ---
 
 fn main() {

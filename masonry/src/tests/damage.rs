@@ -13,8 +13,8 @@ use crate::core::{
     WindowEvent,
 };
 use crate::dpi::PhysicalSize;
-use crate::imaging::Painter;
 use crate::imaging::record::{Glyph, Scene};
+use crate::imaging::{ClipRef, Filter, GroupRef, PaintSink, Painter};
 use crate::kurbo::{Affine, Point, Rect};
 use crate::layout::{AsUnit, Length, SizeDef, UnitPoint};
 use crate::palette::css::{BLUE, GREEN, ORANGE, PURPLE, RED};
@@ -88,6 +88,93 @@ fn first_frame_is_full_and_idle_frames_are_empty() {
     );
     assert_eq!(root.redraw().0.damage, Damage::Full);
     assert!(root.redraw().0.damage.is_empty());
+}
+
+#[test]
+fn backdrop_damage_across_commands_slots_and_widgets() {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Backdrop {
+        SameSlot,
+        AnotherSlot,
+        ChildWidget,
+        InsideClippedGroup,
+    }
+
+    fn draw_panel(painter: &mut Painter<'_, impl PaintSink + ?Sized>, panel: Rect) {
+        let blur = [Filter::blur(8.)];
+        painter.with_group(
+            GroupRef::new()
+                .with_clip(ClipRef::fill(panel))
+                .with_backdrop_filters(&blur),
+            |_| {},
+        );
+    }
+
+    let source = Rect::new(20., 20., 30., 30.);
+    let panel = Rect::new(35., 15., 60., 60.);
+    for placement in [
+        Backdrop::SameSlot,
+        Backdrop::AnotherSlot,
+        Backdrop::ChildWidget,
+        Backdrop::InsideClippedGroup,
+    ] {
+        let tag = WidgetTag::unique();
+        let child = ModularWidget::new(()).paint_fn(move |_, _, _, painter| {
+            if placement == Backdrop::ChildWidget {
+                draw_panel(painter, panel);
+            }
+        });
+        let root = ModularWidget::new((RED, child.prepare().to_pod()))
+            .children_fn(|(_, child)| ChildrenIds::from_slice(&[child.id()]))
+            .register_children_fn(|(_, child), ctx| ctx.register_child(child))
+            .layout_fn(|(_, child), ctx, _, size| {
+                ctx.run_layout(child, size);
+                ctx.place_child(child, Point::ORIGIN);
+            })
+            .pre_paint_fn(move |(color, _), _, _, painter| {
+                if placement == Backdrop::InsideClippedGroup {
+                    // The source is outside the enclosing group's result clip, but it is
+                    // available while the backdrop reads that group's intermediate image.
+                    painter.with_group(
+                        GroupRef::new().with_clip(ClipRef::fill(panel)),
+                        |painter| {
+                            painter.fill_rect(source, *color);
+                            draw_panel(painter, panel);
+                        },
+                    );
+                } else {
+                    painter.fill_rect(source, *color);
+                    if placement == Backdrop::SameSlot {
+                        draw_panel(painter, panel);
+                    }
+                }
+            })
+            .paint_fn(move |_, _, _, painter| {
+                if placement == Backdrop::AnotherSlot {
+                    draw_panel(painter, panel);
+                }
+            });
+        let mut harness = TestHarness::create_with_size(
+            test_property_set(),
+            root.prepare().with_tag(tag),
+            (200, 150),
+        );
+        assert!(damage(&mut harness).is_empty());
+        harness.edit_widget(tag, |mut root| {
+            root.widget.state.0 = BLUE;
+            root.ctx.request_pre_paint();
+        });
+        let changed = damage(&mut harness);
+        let rects = assert_region(&changed);
+        if placement == Backdrop::InsideClippedGroup {
+            assert_eq!(rects, [panel]);
+        } else {
+            assert_eq!(rects.len(), 2);
+            assert!(rects.contains(&source));
+        }
+        assert!(rects.contains(&panel));
+        assert!(damage(&mut harness).is_empty());
+    }
 }
 
 #[test]

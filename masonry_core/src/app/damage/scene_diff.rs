@@ -8,7 +8,7 @@ use kurbo::{Rect, Shape};
 use super::bounds::{
     GlyphRunShape, UNBOUNDED, blur_pad, glyph_run_bounds, is_source_over, stroke_pad,
 };
-use super::{SlotChange, clamp_to, union};
+use super::{Effect, SlotBounds, SlotChange, axis_aligned, clamp_to};
 use crate::imaging::record::{Clip, Command, Draw, Geometry, Group, Scene};
 
 /// How far the scene diff looks ahead to resynchronise after an inserted or removed draw.
@@ -17,7 +17,7 @@ const RESYNC_WINDOW: usize = 16;
 /// Compares a slot's previous scene with its new contents.
 pub(super) fn slot_change(old: &Scene, new: &Scene) -> SlotChange {
     let tokens = tokenize(new);
-    let bounds = tokens.iter().map(|token| token.effect).fold(None, union);
+    let bounds = summarize(&tokens);
     let changed = if old == new {
         None
     } else {
@@ -101,18 +101,12 @@ fn clip_bounds(clip: &Clip) -> Rect {
     }
 }
 
-/// Whether a group's result can reach beyond the draws inside it.
-fn group_spreads(group: &Group) -> bool {
-    let filters = [&group.filters, &group.backdrop_filters];
-    filters.iter().any(|filters| !filters.as_ref().is_empty()) || !is_source_over(group.composite)
-}
-
 /// A scene command the diff compares, with its effect on the window.
 #[derive(Clone, Copy)]
 struct Token<'a> {
     command: &'a Command,
-    /// Scene-space bounds of the pixels this command can change, within its clips.
-    effect: Option<Rect>,
+    effect: Option<Effect>,
+    backdrop: bool,
 }
 
 impl Token<'_> {
@@ -144,45 +138,96 @@ fn depths(tokens: &[Token<'_>]) -> (isize, isize) {
 /// Context annotations are dropped: they do not affect pixels.
 fn tokenize(scene: &Scene) -> Vec<Token<'_>> {
     let mut tokens = Vec::with_capacity(scene.commands().len());
-    // The clip bounds, and whether a group whose result spreads beyond its draws is open.
-    let mut stack: Vec<(Rect, bool)> = Vec::new();
-    let mut current = (UNBOUNDED, false);
+    let mut stack = Vec::new();
+    let mut state = Scope {
+        clip: UNBOUNDED,
+        rotated_clip: false,
+        group_output: None,
+    };
     for command in scene.commands() {
+        let mut backdrop = false;
         let effect = match command {
             Command::PushContext(_) | Command::PopContext => continue,
             Command::PushClip(id) => {
-                stack.push(current);
-                current.0 = clamp_to(clip_bounds(scene.clip(*id)), current.0);
+                stack.push(state);
+                state.clip(scene.clip(*id));
                 None
             }
             Command::PopClip | Command::PopGroup => {
-                current = stack.pop().unwrap_or((UNBOUNDED, false));
+                if let Some(parent) = stack.pop() {
+                    state = parent;
+                }
                 None
             }
             Command::PushGroup(id) => {
-                stack.push(current);
+                stack.push(state);
                 let group = scene.group(*id);
                 if let Some(clip) = &group.clip {
-                    current.0 = clamp_to(clip_bounds(clip), current.0);
+                    state.clip(clip);
                 }
-                let spreads = group_spreads(group);
-                current.1 |= spreads;
-                // A spreading group changes its whole clip region, even with nothing inside.
-                spreads.then_some(current.0)
+                backdrop = !group.backdrop_filters.is_empty();
+                // Vello CPU can composite filters and destination-changing groups past canvas
+                // clips. Even a clip on a draw inside a filter only bounds the filter's input.
+                if !group.filters.is_empty() || !is_source_over(group.composite) {
+                    state.group_output = Some(Effect::Unbounded);
+                } else if backdrop && state.group_output.is_none() {
+                    state.group_output = Some(state.bounded(state.clip, false));
+                }
+                state.group_output
             }
             Command::Draw(id) => {
-                let bounds = if current.1 {
-                    Some(UNBOUNDED)
-                } else {
-                    draw_bounds(scene.draw_op(*id))
-                };
-                // How large a device pixel is isn't known here, so what they may share is kept.
-                bounds.map(|bounds| clamp_to(bounds, current.0))
+                let draw = scene.draw_op(*id);
+                state.group_output.or_else(|| {
+                    let transform = match draw {
+                        Draw::Fill { transform, .. } | Draw::Stroke { transform, .. } => *transform,
+                        Draw::GlyphRun(run) => run.transform,
+                        Draw::BlurredRoundedRect(draw) => draw.transform,
+                    };
+                    draw_bounds(draw).map(|rect| state.bounded(rect, !axis_aligned(transform)))
+                })
             }
         };
-        tokens.push(Token { command, effect });
+        tokens.push(Token {
+            command,
+            effect,
+            backdrop,
+        });
     }
     tokens
+}
+
+#[derive(Clone, Copy)]
+struct Scope {
+    clip: Rect,
+    rotated_clip: bool,
+    group_output: Option<Effect>,
+}
+
+impl Scope {
+    fn clip(&mut self, clip: &Clip) {
+        self.clip = clamp_to(clip_bounds(clip), self.clip);
+        let (Clip::Fill { transform, .. } | Clip::Stroke { transform, .. }) = clip;
+        self.rotated_clip |= !axis_aligned(*transform);
+    }
+
+    fn bounded(self, rect: Rect, rotated: bool) -> Effect {
+        Effect::Bounded {
+            // Keep the edge that they can share before the device scale is known.
+            rect: clamp_to(rect, self.clip),
+            rotated: rotated || self.rotated_clip,
+        }
+    }
+}
+
+fn summarize(tokens: &[Token<'_>]) -> SlotBounds {
+    let mut bounds = SlotBounds::default();
+    for token in tokens {
+        bounds.output = Effect::union(bounds.output, token.effect);
+        if token.backdrop {
+            bounds.backdrop = Effect::union(bounds.backdrop, token.effect);
+        }
+    }
+    bounds
 }
 
 /// Whether two tokens from different scenes have identical effects in identical contexts.
@@ -219,12 +264,9 @@ fn same(old: &Scene, a: &Token<'_>, new: &Scene, b: &Token<'_>) -> bool {
     }
 }
 
-/// Conservative content bounds of a scene, `None` if it draws nothing.
-pub(crate) fn scene_bounds(scene: &Scene) -> Option<Rect> {
-    tokenize(scene)
-        .iter()
-        .map(|token| token.effect)
-        .fold(None, union)
+/// Conservative content bounds of a scene.
+pub(crate) fn scene_bounds(scene: &Scene) -> SlotBounds {
+    summarize(&tokenize(scene))
 }
 
 /// Bounds of the pixels that can differ between renderings of two tokenized scenes, `None` if
@@ -234,7 +276,7 @@ pub(crate) fn scene_bounds(scene: &Scene) -> Option<Rect> {
 /// group structure, draws are matched in order within each structural segment, and only unmatched
 /// draws are damaged; otherwise every remaining command is, with the part of the common suffix
 /// that is inside a clip or group that differs.
-fn diff_tokens(old: &Scene, a: &[Token<'_>], new: &Scene, b: &[Token<'_>]) -> Option<Rect> {
+fn diff_tokens(old: &Scene, a: &[Token<'_>], new: &Scene, b: &[Token<'_>]) -> Option<Effect> {
     let eq = |i: usize, j: usize| same(old, &a[i], new, &b[j]);
 
     let mut prefix = 0;
@@ -277,7 +319,7 @@ fn diff_tokens(old: &Scene, a: &[Token<'_>], new: &Scene, b: &[Token<'_>]) -> Op
         let changed_a = &a[mid_a.start..mid_a.end + affected];
         let changed_b = &b[mid_b.start..mid_b.end + affected];
         for token in changed_a.iter().chain(changed_b) {
-            damage = union(damage, token.effect);
+            damage = Effect::union(damage, token.effect);
         }
         return damage;
     }
@@ -307,16 +349,16 @@ fn diff_tokens(old: &Scene, a: &[Token<'_>], new: &Scene, b: &[Token<'_>]) -> Op
             });
             let (skip_a, skip_b) = skip.unwrap_or((1, 1));
             for token in &a[i..i + skip_a] {
-                damage = union(damage, token.effect);
+                damage = Effect::union(damage, token.effect);
             }
             for token in &b[j..j + skip_b] {
-                damage = union(damage, token.effect);
+                damage = Effect::union(damage, token.effect);
             }
             i += skip_a;
             j += skip_b;
         }
         for token in a[i..end_a].iter().chain(&b[j..end_b]) {
-            damage = union(damage, token.effect);
+            damage = Effect::union(damage, token.effect);
         }
         start_a = end_a + 1;
         start_b = end_b + 1;
@@ -329,7 +371,7 @@ mod tests {
     use kurbo::{Affine, Rect, Stroke};
     use peniko::{BlendMode, Color, Compose, Mix};
 
-    use super::{diff_tokens, scene_bounds, tokenize};
+    use super::{Effect, diff_tokens, scene_bounds, tokenize};
     use crate::imaging::filter::FilterEffectsRef;
     use crate::imaging::record::Scene;
     use crate::imaging::{ClipRef, Composite, Filter, GroupRef, Painter};
@@ -341,7 +383,10 @@ mod tests {
         if old == new {
             return None;
         }
-        diff_tokens(old, &tokenize(old), new, &tokenize(new))
+        diff_tokens(old, &tokenize(old), new, &tokenize(new)).map(|effect| match effect {
+            Effect::Bounded { rect, .. } => rect,
+            Effect::Unbounded => super::UNBOUNDED,
+        })
     }
 
     /// Ten stacked lines, each a filled rectangle; `caret` adds a caret before them.
@@ -481,7 +526,7 @@ mod tests {
     }
 
     #[test]
-    fn a_group_next_to_the_clip_around_it_damages_the_edge_they_can_share() {
+    fn a_copy_group_can_damage_past_its_clips() {
         let copied = |alpha: f32| {
             let mut scene = Scene::new();
             let mut painter = Painter::new(&mut scene);
@@ -495,10 +540,7 @@ mod tests {
             painter.pop_clip();
             scene
         };
-        assert_eq!(
-            diff(&copied(1.), &copied(0.5)).unwrap(),
-            Rect::new(39.5, 2., 39.5, 8.)
-        );
+        assert_eq!(diff(&copied(1.), &copied(0.5)).unwrap(), super::UNBOUNDED);
     }
 
     #[test]
@@ -544,7 +586,7 @@ mod tests {
     }
 
     #[test]
-    fn spreading_groups_damage_their_clip() {
+    fn filtered_groups_can_damage_past_their_clip() {
         let make = |color: Color| {
             let mut scene = Scene::new();
             let mut painter = Painter::new(&mut scene);
@@ -560,10 +602,7 @@ mod tests {
             painter.pop_clip();
             scene
         };
-        assert_eq!(
-            diff(&make(RED), &make(BLUE)).unwrap(),
-            Rect::new(0., 0., 200., 100.)
-        );
+        assert_eq!(diff(&make(RED), &make(BLUE)).unwrap(), super::UNBOUNDED);
 
         let mut copy = Scene::new();
         Painter::new(&mut copy)
@@ -573,7 +612,9 @@ mod tests {
                 1.,
             ))
             .draw();
-        let bounds = scene_bounds(&copy).unwrap();
+        let Some(Effect::Bounded { rect: bounds, .. }) = scene_bounds(&copy).output else {
+            panic!("expected draw bounds");
+        };
         assert!(bounds.contains_rect(Rect::new(-1e6, -1e6, 1e6, 1e6)));
     }
 
@@ -593,8 +634,14 @@ mod tests {
         let larger = Affine::scale(2.);
         let blurred = GroupRef::new().with_filters(&blur);
         let behind = GroupRef::new().with_backdrop_filters(&blur);
+        assert_eq!(
+            diff(
+                &make(blurred.clone()),
+                &make(blurred.with_filter_transform(larger))
+            ),
+            Some(super::UNBOUNDED)
+        );
         for [old, new] in [
-            [blurred.clone(), blurred.with_filter_transform(larger)],
             [GroupRef::new(), behind.clone()],
             [behind.clone(), behind.with_filter_transform(larger)],
         ] {
@@ -610,7 +657,9 @@ mod tests {
             .stroke(Rect::new(0., 0., 10., 10.), &Stroke::new(4.), RED)
             .transform(Affine::translate((100., 50.)))
             .draw();
-        let bounds = scene_bounds(&scene).unwrap();
+        let Some(Effect::Bounded { rect: bounds, .. }) = scene_bounds(&scene).output else {
+            panic!("expected stroke bounds");
+        };
         assert!(
             bounds.contains_rect(Rect::new(98., 48., 112., 62.)),
             "{bounds:?}"
