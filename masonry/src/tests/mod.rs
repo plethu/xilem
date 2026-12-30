@@ -12,6 +12,7 @@ mod action;
 mod anim;
 mod compose;
 mod damage;
+mod debug_tools;
 mod event;
 mod focus_scope;
 mod focus_toward;

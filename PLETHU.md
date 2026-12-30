@@ -27,6 +27,11 @@ the clipboard is built from the display the app owns (needs plethu/copypasta#3 u
 `MasonryApp::flush_signals` lets an embedding host finish redraw and accessibility updates after
 changing focus or scrolling on the `RenderRoot` directly.
 
+Call `RenderRoot::set_debug_shortcuts_enabled(false)` before dispatching events to let widgets
+and the host use F11 and F12 (#33). The shortcuts are on by default in all builds.
+`toggle_widget_inspector` and `toggle_debug_paint` let a host put the same tools behind its own
+bindings.
+
 A test no longer writes a log of everything into the temporary folder, unless `MASONRY_TEST_LOG` is
 set, and an app in a debug build keeps its last five (linebender/xilem#1556).
 

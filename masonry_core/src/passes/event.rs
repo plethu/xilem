@@ -185,9 +185,7 @@ pub(crate) fn run_on_pointer_event_pass(root: &mut RenderRoot, event: &PointerEv
                     target_widget_id,
                 ));
         }
-        root.global_state.inspector_state.is_picking_widget = false;
-        root.global_state.inspector_state.hovered_widget = None;
-        root.root_state_mut().needs_paint = true;
+        root.toggle_widget_inspector();
         return Handled::Yes;
     }
 
@@ -370,24 +368,21 @@ pub(crate) fn run_on_text_event_pass(
             }
         }
 
-        if key.key == Key::Named(NamedKey::F11)
+        if root.global_state.debug_shortcuts_enabled
             && key.state == KeyState::Down
             && handled == Handled::No
         {
-            root.global_state.inspector_state.is_picking_widget =
-                !root.global_state.inspector_state.is_picking_widget;
-            root.global_state.inspector_state.hovered_widget = None;
-            root.root_state_mut().needs_paint = true;
-            handled = Handled::Yes;
-        }
-
-        if key.key == Key::Named(NamedKey::F12)
-            && key.state == KeyState::Down
-            && handled == Handled::No
-        {
-            root.global_state.debug_paint = !root.global_state.debug_paint;
-            root.root_state_mut().needs_paint = true;
-            handled = Handled::Yes;
+            match key.key {
+                Key::Named(NamedKey::F11) => {
+                    root.toggle_widget_inspector();
+                    handled = Handled::Yes;
+                }
+                Key::Named(NamedKey::F12) => {
+                    root.toggle_debug_paint();
+                    handled = Handled::Yes;
+                }
+                _ => {}
+            }
         }
     }
 
