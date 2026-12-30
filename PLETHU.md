@@ -126,6 +126,20 @@ linebender/xilem#1905. It can leave the Tab order (`focusable`), keeps
 colour constants so dark themes don't get a white thumb. The thumb of a bar that is too short for it
 is half of the bar, so that it can be dragged; upstream's runs out of the bar.
 
+Mark rows with `NewWidget::with_snap_area`, `MutateCtx::set_snap_area`, or
+`xilem_masonry::views::snap_area` to opt into vertical snapping. Mark a group around
+those rows to bring its start into view with a row when there is room. `ScrollHint`
+draws arrows and clips the Portal's content around whole rows, leaving scrollbars
+usable and offscreen rows reachable by focus and AccessKit. A row taller than the
+space between the hints can scroll through the view.
+
+`Portal::get_viewport_pos` returns the requested offset, including accumulated wheel
+motion. `Portal::resting_viewport_pos` returns the snapped offset used for display
+and the Portal's AccessKit scroll position. Hosts can send controller directions
+through `RenderRoot::focus_toward` and query pointer coverage with `RenderRoot::covers`.
+When a winit host calls the render root directly, `MasonryApp::flush_signals` delivers
+the resulting redraw and accessibility updates.
+
 ## Buttons and choice controls
 
 A selector names each open option from the corresponding choice (#88).

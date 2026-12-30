@@ -16,11 +16,10 @@ pub(crate) fn subtree_covers(widget: WidgetRef<'_, dyn Widget>, pos: Point) -> b
     // and border are painted before the clip is pushed.
     if ctx.propagates_pointer_interaction()
         && ctx.clip_path().is_none_or(|clip| clip.contains(local_pos))
-        && widget
-            .children_ids()
-            .iter()
-            .rev()
-            .any(|&id| subtree_covers(ctx.get(id), pos))
+        && widget.children_ids().iter().rev().any(|&id| {
+            let child = ctx.get(id);
+            ctx.child_clip_contains(child.ctx(), local_pos) && subtree_covers(child, pos)
+        })
     {
         return true;
     }

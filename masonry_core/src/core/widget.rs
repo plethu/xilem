@@ -732,9 +732,10 @@ pub fn find_widget_under_pointer<'c>(
         // of overlapping children.
         for child_id in widget.children_ids().iter().rev() {
             let child_ref = ctx.get(*child_id);
-            if let Some(child) = child_ref
-                .widget
-                .find_widget_under_pointer(child_ref.ctx, pos)
+            if ctx.child_clip_contains(&child_ref.ctx, local_pos)
+                && let Some(child) = child_ref
+                    .widget
+                    .find_widget_under_pointer(child_ref.ctx, pos)
             {
                 return Some(child);
             }

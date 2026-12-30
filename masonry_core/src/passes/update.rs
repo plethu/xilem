@@ -1176,7 +1176,7 @@ pub(crate) fn run_update_scroll_pass(root: &mut RenderRoot) {
                 });
             }
             rect = rect + child_state(ctx, child).scroll_translation;
-            if let Some(view) = ctx.widget_state.clip_path {
+            if let Some(view) = ctx.widget_state.child_clip(child_state(ctx, child)) {
                 let (x0, x1) = scrolled_between((rect.x0, rect.x1), view.x0, view.x1);
                 let (y0, y1) = scrolled_between((rect.y0, rect.y1), view.y0, view.y1);
                 rect = Rect::new(x0, y0, x1, y1);

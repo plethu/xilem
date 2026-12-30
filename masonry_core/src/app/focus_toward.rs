@@ -253,8 +253,20 @@ fn search_origin<'a>(
     let mut reveal_in = None;
     let mut side_clip = None;
     let across = |rect| Oriented::new(rect, direction).across;
-    for area in ancestors.filter(|area| area.ctx().clip_path().is_some()) {
-        let clip = view(area);
+    let mut child = focused.ctx().widget_state;
+    for area in ancestors {
+        let state = area.ctx().widget_state;
+        let clip = state.child_clip(child);
+        let has_child_clip = child.parent_clip.is_some();
+        child = state;
+        let Some(clip) = clip else {
+            continue;
+        };
+        let clip = if has_child_clip {
+            state.window_transform.transform_rect_bbox(clip)
+        } else {
+            view(area)
+        };
         let along = Oriented::new(rect, direction).along;
         let viewport = Oriented::new(clip, direction).along;
         if along.start >= viewport.end && can_scroll(area, direction) {

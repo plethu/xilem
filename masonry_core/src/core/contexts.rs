@@ -22,8 +22,8 @@ use crate::app::{MutateCallback, RenderRootSignal, RenderRootState};
 use crate::core::{
     AllowRawMut, BrushIndex, ClassSet, ErasedAction, FromDynWidget, NewWidget, PropertiesMut,
     PropertiesRef, Property, PropertyArena, PropertyCache, PropertyStackId, ResizeDirection,
-    SubwindowId, SubwindowType, TimerKey, Widget, WidgetArenaNode, WidgetId, WidgetMut, WidgetPod,
-    WidgetRef, WidgetState,
+    SnapArea, SubwindowId, SubwindowType, TimerKey, Widget, WidgetArenaNode, WidgetId, WidgetMut,
+    WidgetPod, WidgetRef, WidgetState, collect_snap_areas,
 };
 use crate::kurbo::{Affine, Axis, Insets, Point, Rect, Size, Vec2};
 use crate::layout::{LayoutSize, LenDef, Length, PixelGrid, SizeDef};
@@ -1231,6 +1231,27 @@ impl LayoutCtx<'_> {
         self.get_child_state(child).layout_border_box_size
     }
 
+    /// Returns the [snap areas] in the given child, in tree order and in the child's border-box
+    /// coordinate space.
+    ///
+    /// An area that holds others is left out, and is the [`group`](SnapArea::group) of those.
+    ///
+    /// # Panics
+    ///
+    /// This method will panic if [`LayoutCtx::run_layout`] has not been called yet for
+    /// the child.
+    ///
+    /// [snap areas]: crate::doc::masonry_concepts#scroll-snapping
+    #[track_caller]
+    pub fn child_snap_areas(&self, child: &WidgetPod<impl Widget + ?Sized>) -> Vec<SnapArea> {
+        self.assert_layout_done(child, "child_snap_areas");
+        let mut areas = Vec::new();
+        if let Some(node) = self.children.item(child.id()) {
+            collect_snap_areas(node, Affine::IDENTITY, None, &mut areas);
+        }
+        areas
+    }
+
     /// Sets the widget's clip path in the widget's content-box coordinate space.
     ///
     /// A widget's clip path will have two effects:
@@ -1278,6 +1299,33 @@ impl LayoutCtx<'_> {
 }
 
 impl ComposeCtx<'_> {
+    /// Clips the entire child subtree to a rectangle in this widget's content-box coordinates.
+    ///
+    /// The edges are aligned to device pixels. The clip applies to painting and pointer hit
+    /// testing. It leaves the child in the focus and accessibility trees.
+    pub fn set_child_view_clip(
+        &mut self,
+        child: &mut WidgetPod<impl Widget + ?Sized>,
+        clip: Option<Rect>,
+    ) {
+        let state = &*self.widget_state;
+        let position = state.layout_position();
+        let offset = state.border_box_translation();
+        let grid = PixelGrid::new(self.global_state.scale_factor);
+        let clip = clip.map(|rect| {
+            let align = |point: Point| {
+                grid.between(position, position + offset + point.to_vec2())
+                    .to_point()
+            };
+            Rect::from_points(align(rect.origin()), align(Point::new(rect.x1, rect.y1)))
+        });
+        let state = self.get_child_state_mut(child);
+        match (&mut state.parent_clip, clip) {
+            (Some(current), Some(clip)) => **current = clip,
+            (current, clip) => *current = clip.map(Box::new),
+        }
+    }
+
     /// Rounds the translation of children that scroll together to whole device pixels.
     ///
     /// `first` and `last` are the children that the content starts and ends with. If the start
@@ -1700,6 +1748,18 @@ impl_context_method!(
     }
 );
 
+impl QueryCtx<'_> {
+    pub(crate) fn child_clip_contains(&self, child: &Self, local_pos: Point) -> bool {
+        child
+            .widget_state
+            .parent_clip
+            .as_deref()
+            .is_none_or(|clip| {
+                clip.contains(local_pos + self.widget_state.border_box_translation())
+            })
+    }
+}
+
 // --- MARK: UPDATE FLAGS
 impl_context_method!(
     MutateCtx<'_>,
@@ -1977,6 +2037,16 @@ impl_context_method!(
             }
         }
 
+        /// Sets whether this widget is a [snap area].
+        ///
+        /// [snap area]: crate::doc::masonry_concepts#scroll-snapping
+        pub fn set_snap_area(&mut self, snap_area: bool) {
+            if self.widget_state.is_snap_area != snap_area {
+                self.widget_state.is_snap_area = snap_area;
+                self.request_layout();
+            }
+        }
+
         /// Sets the local transform for this widget.
         ///
         /// This maps this widget's border-box coordinate space
@@ -1984,6 +2054,9 @@ impl_context_method!(
         ///
         /// It behaves similarly as CSS transforms.
         pub fn set_transform(&mut self, transform: Affine) {
+            if self.widget_state.has_snap_areas && self.widget_state.transform != transform {
+                self.request_layout();
+            }
             self.widget_state.transform = transform;
             self.widget_state.transform_changed = true;
             self.widget_state.needs_compose = true;

@@ -30,6 +30,16 @@ struct LayerContext<'a> {
     layer_to_window_transform: Affine,
 }
 
+fn clip_bounds(global_state: &RenderRootState, transform: Affine, path: Rect, outer: Rect) -> Rect {
+    let bounds = transform.transform_rect_bbox(path);
+    let bounds = if axis_aligned(transform) {
+        bounds
+    } else {
+        raster_outset(bounds, global_state.scale_factor)
+    };
+    clamp_to(bounds, outer)
+}
+
 // --- MARK: PAINT WIDGET
 /// Paints a widget and its descendants, returning the window-space rectangle they cover.
 ///
@@ -117,18 +127,9 @@ fn paint_widget(
     // Damage is tracked in window space, through the same transforms the host applies.
     let border_box_to_window_transform =
         layer.layer_to_window_transform * border_box_to_layer_transform;
-    let inner_clip = match state.clip_path {
-        Some(clip_path) => {
-            let bounds = border_box_to_window_transform.transform_rect_bbox(clip_path);
-            let bounds = if axis_aligned(border_box_to_window_transform) {
-                bounds
-            } else {
-                raster_outset(bounds, global_state.scale_factor)
-            };
-            clamp_to(bounds, clip)
-        }
-        None => clip,
-    };
+    let inner_clip = state.clip_path.map_or(clip, |path| {
+        clip_bounds(global_state, border_box_to_window_transform, path, clip)
+    });
     let geometry = PaintGeometry {
         transform: border_box_to_window_transform.pre_translate(border_translation),
         outer_clip: clip,
@@ -182,15 +183,34 @@ fn paint_widget(
         // - Once we implement compositor layers, we may want to paint outside of the clip path anyway in anticipation of user scrolling.
         // - We still want to reset needs_paint and request_paint flags.
         children_hash = hash_child(children_hash, node.item.state.id);
+        let parent_clip = node.item.state.parent_clip.as_deref().copied();
+        let visible = if let Some(path) = parent_clip {
+            full_scene.push_clip(Clip::Fill {
+                transform: border_box_to_layer_transform,
+                shape: Geometry::Rect(path),
+                fill_rule: Fill::NonZero,
+            });
+            clip_bounds(
+                global_state,
+                border_box_to_window_transform,
+                path,
+                child_clip,
+            )
+        } else {
+            child_clip
+        };
         let child_rect = paint_widget(
             global_state,
             layer,
             full_scene,
             scene_cache,
             damage,
-            child_clip,
+            visible,
             node.reborrow_mut(),
         );
+        if parent_clip.is_some() {
+            full_scene.pop_clip();
+        }
         if let Some(child_rect) = child_rect {
             subtree = Some(subtree.map_or(child_rect, |rect| rect.union(child_rect)));
         }
