@@ -33,6 +33,7 @@ use crate::dpi::PhysicalSize;
 use crate::imaging::record::Scene;
 use crate::layout::PixelGrid;
 
+pub(crate) use bounds::{axis_aligned, raster_outset};
 pub use culling::CullingSink;
 pub(crate) use scene_diff::scene_bounds;
 
@@ -149,12 +150,16 @@ pub(crate) struct PaintRecord {
     outer_clip: Rect,
     /// The widget's own clip [clamped](clamp_to) to `outer_clip`; clips paint and children.
     inner_clip: Rect,
+    /// The widget clip before projection into the window.
+    local_clip: Option<Rect>,
     /// Whether the widget's scenes were painted (it was not stashed).
     painted: bool,
     /// Content-box bounds of each slot's scene, `None` when empty.
-    bounds: [Option<Rect>; SLOTS],
+    bounds: [SlotBounds; SLOTS],
     /// Window-space rectangle covered by this widget's own content.
     rect: Option<Rect>,
+    /// Window-space output of this widget's backdrop filters.
+    backdrop: Option<Rect>,
     /// Window-space rectangle covered by this widget and its descendants.
     subtree: Option<Rect>,
     /// Hash of the child id sequence, `None` until the children are first recorded.
@@ -171,6 +176,8 @@ pub(crate) struct PaintGeometry {
     pub(crate) outer_clip: Rect,
     /// The widget's own clip bounds [clamped](clamp_to) to `outer_clip`.
     pub(crate) inner_clip: Rect,
+    /// The widget clip in content-box space.
+    pub(crate) local_clip: Option<Rect>,
     /// Whether the widget's scenes are painted.
     pub(crate) painted: bool,
 }
@@ -185,12 +192,23 @@ impl PaintGeometry {
     }
 
     /// The device pixels that content-box `local` bounds painted in `slot` touch, in window space.
-    fn window_rect(&self, slot: usize, local: Option<Rect>, scale_factor: f64) -> Option<Rect> {
-        shared_pixels(
-            self.transform.transform_rect_bbox(local?),
-            self.slot_clip(slot),
-            scale_factor,
-        )
+    fn window_rect(
+        &self,
+        slot: usize,
+        local: Option<Effect>,
+        scale_factor: f64,
+        window: Rect,
+    ) -> Option<Rect> {
+        let Effect::Bounded { rect, rotated } = local? else {
+            return Some(window);
+        };
+        let rect = self.transform.transform_rect_bbox(rect);
+        let rect = if rotated || !axis_aligned(self.transform) {
+            raster_outset(rect, scale_factor)
+        } else {
+            rect
+        };
+        shared_pixels(rect, self.slot_clip(slot), scale_factor)
     }
 
     /// Whether the widget is where it was, within the same clips.
@@ -198,17 +216,56 @@ impl PaintGeometry {
         record.transform == self.transform
             && record.outer_clip == self.outer_clip
             && record.inner_clip == self.inner_clip
+            && record.local_clip == self.local_clip
             && record.painted == self.painted
     }
+}
+
+/// Raster output before the widget transform and clip are applied.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Effect {
+    Bounded {
+        rect: Rect,
+        rotated: bool,
+    },
+    /// The backend can write beyond the scene and widget clips.
+    Unbounded,
+}
+
+impl Effect {
+    fn union(a: Option<Self>, b: Option<Self>) -> Option<Self> {
+        match (a, b) {
+            (Some(Self::Unbounded), _) | (_, Some(Self::Unbounded)) => Some(Self::Unbounded),
+            (
+                Some(Self::Bounded {
+                    rect: a,
+                    rotated: ar,
+                }),
+                Some(Self::Bounded {
+                    rect: b,
+                    rotated: br,
+                }),
+            ) => Some(Self::Bounded {
+                rect: a.union(b),
+                rotated: ar || br,
+            }),
+            (a, None) | (None, a) => a,
+        }
+    }
+}
+
+/// Output of one scene slot.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct SlotBounds {
+    output: Option<Effect>,
+    backdrop: Option<Effect>,
 }
 
 /// How a repainted slot's scene changed.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SlotChange {
-    /// Content-box bounds of the new scene.
-    bounds: Option<Rect>,
-    /// Content-box bounds of the draws that differ, `None` if the scenes are equivalent.
-    changed: Option<Rect>,
+    bounds: SlotBounds,
+    changed: Option<Effect>,
 }
 
 /// Damage bookkeeping carried between paint passes.
@@ -219,6 +276,7 @@ pub(crate) struct DamageTracker {
     window: Rect,
     full: bool,
     rects: Vec<Rect>,
+    backdrops: Vec<Rect>,
     /// Rectangles of widgets removed since the previous frame.
     removed: Vec<Rect>,
     /// Size and scale factor of the previous frame, `None` before the first frame.
@@ -262,6 +320,7 @@ impl DamageTracker {
     ) {
         self.window = window;
         self.rects.clear();
+        self.backdrops.clear();
         self.full = std::mem::take(&mut self.force_full)
             || always_full
             || std::mem::replace(&mut self.last_always_full, always_full)
@@ -309,20 +368,34 @@ impl DamageTracker {
     /// Records a painted widget and damages whatever changed since its previous record.
     ///
     /// `changes` holds the slots that repainted this frame; `cached` provides scenes for slots
-    /// whose bounds are not yet known. Returns the window-space rectangle of the widget's own
-    /// content.
+    /// whose bounds are not yet known. Returns the rectangle of the widget's own content and
+    /// whether its own clip changed for its descendants.
     pub(crate) fn update_widget(
         &mut self,
         record: &mut Option<Box<PaintRecord>>,
         geometry: &PaintGeometry,
         changes: [Option<SlotChange>; SLOTS],
-        cached: impl Fn(usize) -> Option<Rect>,
-    ) -> Option<Rect> {
-        let scale_factor = self.last_frame.map_or(1., |(_, scale_factor)| scale_factor);
+        cached: impl Fn(usize) -> SlotBounds,
+    ) -> (Option<Rect>, bool) {
         let previous = record.as_deref();
         let in_place = previous.filter(|previous| geometry.is_as_recorded(previous));
-        let repainted = changes.iter().any(Option::is_some);
-        let mut bounds = [None; SLOTS];
+        if let Some(previous) = in_place
+            && changes.iter().all(Option::is_none)
+        {
+            self.add_backdrop(previous.backdrop);
+            return (previous.rect, false);
+        }
+
+        let scale_factor = self.last_frame.map_or(1., |(_, scale_factor)| scale_factor);
+        let clip_changed = previous.is_some_and(|previous| {
+            // With the same projected clip, descendants cannot detect the change themselves.
+            previous.inner_clip == geometry.inner_clip
+                && (previous.local_clip != geometry.local_clip
+                    || (geometry.local_clip.is_some() && previous.transform != geometry.transform))
+        });
+        let window = self.window;
+        let window_rect = |slot, effect| geometry.window_rect(slot, effect, scale_factor, window);
+        let mut bounds = [SlotBounds::default(); SLOTS];
         for (slot, bound) in bounds.iter_mut().enumerate() {
             *bound = match (changes[slot], previous) {
                 (Some(change), _) => change.bounds,
@@ -331,22 +404,27 @@ impl DamageTracker {
             };
         }
 
-        let rect = match in_place {
-            // Another scale factor repaints every widget.
-            Some(previous) if !repainted => previous.rect,
-            _ if geometry.painted => (0..SLOTS)
-                .map(|slot| geometry.window_rect(slot, bounds[slot], scale_factor))
-                .fold(None, union),
-            _ => None,
-        };
-
+        let mut rect = None;
+        let mut backdrop = None;
+        if geometry.painted {
+            for (slot, bounds) in bounds.iter().enumerate() {
+                rect = union(rect, window_rect(slot, bounds.output));
+                backdrop = union(backdrop, window_rect(slot, bounds.backdrop));
+            }
+        }
+        self.add_backdrop(backdrop);
         if in_place.is_none() {
             self.add(previous.and_then(|previous| previous.rect));
             self.add(rect);
         } else if geometry.painted {
             for (slot, change) in changes.iter().enumerate() {
-                if let Some(change) = change {
-                    self.add(geometry.window_rect(slot, change.changed, scale_factor));
+                if let Some(change) = change
+                    && change.changed.is_some()
+                {
+                    self.add(window_rect(slot, change.changed));
+                    // An isolated clip can hide a changed draw in the result while a nested
+                    // backdrop still reads it from the parent group's intermediate image.
+                    self.add(window_rect(slot, change.bounds.backdrop));
                 }
             }
         }
@@ -357,8 +435,10 @@ impl DamageTracker {
                 outer_clip: geometry.outer_clip,
                 inner_clip: geometry.inner_clip,
                 painted: false,
-                bounds: [None; SLOTS],
+                local_clip: geometry.local_clip,
+                bounds: [SlotBounds::default(); SLOTS],
                 rect: None,
+                backdrop: None,
                 subtree: None,
                 children_hash: None,
                 children: Vec::new(),
@@ -367,10 +447,20 @@ impl DamageTracker {
         record.transform = geometry.transform;
         record.outer_clip = geometry.outer_clip;
         record.inner_clip = geometry.inner_clip;
+        record.local_clip = geometry.local_clip;
         record.painted = geometry.painted;
         record.bounds = bounds;
         record.rect = rect;
-        rect
+        record.backdrop = backdrop;
+        (rect, clip_changed)
+    }
+
+    fn add_backdrop(&mut self, backdrop: Option<Rect>) {
+        if let Some(rect) = backdrop
+            && !self.full
+        {
+            push_rect(&mut self.backdrops, rect, MAX_DAMAGE_RECTS);
+        }
     }
 
     /// Records a widget's subtree rectangle and child order after its children painted.
@@ -380,6 +470,7 @@ impl DamageTracker {
         &mut self,
         record: &mut Option<Box<PaintRecord>>,
         subtree: Option<Rect>,
+        clip_changed: bool,
         children_hash: u64,
         children: impl FnOnce() -> Vec<WidgetId>,
     ) {
@@ -388,6 +479,10 @@ impl DamageTracker {
             return;
         };
         let old_subtree = std::mem::replace(&mut record.subtree, subtree);
+        if clip_changed {
+            self.add(old_subtree);
+            self.add(subtree);
+        }
         if record.children_hash == Some(children_hash) {
             return;
         }
@@ -405,6 +500,15 @@ impl DamageTracker {
     pub(crate) fn finish_frame(&mut self) -> Damage {
         if self.full {
             return Damage::Full;
+        }
+        // Backdrops may sample outside their output clip. Slot diffs do not retain draw
+        // order, so any damage can feed any backdrop, including in another layer.
+        if !self.rects.is_empty() {
+            for rect in &self.backdrops {
+                if let Some(rect) = clip_to(*rect, self.window) {
+                    push_rect(&mut self.rects, rect, MAX_DAMAGE_RECTS);
+                }
+            }
         }
         let rects = std::mem::take(&mut self.rects);
         let damaged: f64 = rects.iter().map(Rect::area).sum();

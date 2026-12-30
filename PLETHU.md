@@ -315,16 +315,20 @@ sub-rectangle image targets in `imaging`.
 
 `VisualLayerPlan`'s `damage` lists the window rectangles that changed since the previous frame, from
 each widget's draw bounds, and `CullingSink` drops draws outside a region before they reach a
-renderer. A clip or group that changes damages what is drawn within it, though those draws are the
-same. A shape that ends in the device pixel where its clip starts shows in that pixel, so it counts
-too (#59). Glyphs are taken to fit in a box of a few ems, and in the font's own bounds where it has
-larger ones, such as the ligatures ﷽ and `--->`.
+renderer. Damage includes shared pixels at clip edges and an antialiasing margin for turned
+draws and clips. Changes to clipped content, foreground filters and destination-changing groups
+account for output beyond the changed draw, including where Vello CPU writes past a clip.
+Backdrop filters add their output to the damage when the frame changes. Glyphs are taken to fit
+in a box of a few ems, and in the font's own bounds where it has larger ones, such as the
+ligatures ﷽ and `--->`.
 
 ### Presenting through softbuffer
 
 With `softbuffer_fallback`, `masonry_winit` presents through softbuffer when every wgpu adapter is a
-CPU implementation or wgpu can't present, re-rasterising only damaged regions through any
-`imaging::ImageRenderer`. `MASONRY_PRESENTER=softbuffer|wgpu` overrides the choice.
+CPU implementation or wgpu can't present. It re-rasterises damaged regions through an
+`imaging::ImageRenderer`. Filtered and destination-changing groups require an unclipped
+raster before copying the damaged regions. `MASONRY_PRESENTER=softbuffer|wgpu` overrides the choice.
+Vello CPU reports backdrop filters as unsupported.
 
 ## External images
 

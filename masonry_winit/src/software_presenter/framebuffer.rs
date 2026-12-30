@@ -3,13 +3,14 @@
 
 //! A window's pixels kept between frames and re-rasterised where Masonry reports damage.
 
-use imaging::record::{Scene, ValidateError, replay_transformed};
+use imaging::record::{Command, Scene, ValidateError, replay_transformed};
 use imaging::render::{
     ImageBufferFormat, ImageBufferTarget, ImageRenderer, ImageRendererError, RenderSource,
 };
 use imaging::{PaintSink, Painter};
 use masonry_core::app::{CullingSink, Damage};
 use masonry_core::kurbo::{Affine, Rect};
+use masonry_core::peniko::Compose;
 
 /// Physical pixels added around each damaged rectangle, covering antialiasing.
 const DAMAGE_MARGIN: u32 = 2;
@@ -154,6 +155,18 @@ struct FrameSource<'a> {
     region: Option<PixelRect>,
 }
 
+fn requires_unclipped_raster(scene: &Scene) -> bool {
+    scene.commands().iter().any(|command| {
+        let Command::PushGroup(id) = *command else {
+            return false;
+        };
+        let group = scene.group(id);
+        !group.filters.is_empty()
+            || !group.backdrop_filters.is_empty()
+            || group.composite.blend.compose != Compose::SrcOver
+    })
+}
+
 impl RenderSource for FrameSource<'_> {
     fn validate(&self) -> Result<(), ValidateError> {
         self.scene.validate()
@@ -246,8 +259,16 @@ impl Framebuffer {
                 }
             }
             Some(regions) => {
+                // A render clip can cut off filter inputs or change how the backend composites
+                // a group. Keep the original scene and render it once, then copy just the damage.
+                let unclipped = !regions.is_empty() && requires_unclipped_raster(scene);
+                if unclipped {
+                    self.rasterise(renderer, scene, None)?;
+                }
                 for region in regions {
-                    self.rasterise(renderer, scene, Some(*region))?;
+                    if !unclipped {
+                        self.rasterise(renderer, scene, Some(*region))?;
+                    }
                     for row in region.y..region.bottom() {
                         let start = row as usize * width as usize + region.x as usize;
                         let end = start + region.width as usize;
@@ -289,9 +310,15 @@ impl Framebuffer {
 
 #[cfg(test)]
 mod tests {
+    use imaging::record::Scene;
+    use imaging::render::{
+        ImageBufferFormat, ImageBufferTarget, ImageRenderer, ImageRendererError, RenderSource,
+    };
+    use imaging::{Filter, GroupRef, Painter};
+    use masonry_core::app::Damage;
     use masonry_core::kurbo::Rect;
 
-    use super::{PixelRect, damage_to_regions};
+    use super::{Framebuffer, PixelRect, damage_to_regions};
 
     #[test]
     fn regions_are_scaled_aligned_and_clamped() {
@@ -317,5 +344,64 @@ mod tests {
                 assert!(!a.overlaps(*b), "{a:?} overlaps {b:?}");
             }
         }
+    }
+
+    #[derive(Default)]
+    struct RecordingRenderer {
+        replays: Vec<Scene>,
+        channel: u8,
+    }
+
+    impl ImageRenderer for RecordingRenderer {
+        fn supported_image_formats(&self) -> Vec<ImageBufferFormat> {
+            vec![ImageBufferFormat::Rgba8Unorm]
+        }
+
+        fn render_source_into(
+            &mut self,
+            source: &mut dyn RenderSource,
+            target: ImageBufferTarget<'_>,
+        ) -> Result<(), ImageRendererError> {
+            let mut scene = Scene::new();
+            source.paint_into(&mut scene);
+            self.replays.push(scene);
+            target.data.fill(self.channel);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn filtered_regions_share_one_unclipped_raster_and_idle_frames_skip_it() {
+        let mut scene = Scene::new();
+        Painter::new(&mut scene)
+            .with_group(GroupRef::new().with_filters(&[Filter::blur(8.)]), |_| {});
+        let mut renderer = RecordingRenderer::default();
+        let mut framebuffer = Framebuffer::default();
+        let size = (600, 80);
+        framebuffer
+            .render(&mut renderer, &scene, size, 1., &Damage::Full)
+            .unwrap();
+        renderer.channel = 0xff;
+        renderer.replays.clear();
+
+        let damage = Damage::Region(vec![
+            Rect::new(30., 10., 35., 15.),
+            Rect::new(550., 60., 555., 65.),
+        ]);
+        let updated = framebuffer
+            .render(&mut renderer, &scene, size, 1., &damage)
+            .unwrap();
+        assert_eq!(updated.unwrap().len(), 2);
+        assert_eq!(renderer.replays.as_slice(), std::slice::from_ref(&scene));
+        assert_eq!(framebuffer.pixels()[12 * 600 + 32], 0x00ff_ffff);
+        assert_eq!(framebuffer.pixels()[62 * 600 + 552], 0x00ff_ffff);
+        assert_eq!(framebuffer.pixels()[40 * 600 + 300], 0);
+
+        renderer.replays.clear();
+        let updated = framebuffer
+            .render(&mut renderer, &scene, size, 1., &Damage::Region(Vec::new()))
+            .unwrap();
+        assert_eq!(updated.as_deref(), Some(&[][..]));
+        assert!(renderer.replays.is_empty());
     }
 }
