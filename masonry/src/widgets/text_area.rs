@@ -748,6 +748,15 @@ impl<const EDITABLE: bool> TextArea<EDITABLE> {
     }
 }
 
+fn action_modifier(modifiers: Modifiers) -> bool {
+    !modifiers.contains(Modifiers::ALT_GRAPH)
+        && if cfg!(target_os = "macos") {
+            modifiers.meta()
+        } else {
+            modifiers.ctrl()
+        }
+}
+
 /// Returns whether a named key is a dead, compose, or input-method key that
 /// belongs to text composition rather than host shortcuts.
 fn is_ime_or_composition_key(key: NamedKey) -> bool {
@@ -909,13 +918,14 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
                 TextEvent::Keyboard(key)
                     if key.state == KeyState::Down && !self.editor.is_composing() =>
                 {
-                    let action_mod = !key.modifiers.contains(Modifiers::ALT_GRAPH)
-                        && if cfg!(target_os = "macos") {
-                            key.modifiers.meta()
-                        } else {
-                            key.modifiers.ctrl()
-                        };
+                    let action_mod = action_modifier(key.modifiers);
                     if let Key::Character(character) = &key.key {
+                        if action_mod && character.eq_ignore_ascii_case("v") {
+                            if ctx.request_clipboard() {
+                                ctx.set_handled();
+                            }
+                            return;
+                        }
                         let undo = action_mod && character.eq_ignore_ascii_case("z");
                         let redo = action_mod && character.eq_ignore_ascii_case("y");
                         if undo || redo {
@@ -963,15 +973,8 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
                 if key_event.state != KeyState::Down {
                     return;
                 }
-                let (shift, action_mod) = (
-                    key_event.modifiers.shift(),
-                    !key_event.modifiers.contains(Modifiers::ALT_GRAPH)
-                        && if cfg!(target_os = "macos") {
-                            key_event.modifiers.meta()
-                        } else {
-                            key_event.modifiers.ctrl()
-                        },
-                );
+                let shift = key_event.modifiers.shift();
+                let action_mod = action_modifier(key_event.modifiers);
                 // Unhandled command chords must not fall through to literal text.
                 // Option text and explicit AltGraph remain text-producing input.
                 let inserts_text = key_event.modifiers.contains(Modifiers::ALT_GRAPH)
@@ -980,9 +983,6 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
                 // Whether the text was changed.
                 let mut edited = false;
                 match &key_event.key {
-                    Key::Character(v) if EDITABLE && action_mod && v.eq_ignore_ascii_case("v") => {
-                        ctx.request_clipboard();
-                    }
                     // Cut
                     #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
                     Key::Character(x)
@@ -2026,6 +2026,35 @@ mod tests {
             harness.pop_action::<TextAction>(),
             Some((TextAction::Changed("[<PASTED>]".into()), area_id)),
         );
+    }
+
+    #[test]
+    fn an_unfocused_keyboard_target_cannot_claim_paste() {
+        let mut harness =
+            TestHarness::create(test_property_set(), TextArea::new_editable("").prepare());
+        let target = harness.root_id();
+        let key = KeyboardEvent {
+            key: Key::Character("v".into()),
+            state: KeyState::Down,
+            modifiers: if cfg!(target_os = "macos") {
+                Modifiers::META
+            } else {
+                Modifiers::CONTROL
+            },
+            ..Default::default()
+        };
+        assert!(
+            !harness
+                .render_root()
+                .handle_keyboard_event_with_target(key, target)
+                .is_handled()
+        );
+        let _ = harness.redraw();
+        assert!(harness.pop_clipboard_request().is_none());
+        assert!(matches!(
+            harness.pop_root_text_event(),
+            Some(TextEvent::Keyboard(_))
+        ));
     }
 
     #[test]
