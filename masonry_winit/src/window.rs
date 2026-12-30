@@ -23,6 +23,7 @@ pub struct Window {
     pub(crate) handle: Arc<WindowHandle>,
     pub(crate) accesskit_adapter: Adapter,
     pub(crate) event_reducer: WindowEventReducer,
+    pub(crate) alt_graph: bool,
     pub(crate) render_root: RenderRoot,
     pub(crate) base_color: Color,
 }
@@ -86,6 +87,7 @@ impl Window {
             handle,
             accesskit_adapter,
             event_reducer: WindowEventReducer::default(),
+            alt_graph: false,
             render_root: RenderRoot::new(
                 root_widget,
                 move |signal| {

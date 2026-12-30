@@ -7,16 +7,12 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, mpsc};
 
 use accesskit_winit::Adapter;
-#[cfg(not(target_os = "linux"))]
-use copypasta::ClipboardContext;
-use copypasta::ClipboardProvider;
-#[cfg(target_os = "linux")]
-use copypasta::nop_clipboard::NopClipboardContext;
 use imaging::peniko::Blob;
 use imaging_wgpu::{TextureImageRenderer, TextureRenderer, TextureViewTarget};
-use masonry_core::app::{RenderRoot, RenderRootSignal, VisualLayerKind, VisualLayerPlan};
-use masonry_core::core::keyboard::{Key, KeyState};
-use masonry_core::core::{DefaultProperties, ImePurpose, TextEvent, WindowEvent};
+use masonry_core::app::{
+    ClipboardRequest, RenderRoot, RenderRootSignal, VisualLayerKind, VisualLayerPlan,
+};
+use masonry_core::core::{DefaultProperties, ImePurpose, Modifiers, TextEvent, WindowEvent};
 use masonry_core::imaging::record::{Scene, replay_transformed};
 use masonry_core::kurbo::{Affine, Rect};
 use masonry_core::peniko::Color;
@@ -33,6 +29,7 @@ use winit::event::{
 use winit::event_loop::{ActiveEventLoop, ControlFlow, OwnedDisplayHandle};
 use winit::window::{Window as WindowHandle, WindowId as HandleId};
 
+use crate::clipboard::Clipboard;
 use crate::external_images::{ExternalImageRequest, ExternalImages};
 #[cfg(feature = "softbuffer_fallback")]
 use crate::software_presenter::{self, SoftwarePresenter};
@@ -115,7 +112,7 @@ pub(crate) struct MasonryAppInner {
     #[cfg(target_os = "macos")]
     resized_window: Option<HandleId>,
 
-    clipboard_cx: Box<dyn ClipboardProvider>,
+    clipboard: Option<Clipboard>,
 
     // Is `Some` if the most recently displayed frame was an animation frame.
     last_anim: Option<Instant>,
@@ -208,12 +205,6 @@ impl MasonryApp {
 
         let (signal_sender, signal_receiver) = mpsc::channel::<(WindowId, RenderRootSignal)>();
 
-        // Wayland needs the event loop's owned display, available when resuming.
-        #[cfg(target_os = "linux")]
-        let clipboard_cx: Box<dyn ClipboardProvider> = Box::new(NopClipboardContext);
-        #[cfg(not(target_os = "linux"))]
-        let clipboard_cx: Box<dyn ClipboardProvider> = Box::new(ClipboardContext::new().unwrap());
-
         let renderer_factory = |handle: DeviceHandle| -> DynRenderer {
             Box::new(Renderer::create(handle.adapter, handle.device, handle.queue).unwrap())
         };
@@ -243,7 +234,7 @@ impl MasonryApp {
             #[cfg(target_os = "macos")]
             resized_window: None,
 
-            clipboard_cx,
+            clipboard: None,
 
             signal_sender,
             default_properties: Arc::new(default_properties),
@@ -318,10 +309,11 @@ impl ApplicationHandler<MasonryUserEvent> for MasonryApp {
         }
 
         self.inner.is_suspended = false;
-        #[cfg(target_os = "linux")]
-        match crate::clipboard::connect(event_loop.owned_display_handle()) {
-            Ok(clipboard) => self.inner.clipboard_cx = clipboard,
-            Err(error) => tracing::warn!(?error, "Unable to initialize clipboard"),
+        if self.inner.clipboard.is_none() {
+            self.inner.clipboard = Clipboard::open(
+                event_loop.owned_display_handle(),
+                self.inner.event_loop_proxy.clone(),
+            );
         }
 
         // Surfaces for existing windows will be recreated on-demand in the redraw method
@@ -360,6 +352,14 @@ impl ApplicationHandler<MasonryUserEvent> for MasonryApp {
         }
 
         self.inner.is_suspended = true;
+        if let Some((window, request)) = self
+            .inner
+            .clipboard
+            .as_ref()
+            .and_then(Clipboard::pending_read)
+        {
+            self.inner.complete_clipboard_request(window, request, None);
+        }
 
         // All surfaces needs to be cleared when suspended.
         // They will be recreated when resumed.
@@ -412,6 +412,13 @@ impl ApplicationHandler<MasonryUserEvent> for MasonryApp {
             .accesskit_adapter
             .process_event(&window.handle, &event);
 
+        // ui-events copies winit's modifier flags, which have no AltGraph bit.
+        if let WinitWindowEvent::KeyboardInput { event, .. } = &event
+            && event.logical_key == winit::keyboard::NamedKey::AltGraph
+        {
+            window.alt_graph = event.state.is_pressed();
+        }
+
         if !matches!(
             event,
             WinitWindowEvent::KeyboardInput {
@@ -423,31 +430,13 @@ impl ApplicationHandler<MasonryUserEvent> for MasonryApp {
             .reduce(window.handle.scale_factor(), &event)
         {
             match wet {
-                WindowEventTranslation::Keyboard(k) => {
-                    // TODO - Detect in Masonry code instead
-                    let action_mod = if cfg!(target_os = "macos") {
-                        k.modifiers.meta()
-                    } else {
-                        k.modifiers.ctrl()
-                    };
-                    if let Key::Character(c) = &k.key
-                        && c.as_str().eq_ignore_ascii_case("v")
-                        && action_mod
-                        && k.state == KeyState::Down
-                    {
-                        match self.inner.clipboard_cx.get_contents() {
-                            Ok(text) => {
-                                window
-                                    .render_root
-                                    .handle_text_event(TextEvent::ClipboardPaste(text));
-                            }
-                            Err(error) => {
-                                tracing::warn!(?error, "Unable to read clipboard contents");
-                            }
-                        }
-                    } else {
-                        window.render_root.handle_text_event(TextEvent::Keyboard(k));
+                WindowEventTranslation::Keyboard(mut key) => {
+                    if window.alt_graph {
+                        key.modifiers.insert(Modifiers::ALT_GRAPH);
                     }
+                    window
+                        .render_root
+                        .handle_text_event(TextEvent::Keyboard(key));
                 }
                 WindowEventTranslation::Pointer(p) => {
                     window.render_root.handle_pointer_event(p);
@@ -514,6 +503,9 @@ impl ApplicationHandler<MasonryUserEvent> for MasonryApp {
                 window.render_root.handle_text_event(TextEvent::Ime(ime));
             }
             WinitWindowEvent::Focused(new_focus) => {
+                if !new_focus {
+                    window.alt_graph = false;
+                }
                 window
                     .render_root
                     .handle_text_event(TextEvent::WindowFocusChange(new_focus));
@@ -556,6 +548,16 @@ impl ApplicationHandler<MasonryUserEvent> for MasonryApp {
                     }
                 }
             }
+            MasonryUserEvent::ClipboardReady => {
+                if let Some((window, request, text)) = self
+                    .inner
+                    .clipboard
+                    .as_mut()
+                    .and_then(Clipboard::take_reply)
+                {
+                    self.inner.complete_clipboard_request(window, request, text);
+                }
+            }
             MasonryUserEvent::WakeUp(WakeUpEvent) => {
                 self.app_driver
                     .on_wake_up(&mut DriverCtx::new(&mut self.inner, event_loop));
@@ -578,7 +580,9 @@ impl ApplicationHandler<MasonryUserEvent> for MasonryApp {
     }
 
     /// Delegate method for [`ApplicationHandler::exiting()`].
-    fn exiting(&mut self, _: &ActiveEventLoop) {}
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.inner.clipboard = None;
+    }
 
     /// Delegate method for [`ApplicationHandler::memory_warning()`].
     fn memory_warning(&mut self, _: &ActiveEventLoop) {}
@@ -789,6 +793,20 @@ impl MasonryAppInner {
         window.handle.set_ime_allowed(false);
     }
 
+    fn complete_clipboard_request(
+        &mut self,
+        window: WindowId,
+        request: ClipboardRequest,
+        text: Option<String>,
+    ) {
+        if let Some(handle) = self.window_id_to_handle_id.get(&window)
+            && let Some(window) = self.windows.get_mut(handle)
+        {
+            let text = text.filter(|_| !self.is_suspended && window.handle.has_focus());
+            window.render_root.complete_clipboard_request(request, text);
+        }
+    }
+
     // --- MARK: SIGNALS
     fn process_signals(&mut self, event_loop: &ActiveEventLoop, app_driver: &mut dyn AppDriver) {
         if self.is_suspended {
@@ -804,7 +822,7 @@ impl MasonryAppInner {
             };
 
             let Some(handle_id) = self.window_id_to_handle_id.get(&window_id) else {
-                tracing::warn!(id = ?window_id, signal = ?signal, "Got a signal for an unknown window");
+                tracing::warn!(id = ?window_id, "Got a signal for an unknown window");
                 continue;
             };
 
@@ -845,8 +863,18 @@ impl MasonryAppInner {
                     handle.set_ime_cursor_area(position, size);
                 }
                 RenderRootSignal::ClipboardStore(text) => {
-                    if let Err(error) = self.clipboard_cx.set_contents(text) {
-                        tracing::warn!(?error, "Unable to write clipboard contents");
+                    if let Some(clipboard) = &self.clipboard {
+                        clipboard.copy(text);
+                    }
+                }
+                RenderRootSignal::ClipboardLoad(request) => {
+                    if !handle.has_focus()
+                        || !self
+                            .clipboard
+                            .as_mut()
+                            .is_some_and(|clipboard| clipboard.paste(window_id, request))
+                    {
+                        window.render_root.complete_clipboard_request(request, None);
                     }
                 }
                 RenderRootSignal::UnhandledTextEvent(text_event) => {

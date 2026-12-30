@@ -1063,6 +1063,9 @@ pub(crate) fn run_update_focus_pass(root: &mut RenderRoot) {
         root.global_state.focus_anchor = next_focused;
     }
 
+    if prev_focused != next_focused {
+        root.global_state.clipboard_request = None;
+    }
     root.global_state.focused_widget = next_focused;
     root.global_state.focused_path = next_focused_path;
 }

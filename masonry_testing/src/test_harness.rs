@@ -35,8 +35,8 @@ use masonry_core::accesskit::{
 };
 use masonry_core::anymore::AnyDebug;
 use masonry_core::app::{
-    FocusOutcome, FocusStep, RenderRoot, RenderRootOptions, RenderRootSignal, VisualLayerKind,
-    VisualLayerPlan, WindowSizePolicy, try_init_test_tracing,
+    ClipboardRequest, FocusOutcome, FocusStep, RenderRoot, RenderRootOptions, RenderRootSignal,
+    VisualLayerKind, VisualLayerPlan, WindowSizePolicy, try_init_test_tracing,
 };
 use masonry_core::core::keyboard::{Code, Key, KeyState, NamedKey};
 use masonry_core::core::{
@@ -166,6 +166,7 @@ pub struct TestHarness<W: Widget> {
     ime_purpose: ImePurpose,
     ime_rect: (LogicalPosition<f64>, LogicalSize<f64>),
     clipboard: String,
+    clipboard_requests: VecDeque<ClipboardRequest>,
     title: String,
     _marker: PhantomData<W>,
 }
@@ -310,6 +311,7 @@ impl<W: Widget> TestHarness<W> {
             ime_purpose: ImePurpose::Normal,
             ime_rect: Default::default(),
             clipboard: String::new(),
+            clipboard_requests: VecDeque::new(),
             title: params.window_title.to_string(),
             _marker: PhantomData,
         };
@@ -1130,6 +1132,22 @@ impl<W: Widget> TestHarness<W> {
         handled
     }
 
+    /// Takes the next clipboard request emitted by the simulated window.
+    pub fn pop_clipboard_request(&mut self) -> Option<ClipboardRequest> {
+        self.clipboard_requests.pop_front()
+    }
+
+    /// Delivers a simulated clipboard reply and processes the resulting signals.
+    pub fn complete_clipboard_request(
+        &mut self,
+        request: ClipboardRequest,
+        text: Option<String>,
+    ) -> Handled {
+        let handled = self.render_root.complete_clipboard_request(request, text);
+        self.process_signals();
+        handled
+    }
+
     /// Sends an [`ActionRequest`] to the simulated window.
     ///
     /// This will run [rewrite passes](masonry_core::doc::pass_system#rewrite-passes) after the event is processed.
@@ -1164,6 +1182,9 @@ impl<W: Widget> TestHarness<W> {
                 }
                 RenderRootSignal::ClipboardStore(text) => {
                     self.clipboard = text;
+                }
+                RenderRootSignal::ClipboardLoad(request) => {
+                    self.clipboard_requests.push_back(request);
                 }
                 RenderRootSignal::UnhandledTextEvent(event) => {
                     self.root_text_event_queue.push_back(event);

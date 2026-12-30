@@ -4,6 +4,7 @@
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use accesskit::{ActionRequest, NodeId, TreeId, TreeUpdate};
 use dpi::{LogicalPosition, LogicalSize, PhysicalSize};
@@ -36,7 +37,8 @@ use crate::passes::action::run_action_pass;
 use crate::passes::anim::run_update_anim_pass;
 use crate::passes::compose::run_compose_pass;
 use crate::passes::event::{
-    run_on_access_event_pass, run_on_pointer_event_pass, run_on_text_event_pass,
+    run_clipboard_event_pass, run_on_access_event_pass, run_on_pointer_event_pass,
+    run_on_text_event_pass,
 };
 use crate::passes::layout::run_layout_pass;
 use crate::passes::mutate::{mutate_widget, run_mutate_pass};
@@ -139,6 +141,7 @@ pub(crate) struct RenderRootState {
 
     /// Whether the window is focused.
     pub(crate) window_focused: bool,
+    pub(crate) clipboard_request: Option<ClipboardRequest>,
 
     /// Widgets that have requested to be scrolled into view.
     pub(crate) scroll_requests: Vec<ScrollRequest>,
@@ -314,6 +317,22 @@ pub struct RenderRootOptions {
     pub test_font: Option<Blob<u8>>,
 }
 
+/// Identifies one clipboard read requested by a widget in a particular render root.
+///
+/// Return it to that root with [`RenderRoot::complete_clipboard_request`].
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct ClipboardRequest {
+    widget: WidgetId,
+    serial: u64,
+}
+
+impl ClipboardRequest {
+    /// The widget that requested the read.
+    pub fn widget(self) -> WidgetId {
+        self.widget
+    }
+}
+
 /// Objects emitted by the [`RenderRoot`] to signal that something has changed or require external actions.
 #[derive(Debug)]
 pub enum RenderRootSignal {
@@ -332,6 +351,11 @@ pub enum RenderRootSignal {
     ImeMoved(LogicalPosition<f64>, LogicalSize<f64>),
     /// A user interaction has sent something to the clipboard.
     ClipboardStore(String),
+    /// A widget requested the platform clipboard's text.
+    ///
+    /// Complete the read on the emitting root with [`RenderRoot::complete_clipboard_request`],
+    /// including on failure.
+    ClipboardLoad(ClipboardRequest),
     /// A text event was not handled by any widget.
     UnhandledTextEvent(TextEvent),
     /// The window needs to be redrawn.
@@ -463,6 +487,7 @@ impl RenderRoot {
                 focus_is_owed: false,
                 focus_subtree_pending: Vec::new(),
                 window_focused: true,
+                clipboard_request: None,
                 scroll_requests: Vec::new(),
                 hovered_path: Vec::new(),
                 active_path: Vec::new(),
@@ -764,7 +789,47 @@ impl RenderRoot {
 
     /// Handles a text event.
     pub fn handle_text_event(&mut self, event: TextEvent) -> Handled {
+        if matches!(event, TextEvent::PasteRequest) {
+            return self.dispatch_clipboard_event(&event);
+        }
         self.dispatch_text_event(event, None)
+    }
+
+    /// Completes a clipboard read on the root that emitted the request.
+    ///
+    /// Pass `None` if the read failed or was abandoned. A request can be completed once.
+    /// Text is delivered as [`TextEvent::ClipboardPaste`] only to the requester, while it
+    /// still has focus in the active window and remains enabled and unstashed. Losing focus
+    /// invalidates the request even if focus returns before the reply.
+    /// Returns [`Handled::Yes`] only if the requester handled the text.
+    pub fn complete_clipboard_request(
+        &mut self,
+        request: ClipboardRequest,
+        text: Option<String>,
+    ) -> Handled {
+        if self.global_state.clipboard_request != Some(request) {
+            return Handled::No;
+        }
+        self.global_state.clipboard_request = None;
+        match text {
+            Some(text) if self.global_state.focused_widget == Some(request.widget()) => {
+                self.dispatch_clipboard_event(&TextEvent::ClipboardPaste(text))
+            }
+            _ => Handled::No,
+        }
+    }
+
+    fn dispatch_clipboard_event(&mut self, event: &TextEvent) -> Handled {
+        let Some(target) = self.focused_widget() else {
+            return Handled::No;
+        };
+        if !self.global_state.window_focused || !self.is_still_interactive(target) {
+            return Handled::No;
+        }
+        self.drop_owed_focus();
+        let handled = run_clipboard_event_pass(self, target, event);
+        self.run_rewrite_passes();
+        handled
     }
 
     /// Handles a keyboard event with a target to use when no widget has text focus.
@@ -1636,6 +1701,22 @@ impl std::fmt::Debug for RenderRootState {
 }
 
 impl RenderRootState {
+    pub(crate) fn request_clipboard(&mut self, widget: WidgetId) -> bool {
+        if !self.window_focused || self.focused_widget != Some(widget) {
+            return false;
+        }
+        if self.clipboard_request.is_none() {
+            static NEXT_REQUEST: AtomicU64 = AtomicU64::new(0);
+            let request = ClipboardRequest {
+                widget,
+                serial: NEXT_REQUEST.fetch_add(1, Ordering::Relaxed),
+            };
+            self.clipboard_request = Some(request);
+            self.emit_signal(RenderRootSignal::ClipboardLoad(request));
+        }
+        true
+    }
+
     /// Sends a signal to the runner of this app, which allows global actions to be triggered by a widget.
     pub(crate) fn emit_signal(&mut self, signal: RenderRootSignal) {
         (self.signal_sink)(signal);

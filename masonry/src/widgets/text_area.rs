@@ -695,6 +695,22 @@ impl<const EDITABLE: bool> TextArea<EDITABLE> {
         }
     }
 
+    fn replace_selected_text(
+        &mut self,
+        ctx: &mut EventCtx<'_>,
+        text: &str,
+        before: Option<Snapshot>,
+    ) {
+        let normalized = self.normalize_external_text(text);
+        if !normalized.is_empty() || self.editor.selected_text().is_some_and(|s| !s.is_empty()) {
+            let (fctx, lctx) = ctx.text_contexts();
+            self.editor
+                .driver(fctx, lctx)
+                .insert_or_replace_selection(normalized.as_ref());
+            self.finish_external_edit(ctx, before);
+        }
+    }
+
     fn finish_external_edit(&mut self, ctx: &mut EventCtx<'_>, before: Option<Snapshot>) {
         if let Some(masked) = &mut self.masked {
             masked.invalidate_sync();
@@ -964,6 +980,9 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
                 // Whether the text was changed.
                 let mut edited = false;
                 match &key_event.key {
+                    Key::Character(v) if EDITABLE && action_mod && v.eq_ignore_ascii_case("v") => {
+                        ctx.request_clipboard();
+                    }
                     // Cut
                     #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
                     Key::Character(x)
@@ -1245,19 +1264,15 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
                 }
             }
 
+            TextEvent::PasteRequest => {
+                if EDITABLE && !self.editor.is_composing() && ctx.request_clipboard() {
+                    ctx.set_handled();
+                }
+            }
             TextEvent::ClipboardPaste(text) => {
                 if EDITABLE {
                     ctx.set_handled();
-                    let normalized = self.normalize_external_text(text);
-                    if !normalized.is_empty()
-                        || self.editor.selected_text().is_some_and(|s| !s.is_empty())
-                    {
-                        let (fctx, lctx) = ctx.text_contexts();
-                        self.editor
-                            .driver(fctx, lctx)
-                            .insert_or_replace_selection(normalized.as_ref());
-                        self.finish_external_edit(ctx, before.take());
-                    }
+                    self.replace_selected_text(ctx, text, before.take());
                 }
             }
         }
@@ -1323,6 +1338,18 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
                         ctx.set_ime_area(self.ime_area());
                         self.rendered_generation = new_generation;
                     }
+                }
+            }
+            accesskit::Action::ReplaceSelectedText
+                if EDITABLE
+                    && ctx.target() == ctx.widget_id()
+                    && !ctx.is_stashed()
+                    && !self.editor.is_composing() =>
+            {
+                if let Some(accesskit::ActionData::Value(text)) = &event.data {
+                    let before = (!self.is_protected()).then(|| self.history_snapshot());
+                    self.replace_selected_text(ctx, text, before);
+                    ctx.set_handled();
                 }
             }
             accesskit::Action::SetValue if EDITABLE => {
@@ -1637,6 +1664,7 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
             node.set_read_only();
         } else if !ctx.is_disabled() {
             node.add_action(accesskit::Action::SetValue);
+            node.add_action(accesskit::Action::ReplaceSelectedText);
         }
         if !self.placeholder.is_empty() {
             node.set_placeholder(self.placeholder.to_string());
@@ -2001,6 +2029,280 @@ mod tests {
     }
 
     #[test]
+    fn clipboard_shortcut_requests_once_and_preserves_editing() {
+        let mut harness = TestHarness::create(
+            test_property_set(),
+            TextArea::new_editable("[old]").prepare(),
+        );
+        harness.focus_on(harness.root_tag());
+        harness.edit_root_widget(|mut area| {
+            TextArea::select_text(&mut area, "old");
+        });
+        let command = if cfg!(target_os = "macos") {
+            Modifiers::META
+        } else {
+            Modifiers::CONTROL
+        };
+        let key = |text: &str, state, modifiers| {
+            TextEvent::Keyboard(KeyboardEvent {
+                key: Key::Character(text.into()),
+                state,
+                modifiers,
+                ..Default::default()
+            })
+        };
+
+        harness.process_text_event(key("v", KeyState::Up, command));
+        assert!(harness.pop_clipboard_request().is_none());
+        harness.process_text_event(key("v", KeyState::Down, command | Modifiers::ALT_GRAPH));
+        assert_eq!(harness.root_widget().text().to_string(), "[v]");
+        assert!(harness.pop_clipboard_request().is_none());
+        harness.edit_root_widget(|mut area| {
+            TextArea::select_text(&mut area, "v");
+        });
+
+        assert!(
+            harness
+                .process_text_event(key("V", KeyState::Down, command))
+                .is_handled()
+        );
+        let request = harness.pop_clipboard_request().unwrap();
+        assert_eq!(request.widget(), harness.root_id());
+        harness.process_text_event(key("v", KeyState::Down, command));
+        assert!(harness.pop_clipboard_request().is_none());
+        assert_eq!(harness.root_widget().text().to_string(), "[v]");
+
+        assert!(
+            harness
+                .complete_clipboard_request(request, Some("n\r\new".into()))
+                .is_handled()
+        );
+        assert_eq!(harness.root_widget().text().to_string(), "[new]");
+        harness.process_text_event(key("z", KeyState::Down, command));
+        assert_eq!(harness.root_widget().text().to_string(), "[v]");
+        assert!(
+            !harness
+                .complete_clipboard_request(request, Some("duplicate".into()))
+                .is_handled()
+        );
+    }
+
+    #[test]
+    fn clipboard_reply_expires_on_focus_changes() {
+        use crate::core::{Handled, WidgetTag};
+        use crate::widgets::Flex;
+
+        let first = WidgetTag::named("first");
+        let second = WidgetTag::named("second");
+        let build = || {
+            Flex::column()
+                .with_fixed(TextArea::new_editable("").prepare().with_tag(first))
+                .with_fixed(TextArea::new_editable("").prepare().with_tag(second))
+                .prepare()
+        };
+        let mut harness = TestHarness::create(test_property_set(), build());
+        let mut other_window = TestHarness::create(test_property_set(), build());
+
+        harness.focus_on(first);
+        assert_eq!(
+            harness.process_text_event(TextEvent::PasteRequest),
+            Handled::Yes
+        );
+        let old_request = harness.pop_clipboard_request().unwrap();
+        harness.focus_on(second);
+        assert_eq!(
+            harness.complete_clipboard_request(old_request, Some("stale".into())),
+            Handled::No
+        );
+        assert_eq!(harness.get_widget(second).text().to_string(), "");
+
+        harness.focus_on(first);
+        harness.process_text_event(TextEvent::PasteRequest);
+        let request = harness.pop_clipboard_request().unwrap();
+        other_window.focus_on(first);
+        other_window.process_text_event(TextEvent::PasteRequest);
+        let other_request = other_window.pop_clipboard_request().unwrap();
+        assert_eq!(
+            other_window.complete_clipboard_request(request, Some("wrong window".into())),
+            Handled::No
+        );
+        assert_eq!(
+            harness.complete_clipboard_request(old_request, Some("stale".into())),
+            Handled::No
+        );
+        assert_eq!(
+            harness.complete_clipboard_request(request, Some("mine".into())),
+            Handled::Yes
+        );
+        assert_eq!(harness.get_widget(first).text().to_string(), "mine");
+        assert_eq!(other_window.get_widget(first).text().to_string(), "");
+        assert_eq!(
+            other_window.complete_clipboard_request(other_request, None),
+            Handled::No
+        );
+        other_window.process_text_event(TextEvent::PasteRequest);
+        assert!(other_window.pop_clipboard_request().is_some());
+    }
+
+    #[test]
+    fn clipboard_reply_expires_on_window_blur_or_preedit() {
+        let mut harness =
+            TestHarness::create(test_property_set(), TextArea::new_editable("").prepare());
+        harness.focus_on(harness.root_tag());
+        harness.process_text_event(TextEvent::PasteRequest);
+        let request = harness.pop_clipboard_request().unwrap();
+        harness.process_text_event(TextEvent::WindowFocusChange(false));
+        assert!(
+            !harness
+                .process_text_event(TextEvent::PasteRequest)
+                .is_handled()
+        );
+        harness.process_text_event(TextEvent::WindowFocusChange(true));
+        assert!(
+            !harness
+                .complete_clipboard_request(request, Some("stale".into()))
+                .is_handled()
+        );
+
+        harness.process_text_event(TextEvent::PasteRequest);
+        let request = harness.pop_clipboard_request().unwrap();
+        harness.process_text_event(TextEvent::Ime(Ime::Preedit("あ".into(), Some((0, 3)))));
+        assert!(
+            !harness
+                .process_text_event(TextEvent::PasteRequest)
+                .is_handled()
+        );
+        assert!(harness.pop_clipboard_request().is_none());
+        assert!(
+            !harness
+                .complete_clipboard_request(request, Some("stale".into()))
+                .is_handled()
+        );
+        assert!(harness.root_widget().editor.is_composing());
+        harness.process_text_event(TextEvent::Ime(Ime::Commit("亜".into())));
+        assert_eq!(harness.root_widget().text().to_string(), "亜");
+    }
+
+    #[test]
+    fn clipboard_reply_expires_after_disable_stash_or_removal() {
+        use crate::core::WidgetTag;
+        use crate::testing::ModularWidget;
+        use crate::widgets::Flex;
+
+        let tag = WidgetTag::named("area");
+        let area = TextArea::new_editable("").prepare().with_tag(tag);
+        let parent_tag = WidgetTag::named("parent");
+        let parent = ModularWidget::new_parent(area)
+            .prepare()
+            .with_tag(parent_tag);
+        let mut harness = TestHarness::create(
+            test_property_set(),
+            Flex::column().with_fixed(parent).prepare(),
+        );
+        harness.focus_on(tag);
+        harness.process_text_event(TextEvent::PasteRequest);
+        let request = harness.pop_clipboard_request().unwrap();
+        harness.set_disabled(tag, true);
+        assert!(
+            !harness
+                .complete_clipboard_request(request, Some("disabled".into()))
+                .is_handled()
+        );
+        harness.set_disabled(tag, false);
+        harness.focus_on(tag);
+        harness.process_text_event(TextEvent::PasteRequest);
+        let request = harness.pop_clipboard_request().unwrap();
+        harness.edit_widget(parent_tag, |mut parent| {
+            parent.ctx.set_stashed(&mut parent.widget.state, true);
+        });
+        assert!(
+            !harness
+                .complete_clipboard_request(request, Some("stashed".into()))
+                .is_handled()
+        );
+        harness.edit_widget(parent_tag, |mut parent| {
+            parent.ctx.set_stashed(&mut parent.widget.state, false);
+        });
+        harness.focus_on(tag);
+        assert_eq!(harness.get_widget(tag).text().to_string(), "");
+        harness.process_text_event(TextEvent::PasteRequest);
+        let request = harness.pop_clipboard_request().unwrap();
+        harness.edit_root_widget(|mut flex| {
+            Flex::set_fixed(
+                &mut flex,
+                0,
+                TextArea::new_editable("").prepare().with_tag(tag),
+            );
+        });
+        harness.focus_on(tag);
+        assert!(
+            !harness
+                .complete_clipboard_request(request, Some("removed".into()))
+                .is_handled()
+        );
+        assert_eq!(harness.get_widget(tag).text().to_string(), "");
+    }
+
+    #[test]
+    fn unhandled_clipboard_reply_reaches_only_the_requester() {
+        use crate::core::WidgetTag;
+        use crate::testing::ModularWidget;
+
+        let tag = WidgetTag::named("requester");
+        let requester = ModularWidget::new(())
+            .accepts_focus(true)
+            .text_event_fn(|_, ctx, _, event| {
+                if matches!(event, TextEvent::PasteRequest) {
+                    assert!(ctx.request_clipboard());
+                    ctx.set_handled();
+                }
+            })
+            .prepare()
+            .with_tag(tag);
+        let parent = ModularWidget::new_parent(requester)
+            .text_event_fn(|_, _, _, event| assert!(!matches!(event, TextEvent::ClipboardPaste(_))))
+            .prepare();
+        let mut harness = TestHarness::create(test_property_set(), parent);
+        harness.focus_on(tag);
+        harness.process_text_event(TextEvent::PasteRequest);
+        let request = harness.pop_clipboard_request().unwrap();
+        assert!(
+            !harness
+                .complete_clipboard_request(request, Some("private".into()))
+                .is_handled()
+        );
+        assert!(harness.pop_root_text_event().is_none());
+    }
+
+    #[test]
+    fn access_replace_selected_text_uses_paste_editing_without_a_read() {
+        let mut harness = TestHarness::create(
+            test_property_set(),
+            TextArea::new_editable("[old]").prepare(),
+        );
+        let id = harness.root_id();
+        assert!(
+            harness
+                .access_node(harness.root_tag())
+                .unwrap()
+                .data()
+                .supports_action(accesskit::Action::ReplaceSelectedText)
+        );
+        harness.edit_root_widget(|mut area| {
+            TextArea::select_text(&mut area, "old");
+        });
+
+        harness.process_access_event(accesskit::ActionRequest {
+            action: accesskit::Action::ReplaceSelectedText,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: id.to_raw().into(),
+            data: Some(accesskit::ActionData::Value("n\r\new".into())),
+        });
+        assert_eq!(harness.root_widget().text().to_string(), "[new]");
+        assert!(harness.pop_clipboard_request().is_none());
+    }
+
+    #[test]
     fn access_set_value_replaces_unicode_text_and_clears_compose() {
         let area = NewWidget::new(TextArea::new_editable("before"));
         let mut harness = TestHarness::create(test_property_set(), area);
@@ -2351,7 +2653,13 @@ mod tests {
         assert!(harness.pop_action_erased().is_none());
 
         // Pasting into a protected input still works.
-        harness.process_text_event(TextEvent::ClipboardPaste("pasted-secret".into()));
+        harness.process_text_event(TextEvent::PasteRequest);
+        let request = harness.pop_clipboard_request().unwrap();
+        assert!(
+            harness
+                .complete_clipboard_request(request, Some("pasted-secret".into()))
+                .is_handled()
+        );
         assert_eq!(harness.root_widget().text().to_string(), "pasted-secret");
         assert_eq!(
             harness.pop_action::<TextAction>(),

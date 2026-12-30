@@ -2852,6 +2852,7 @@ dependencies = [
  "imaging_wgpu",
  "masonry",
  "masonry_core",
+ "objc2 0.6.5",
  "pollster",
  "softbuffer",
  "tracing",

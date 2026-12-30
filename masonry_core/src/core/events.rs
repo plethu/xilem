@@ -42,8 +42,17 @@ pub enum TextEvent {
     Ime(Ime),
     /// The window took or lost focus.
     WindowFocusChange(bool),
+    /// A host command, such as a menu item, asked the focused widget to request the clipboard.
+    ///
+    /// Only the focused widget in the active window receives this event. A widget that supports
+    /// paste can call [`EventCtx::request_clipboard`](crate::core::EventCtx::request_clipboard).
+    PasteRequest,
     // TODO - Handle rich text copy-pasting
     /// The user pasted content in.
+    ///
+    /// Hosts answering a clipboard request should use
+    /// [`RenderRoot::complete_clipboard_request`](crate::app::RenderRoot::complete_clipboard_request)
+    /// to deliver the text to the requester.
     ClipboardPaste(String),
 }
 
@@ -251,6 +260,7 @@ impl TextEvent {
             Self::Ime(Ime::Preedit(s, _)) if s.is_empty() => "Ime::Preedit(\"\")",
             Self::Ime(Ime::Preedit(_, _)) => "Ime::Preedit(\"...\")",
             Self::WindowFocusChange(_) => "WindowFocusChange",
+            Self::PasteRequest => "PasteRequest",
             Self::ClipboardPaste(_) => "ClipboardPaste",
         }
     }
