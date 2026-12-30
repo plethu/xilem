@@ -29,6 +29,8 @@ const DEFAULT_LENGTH: Length = Length::const_px(8.);
 pub struct DisclosureButton {
     is_disclosed: bool,
     labelled_by: Option<WidgetId>,
+    /// Whether Enter or Space was pressed on this button and not yet released or cancelled.
+    key_armed: bool,
 }
 
 // --- MARK: BUILDERS
@@ -39,6 +41,7 @@ impl DisclosureButton {
         Self {
             is_disclosed,
             labelled_by: None,
+            key_armed: false,
         }
     }
 
@@ -109,14 +112,24 @@ impl Widget for DisclosureButton {
     ) {
         match event {
             TextEvent::Keyboard(event)
-                if event.state.is_up()
-                    && (matches!(&event.key, Key::Character(c) if c == " ")
-                        || event.key == Key::Named(NamedKey::Enter)) =>
+                if matches!(&event.key, Key::Character(c) if c == " ")
+                    || event.key == Key::Named(NamedKey::Enter) =>
             {
-                self.switch_disclosed_state();
-                ctx.request_layout();
+                if event.state.is_down() {
+                    self.key_armed = true;
+                    ctx.set_active(true);
+                } else if std::mem::take(&mut self.key_armed) {
+                    ctx.set_active(false);
+                    self.switch_disclosed_state();
+                    ctx.request_layout();
 
-                // TODO: Submit actions?
+                    // TODO: Submit actions?
+                }
+            }
+            TextEvent::WindowFocusChange(false) => {
+                if std::mem::take(&mut self.key_armed) {
+                    ctx.set_active(false);
+                }
             }
             _ => (),
         }
@@ -146,8 +159,22 @@ impl Widget for DisclosureButton {
     }
 
     fn update(&mut self, ctx: &mut UpdateCtx<'_>, _props: &mut PropertiesMut<'_>, event: &Update) {
-        if matches!(event, Update::HoveredChanged(_) | Update::FocusChanged(_)) {
-            ctx.request_render();
+        match event {
+            Update::FocusChanged(focused) => {
+                if !focused && std::mem::take(&mut self.key_armed) {
+                    ctx.set_active(false);
+                }
+                ctx.request_render();
+            }
+            Update::HoveredChanged(_) | Update::ActiveChanged(_) => {
+                ctx.request_render();
+            }
+            Update::DisabledChanged(true) | Update::StashedChanged(true) => {
+                if std::mem::take(&mut self.key_armed) {
+                    ctx.set_active(false);
+                }
+            }
+            _ => {}
         }
     }
 

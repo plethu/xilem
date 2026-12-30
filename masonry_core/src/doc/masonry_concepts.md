@@ -71,7 +71,7 @@ An "active" widget is one that the user is currently interacting with.
 
 This is similar to the `:active` CSS pseudo-class, though Masonry doesn't guarantee it behaves the same.
 
-Currently, a widget is determined to be active when it has pointer capture, though that definition may change in the future, either by making active status and pointer capture orthogonal, or by adding some pointer-agnostic interactions that will make a widget active, such as keyboard selection or accessibility inputs.
+A widget is active while it has pointer capture or while it is explicitly marked active with [`EventCtx::set_active`](crate::core::EventCtx::set_active) (for example, while a keyboard user holds Enter or Space on a focused button).
 
 Interactive widgets (e.g. buttons) should have a way to indicate when they are active.
 

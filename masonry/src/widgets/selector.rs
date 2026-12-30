@@ -25,6 +25,8 @@ pub struct Selector {
     pub(crate) options: Vec<String>,
     pub(crate) selected_option: usize,
     pub(crate) child: WidgetPod<Label>,
+    /// Whether Enter or Space was pressed on this selector and not yet released or cancelled.
+    key_armed: bool,
 }
 
 // --- MARK: BUILDERS
@@ -44,6 +46,7 @@ impl Selector {
             options,
             selected_option: 0,
             child: WidgetPod::new(Label::new("")),
+            key_armed: false,
         }
     }
 
@@ -157,7 +160,9 @@ impl Widget for Selector {
             PointerEvent::Down(..) if ctx.get_attached_subwindow::<SelectorMenu>().is_none() => {
                 ctx.capture_pointer();
             }
-            PointerEvent::Up(PointerButtonEvent { .. }) if ctx.is_active() && ctx.is_hovered() => {
+            PointerEvent::Up(PointerButtonEvent { .. })
+                if ctx.is_pointer_capture_target() && ctx.is_hovered() =>
+            {
                 self.toggle_selector_subwindow(ctx);
             }
             _ => (),
@@ -172,12 +177,22 @@ impl Widget for Selector {
     ) {
         match event {
             TextEvent::Keyboard(event)
-                if event.state.is_up()
-                    && (matches!(&event.key, Key::Character(c) if c == " ")
-                        || event.key == Key::Named(NamedKey::Enter)) =>
+                if matches!(&event.key, Key::Character(c) if c == " ")
+                    || event.key == Key::Named(NamedKey::Enter) =>
             {
-                self.toggle_selector_subwindow(ctx);
+                if event.state.is_down() {
+                    self.key_armed = true;
+                    ctx.set_active(true);
+                } else if std::mem::take(&mut self.key_armed) {
+                    ctx.set_active(false);
+                    self.toggle_selector_subwindow(ctx);
+                }
                 // TODO - On arrow key, change selected_item
+            }
+            TextEvent::WindowFocusChange(false) => {
+                if std::mem::take(&mut self.key_armed) {
+                    ctx.set_active(false);
+                }
             }
             // TODO - Handle text selection
             // (e.g. if options are A, B and C, typing "C" should set selected_option to 2)
@@ -210,10 +225,27 @@ impl Widget for Selector {
                     Label::set_text(&mut label, option);
                 });
             }
-            Update::HoveredChanged(_)
-            | Update::ActiveChanged(_)
-            | Update::FocusChanged(_)
-            | Update::DisabledChanged(_) => {
+            Update::FocusChanged(focused) => {
+                if !focused && std::mem::take(&mut self.key_armed) {
+                    ctx.set_active(false);
+                }
+                ctx.request_pre_paint();
+                ctx.request_paint_only();
+            }
+            Update::DisabledChanged(disabled) => {
+                if *disabled && std::mem::take(&mut self.key_armed) {
+                    ctx.set_active(false);
+                }
+                ctx.request_pre_paint();
+                ctx.request_paint_only();
+            }
+            Update::StashedChanged(true) => {
+                if std::mem::take(&mut self.key_armed) {
+                    ctx.set_active(false);
+                }
+            }
+            Update::HoveredChanged(_) | Update::ActiveChanged(_) => {
+                ctx.request_pre_paint();
                 ctx.request_paint_only();
             }
             _ => {}

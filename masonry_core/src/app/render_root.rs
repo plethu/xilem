@@ -145,8 +145,14 @@ pub(crate) struct RenderRootState {
     /// List of ancestors of the currently hovered widget.
     pub(crate) hovered_path: Vec<WidgetId>,
 
-    /// List of ancestors of the currently active widget.
+    /// List of ancestors of the currently active widgets.
     pub(crate) active_path: Vec<WidgetId>,
+
+    /// Widgets that currently have `is_active == true`.
+    pub(crate) active_widgets: Vec<WidgetId>,
+
+    /// Widgets explicitly marked active (e.g. while a key is held down).
+    pub(crate) explicit_active_widgets: Vec<WidgetId>,
 
     /// Widget that currently has pointer capture.
     pub(crate) pointer_capture_target: Option<WidgetId>,
@@ -453,6 +459,8 @@ impl RenderRoot {
                 scroll_requests: Vec::new(),
                 hovered_path: Vec::new(),
                 active_path: Vec::new(),
+                active_widgets: Vec::new(),
+                explicit_active_widgets: Vec::new(),
                 pointer_capture_target: None,
                 cursor_icon: Some(CursorIcon::Default),
                 font_context: FontContext {

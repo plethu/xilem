@@ -290,6 +290,8 @@ pub(crate) struct WidgetState {
     pub(crate) has_active: bool,
     /// This specific widget is active.
     pub(crate) is_active: bool,
+    /// This specific widget was explicitly marked active (e.g. while a key is held down).
+    pub(crate) is_explicitly_active: bool,
 
     /// In the focused path, starting from window and ending at the focused widget.
     /// Descendants of the focused widget are not in the focused path.
@@ -396,6 +398,7 @@ impl WidgetState {
             is_hovered: false,
             has_active: false,
             is_active: false,
+            is_explicitly_active: false,
             has_focus_target: false,
 
             property_stack_id,
