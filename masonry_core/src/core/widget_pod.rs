@@ -40,6 +40,7 @@ pub struct NewWidget<W: ?Sized> {
 
     /// The options the widget will be created with.
     pub options: WidgetOptions,
+    pub(crate) snap_area: bool,
     /// The properties the widget will be created with.
     pub properties: PropertySet,
     /// The id of the cascading stack of properties that will be applied to this widget, if any.
@@ -127,6 +128,7 @@ impl<W: Widget> NewWidget<W> {
             #[cfg(debug_assertions)]
             action_type_name: std::any::type_name::<W::Action>(),
             options: WidgetOptions::default(),
+            snap_area: false,
             properties: PropertySet::default(),
             property_stack_id: None,
             classes: HashSet::new(),
@@ -147,6 +149,7 @@ impl<W: Widget + ?Sized> NewWidget<W> {
             #[cfg(debug_assertions)]
             action_type_name: self.action_type_name,
             options: self.options,
+            snap_area: self.snap_area,
             properties: self.properties,
             property_stack_id: self.property_stack_id,
             tag: self.tag,
@@ -237,6 +240,14 @@ impl<W: Widget + ?Sized> NewWidget<W> {
     /// [focus scope]: crate::doc::masonry_concepts#focus-scopes
     pub fn with_focus_scope(mut self, focus_scope: bool) -> Self {
         self.options.focus_scope = focus_scope;
+        self
+    }
+
+    /// Set whether the widget will be created as a [snap area].
+    ///
+    /// [snap area]: crate::doc::masonry_concepts#scroll-snapping
+    pub fn with_snap_area(mut self, snap_area: bool) -> Self {
+        self.snap_area = snap_area;
         self
     }
 

@@ -30,20 +30,17 @@ impl PropertiesRef<'_> {
     /// Checks local properties first, then the property stack,
     /// then default properties, then [`Property::static_default()`].
     pub fn get<P: Property>(&self, cache: &mut PropertyCache) -> &P {
-        // 1. Local properties
-        if let Some(p) = self.local.map.get::<P>() {
-            return p;
-        }
-        // 2. Property stack (writes to cache on miss)
-        if let Some(p) = self.stack.resolve::<P>(cache, self.class_set) {
-            return p;
-        }
-        // 3. Default properties
-        if let Some(p) = self.default_map.get::<P>() {
-            return p;
-        }
-        // 4. Static default
-        P::static_default()
+        self.get_configured(cache)
+            .unwrap_or_else(|| P::static_default())
+    }
+
+    /// Returns a configured property from local properties, the property stack or theme defaults.
+    pub fn get_configured<P: Property>(&self, cache: &mut PropertyCache) -> Option<&P> {
+        self.local
+            .map
+            .get::<P>()
+            .or_else(|| self.stack.resolve::<P>(cache, self.class_set))
+            .or_else(|| self.default_map.get::<P>())
     }
 
     /// Returns copy of value of property `P`.

@@ -541,11 +541,16 @@ pub(crate) fn run_layout_on(
     // We reset need_layout and request_layout to false directly instead.
     //
     // See the notes about `is_explicitly_stashed` above.
+    let mut has_snap_areas = state.is_snap_area;
+    let include_children = state.layout_clip_path.is_none();
     recurse_on_children(id, widget, children.reborrow_mut(), |node| {
         if node.item.state.is_explicitly_stashed {
             clear_layout_flags(node);
+        } else if include_children {
+            has_snap_areas |= node.item.state.has_snap_areas;
         }
     });
+    state.has_snap_areas = has_snap_areas;
 
     // Make sure the paint insets cover the shadow insets
     let shadow = props.get::<BoxShadow>(&mut state.property_cache);

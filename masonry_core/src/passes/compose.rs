@@ -37,6 +37,9 @@ fn compose_widget(
     state.parent_layout_position = parent_layout_position;
     state.align(grid);
 
+    if parent_transformed && state.parent_clip.is_some() {
+        state.parent_clip_changed = true;
+    }
     let moved_locally = state.transform_changed;
     let transformed = parent_transformed || moved_locally;
 
@@ -81,13 +84,18 @@ fn compose_widget(
             parent_transform,
             parent_position,
         );
-        let parent_bounding_box = parent_state.bounding_box;
-
-        if let Some(child_bounding_box) = parent_state.clip_child(node.item.state.bounding_box) {
-            parent_state.bounding_box = parent_bounding_box.union(child_bounding_box);
+        let child = &mut node.item.state;
+        let bounds = child.bounding_box;
+        if let Some(clip) = parent_state.child_clip(child) {
+            let clip = parent_transform.transform_rect_bbox(clip);
+            if clip.overlaps(bounds) {
+                parent_state.bounding_box = parent_state.bounding_box.union(clip.intersect(bounds));
+            }
+        } else {
+            parent_state.bounding_box = parent_state.bounding_box.union(bounds);
         }
 
-        parent_state.merge_up(&mut node.item.state);
+        parent_state.merge_up(child);
     });
 }
 

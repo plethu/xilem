@@ -355,6 +355,15 @@ fn a_clip_that_shrinks_cuts_a_widget_with_a_smaller_clip() {
 
 #[test]
 fn a_changed_clip_can_leave_descendant_bounds_unchanged() {
+    check_clip_change(false);
+}
+
+#[test]
+fn a_changed_child_view_clip_can_leave_descendant_bounds_unchanged() {
+    check_clip_change(true);
+}
+
+fn check_clip_change(clip_child: bool) {
     let scaled_clip = [Rect::new(0., 0., 134., 80.), Rect::new(0., 0., 135., 80.)];
     let turned_clip = [Rect::new(20., 20., 60., 60.), Rect::new(10., 30., 70., 50.)];
     for ([before, after], transform, outer_clip, inner_clip) in [
@@ -393,10 +402,17 @@ fn a_changed_clip_can_leave_descendant_bounds_unchanged() {
         let clipped = ModularWidget::new((before, inner.prepare().to_pod()))
             .children_fn(|(_, child)| masonry::core::ChildrenIds::from_slice(&[child.id()]))
             .register_children_fn(|(_, child), ctx| ctx.register_child(child))
-            .layout_fn(|(clip, child), ctx, _, size| {
-                ctx.set_clip_path(*clip);
+            .layout_fn(move |(clip, child), ctx, _, size| {
+                if !clip_child {
+                    ctx.set_clip_path(*clip);
+                }
                 ctx.run_layout(child, size);
                 ctx.place_child(child, Point::ORIGIN);
+            })
+            .compose_fn(move |(clip, child), ctx| {
+                if clip_child {
+                    ctx.set_child_view_clip(child, Some(*clip));
+                }
             });
         let clipped = clipped.prepare().with_tag(tag).with_transform(transform);
         let outer = ModularWidget::new_parent(clipped).layout_fn(move |child, ctx, _, size| {

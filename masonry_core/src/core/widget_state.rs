@@ -166,6 +166,14 @@ pub(crate) struct WidgetState {
     pub(crate) window_transform: Affine,
     /// Translation applied by scrolling, applied after applying `transform` to this widget.
     pub(crate) scroll_translation: Vec2,
+    /// Whether this widget is a [snap area](crate::doc::masonry_concepts#scroll-snapping).
+    pub(crate) is_snap_area: bool,
+    /// Whether layout found a snap area here or below, stopping at clips.
+    pub(crate) has_snap_areas: bool,
+    /// A clip supplied by the parent in its aligned border-box space.
+    pub(crate) parent_clip: Option<Box<Rect>>,
+    /// A changed clip can expose different pixels with the same window-space bounds.
+    pub(crate) parent_clip_changed: bool,
     /// The effective compose transform has changed because `transform`, `scroll_translation`, or
     /// `origin` has changed.
     pub(crate) transform_changed: bool,
@@ -360,6 +368,10 @@ impl WidgetState {
             accepts_focus: false,
             auto_focus: options.auto_focus,
             is_focus_scope: options.focus_scope,
+            is_snap_area: false,
+            has_snap_areas: false,
+            parent_clip: None,
+            parent_clip_changed: false,
             accepts_focus_changed: false,
             accepts_text_input: false,
             ime_purpose: ImePurpose::Normal,
@@ -586,21 +598,11 @@ impl WidgetState {
             .transform_rect_bbox(self.ime_area.unwrap_or(self.border_box()))
     }
 
-    /// Returns the result of intersecting the widget's clip path (if any) with the given rect.
-    ///
-    /// Both the argument and the result are in window coordinates.
-    ///
-    /// Returns `None` if the given rect is clipped out.
-    pub(crate) fn clip_child(&self, child_rect: Rect) -> Option<Rect> {
-        if let Some(clip_path) = self.clip_path {
-            let clip_path_global = self.window_transform.transform_rect_bbox(clip_path);
-            if clip_path_global.overlaps(child_rect) {
-                Some(clip_path_global.intersect(child_rect))
-            } else {
-                None
-            }
-        } else {
-            Some(child_rect)
+    /// The intersection of this widget's clip and the clip it supplied for this child.
+    pub(crate) fn child_clip(&self, child: &Self) -> Option<Rect> {
+        match (self.clip_path, child.parent_clip.as_deref().copied()) {
+            (Some(parent), Some(child)) => Some(parent.intersect(child)),
+            (parent, child) => parent.or(child),
         }
     }
 
