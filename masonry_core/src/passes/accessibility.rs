@@ -226,9 +226,13 @@ pub(crate) fn run_accessibility_pass(root: &mut RenderRoot, scale_factor: f64) -
         Some(scale_factor),
     );
 
-    // TODO: make root node type customizable to support Dialog/AlertDialog roles
-    // (should go hand in hand with introducing support for modal windows?)
+    // The root node always represents the OS window (`Role::Window`); modal dialogs
+    // use child widgets with `AccessibleRole(Role::Dialog | Role::AlertDialog)` and
+    // `AccessibleModal`.
     let mut window_node = Node::new(Role::Window);
+    if !root.global_state.window_title.is_empty() {
+        window_node.set_label(root.global_state.window_title.as_str());
+    }
     window_node.set_children(vec![root.root_id().into()]);
     tree_update
         .nodes

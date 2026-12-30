@@ -122,6 +122,7 @@ fn timer_uses_the_clock_at_the_point_of_request() {
             size_policy: WindowSizePolicy::User,
             size: (100, 100).into(),
             scale_factor: 1.0,
+            window_title: String::new(),
             test_font: None,
         },
         move || root_clock.get(),

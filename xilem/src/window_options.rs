@@ -1,8 +1,9 @@
 // Copyright 2025 the Xilem Authors
 // SPDX-License-Identifier: Apache-2.0
 
+use masonry_winit::Window;
 use winit::dpi::{Position, Size};
-use winit::window::{Cursor, Icon, Window, WindowAttributes, WindowButtons, WindowLevel};
+use winit::window::{Cursor, Icon, WindowAttributes, WindowButtons, WindowLevel};
 
 // TODO: make this a type-state builder to force Xilem::new_with apps to define on_close?
 /// Attributes and callbacks of a window.
@@ -197,43 +198,44 @@ impl<State> WindowOptions<State> {
             .build(self.reactive.platform_specific.build(attrs))
     }
 
-    pub(crate) fn rebuild(&self, prev: &Self, window: &Window) {
+    pub(crate) fn rebuild(&self, prev: &Self, window: &mut Window) {
         self.rebuild_reactive_window_attributes(prev, window);
         self.warn_for_changed_initial_attributes(prev);
     }
 
-    fn rebuild_reactive_window_attributes(&self, prev: &Self, window: &Window) {
+    fn rebuild_reactive_window_attributes(&self, prev: &Self, window: &mut Window) {
         let current = &self.reactive;
         let prev = &prev.reactive;
 
         if current.title != prev.title {
             window.set_title(&current.title);
         }
+        let handle = window.handle();
         if current.resizable != prev.resizable {
-            window.set_resizable(current.resizable);
+            handle.set_resizable(current.resizable);
         }
         if current.enabled_buttons != prev.enabled_buttons {
-            window.set_enabled_buttons(current.enabled_buttons);
+            handle.set_enabled_buttons(current.enabled_buttons);
         }
         if current.cursor != prev.cursor {
-            window.set_cursor(current.cursor.clone());
+            handle.set_cursor(current.cursor.clone());
         }
         if current.min_inner_size != prev.min_inner_size {
-            window.set_min_inner_size(current.min_inner_size);
+            handle.set_min_inner_size(current.min_inner_size);
         }
         if current.max_inner_size != prev.max_inner_size {
-            window.set_max_inner_size(current.max_inner_size);
+            handle.set_max_inner_size(current.max_inner_size);
         }
         if current.window_level != prev.window_level {
-            window.set_window_level(current.window_level);
+            handle.set_window_level(current.window_level);
         }
         if current.decorations != prev.decorations {
-            window.set_decorations(current.decorations);
+            handle.set_decorations(current.decorations);
         }
 
         current
             .platform_specific
-            .rebuild(&prev.platform_specific, window);
+            .rebuild(&prev.platform_specific, handle);
     }
 
     fn warn_for_changed_initial_attributes(&self, prev: &Self) {

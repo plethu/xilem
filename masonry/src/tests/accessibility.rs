@@ -7,8 +7,11 @@ use accesskit::{
     Action, ActionData, ActionRequest, NodeId, Role, TextPosition, TextSelection, TreeId,
 };
 use accesskit_consumer::FullNodeId;
-use masonry_testing::{ModularWidget, Record, TestHarness, TestWidgetExt, assert_any, assert_none};
+use masonry_testing::{
+    ModularWidget, Record, TestHarness, TestHarnessParams, TestWidgetExt, assert_any, assert_none,
+};
 
+use crate::app::RenderRootSignal;
 use crate::core::{CollectionWidget, NewWidget, Widget, WidgetTag};
 use crate::theme::test_property_set;
 use crate::widgets::{Flex, Label, Portal, SizedBox, TextArea};
@@ -501,4 +504,67 @@ fn set_text_selection_targeting_text_run_updates_text_area() {
     assert_eq!(actual.anchor.character_index, 0);
     assert_eq!(actual.focus.node, run_id);
     assert_eq!(actual.focus.character_index, 5);
+}
+
+#[test]
+fn window_root_node_exposes_window_title() {
+    let params = TestHarnessParams::default().with_window_title("Draft");
+    let mut harness =
+        TestHarness::create_with(test_property_set(), SizedBox::empty().prepare(), params);
+    let _ = harness.render();
+
+    let root = harness.access_tree().state().root();
+    assert_eq!(root.role(), Role::Window);
+    assert_eq!(root.label().as_deref(), Some("Draft"));
+    assert!(!harness.render_root().needs_accessibility());
+
+    // Setting the same title again should be a no-op.
+    harness.render_root().set_window_title("Draft");
+    assert!(!harness.render_root().needs_accessibility());
+
+    // Updating the title marks the accessibility tree dirty and updates the root node.
+    harness.render_root().set_window_title("Published");
+    assert!(harness.render_root().needs_accessibility());
+    let _ = harness.render();
+    assert_eq!(
+        harness.access_tree().state().root().label().as_deref(),
+        Some("Published")
+    );
+    assert!(!harness.render_root().needs_accessibility());
+
+    // Clearing the title omits the label instead of publishing an empty string.
+    harness.render_root().set_window_title("");
+    assert!(harness.render_root().needs_accessibility());
+    let _ = harness.render();
+    assert_eq!(harness.access_tree().state().root().label(), None);
+}
+
+#[test]
+fn window_root_node_omits_empty_initial_title() {
+    let mut harness = TestHarness::create(test_property_set(), SizedBox::empty().prepare());
+    let _ = harness.render();
+
+    let root = harness.access_tree().state().root();
+    assert_eq!(root.role(), Role::Window);
+    assert_eq!(root.label(), None);
+}
+
+#[test]
+fn set_title_signal_updates_window_root_node_label() {
+    let mut harness = TestHarness::create(test_property_set(), SizedBox::empty().prepare());
+    let _ = harness.render();
+
+    harness
+        .render_root()
+        .emit_signal(RenderRootSignal::SetTitle("Signal Title".into()));
+    // Flush queued signals as the host event loop does before the next redraw.
+    harness.animate_ms(0);
+    assert_eq!(harness.title(), "Signal Title");
+    assert!(harness.render_root().needs_accessibility());
+
+    let _ = harness.render();
+    assert_eq!(
+        harness.access_tree().state().root().label().as_deref(),
+        Some("Signal Title")
+    );
 }

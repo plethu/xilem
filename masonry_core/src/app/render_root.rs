@@ -87,6 +87,10 @@ pub(crate) struct RenderRootState {
     /// This is the id of that node.
     pub(crate) window_node_id: NodeId,
 
+    /// The window title, exposed as the label of the root `Role::Window` accessibility node
+    /// when non-empty.
+    pub(crate) window_title: String,
+
     /// Whether the window size should be determined by the content or the user.
     pub(crate) size_policy: WindowSizePolicy,
 
@@ -283,6 +287,10 @@ pub struct RenderRootOptions {
     /// `1.0` is a sensible default.
     pub scale_factor: f64,
 
+    /// The initial window title, exposed as the accessible name of the root
+    /// `Role::Window` node when non-empty.
+    pub window_title: String,
+
     /// Add a font from its raw data for use in tests.
     /// The font is added to the fallback chain for Latin scripts.
     /// This is expected to be used with `use_system_fonts = false`
@@ -411,6 +419,7 @@ impl RenderRoot {
             size_policy,
             size,
             scale_factor,
+            window_title,
             test_font,
         } = options;
         let debug_paint = std::env::var("MASONRY_DEBUG_PAINT").is_ok_and(|it| !it.is_empty());
@@ -427,6 +436,7 @@ impl RenderRoot {
             global_state: RenderRootState {
                 signal_sink: Box::new(signal_sink),
                 window_node_id: AccessCtx::next_node_id(),
+                window_title,
                 size_policy,
                 size,
                 last_mouse_pos: None,
@@ -524,6 +534,23 @@ impl RenderRoot {
     /// Returns a mutable reference to the `PropertyArena`.
     pub fn property_arena(&mut self) -> &mut PropertyArena {
         &mut self.property_arena
+    }
+
+    /// Sets the window title used as the accessible name of the root `Role::Window` node.
+    ///
+    /// Marks the accessibility tree dirty and requests a redraw if the title changes while
+    /// accessibility is active. An empty string clears the label.
+    pub fn set_window_title(&mut self, title: impl Into<String>) {
+        let title = title.into();
+        if self.global_state.window_title == title {
+            return;
+        }
+        self.global_state.window_title = title;
+        if self.global_state.access_tree_active {
+            self.root_state_mut().needs_accessibility = true;
+            self.global_state
+                .emit_signal(RenderRootSignal::RequestRedraw);
+        }
     }
 
     /// Replace the tree-wide default properties at runtime.

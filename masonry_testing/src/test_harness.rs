@@ -283,6 +283,7 @@ impl<W: Widget> TestHarness<W> {
                 size_policy: WindowSizePolicy::User,
                 size: window_size,
                 scale_factor: params.scale_factor,
+                window_title: params.window_title.to_string(),
                 test_font: Some(data),
             },
             move || root_clock.get(),
@@ -309,7 +310,7 @@ impl<W: Widget> TestHarness<W> {
             ime_purpose: ImePurpose::Normal,
             ime_rect: Default::default(),
             clipboard: String::new(),
-            title: String::new(),
+            title: params.window_title.to_string(),
             _marker: PhantomData,
         };
 
@@ -1176,6 +1177,7 @@ impl<W: Widget> TestHarness<W> {
                     self.process_window_event(WindowEvent::Resize(physical_size));
                 }
                 RenderRootSignal::SetTitle(title) => {
+                    self.render_root.set_window_title(&title);
                     self.title = title;
                 }
                 RenderRootSignal::DragWindow => (),

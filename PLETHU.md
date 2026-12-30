@@ -41,6 +41,10 @@ or other non-widget nodes instead of panicking, and routes `ScrollIntoView` (and
 targeting a widget's child nodes such as `Role::TextRun` to the owning widget using the child
 node's bounds (#35).
 
+`RenderRootOptions::window_title` and `RenderRoot::set_window_title` give the root `Role::Window`
+node an accessible label when non-empty, wired through `masonry_winit` and `xilem` so Linux screen
+readers receive the window name over AT-SPI (#36).
+
 ## Accessibility properties
 
 Eight core properties (`AccessibleLabel`, `AccessibleDescription`, `AccessibleRole`,

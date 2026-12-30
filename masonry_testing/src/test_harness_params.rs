@@ -37,6 +37,10 @@ pub struct TestHarnessParams {
     /// A loop means a case where the passes keep running because some passes keep
     /// invalidating flags for previous passes.
     pub panic_on_rewrite_saturation: bool,
+    /// The initial title of the virtual window, exposed on the root `Role::Window`
+    /// accessibility node when non-empty.
+    /// Defaults to `""`.
+    pub window_title: &'static str,
     /// The largest size a screenshot file is allowed to be in this test.
     /// Defaults to `8KiB`.
     ///
@@ -54,6 +58,7 @@ impl TestHarnessParams {
         root_padding: 0,
         scale_factor: 1.0,
         panic_on_rewrite_saturation: true,
+        window_title: "",
         max_screenshot_size: 8 * Self::KIBIBYTE,
     };
 
@@ -116,6 +121,14 @@ impl TestHarnessParams {
     pub const fn with_scale(self, scale_factor: f64) -> Self {
         Self {
             scale_factor,
+            ..self
+        }
+    }
+
+    /// Builder method to set `window_title`.
+    pub const fn with_window_title(self, window_title: &'static str) -> Self {
+        Self {
+            window_title,
             ..self
         }
     }
