@@ -1,8 +1,6 @@
 // Copyright 2024 the Xilem Authors
 // SPDX-License-Identifier: Apache-2.0
 
-use std::mem::discriminant;
-
 use masonry::core::{ArcStr, NewWidget, PropertySet};
 use masonry::parley::style::FontWeight;
 use masonry::parley::{FontFamily, FontFamilyName, GenericFamily, LineHeight, StyleProperty};
@@ -345,14 +343,7 @@ impl<State: 'static, Action: 'static> View<State, Action, ViewCtx> for TextInput
         {
             let mut placeholder = widgets::TextInput::placeholder_mut(&mut element);
             if prev.text_size != self.text_size {
-                if let Some(size) = self.text_size {
-                    widgets::Label::insert_style(&mut placeholder, StyleProperty::FontSize(size));
-                } else {
-                    widgets::Label::remove_style(
-                        &mut placeholder,
-                        discriminant(&StyleProperty::FontSize(0.0)),
-                    );
-                }
+                super::text_size::update_label(&mut placeholder, self.text_size);
             }
             if prev.weight != self.weight {
                 widgets::Label::insert_style(
@@ -388,14 +379,7 @@ impl<State: 'static, Action: 'static> View<State, Action, ViewCtx> for TextInput
         }
 
         if prev.text_size != self.text_size {
-            if let Some(size) = self.text_size {
-                widgets::TextArea::insert_style(&mut text_area, StyleProperty::FontSize(size));
-            } else {
-                widgets::TextArea::remove_style(
-                    &mut text_area,
-                    discriminant(&StyleProperty::FontSize(0.0)),
-                );
-            }
+            super::text_size::update_area(&mut text_area, self.text_size);
         }
         if prev.weight != self.weight {
             widgets::TextArea::insert_style(&mut text_area, StyleProperty::FontWeight(self.weight));

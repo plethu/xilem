@@ -12,9 +12,9 @@ use crate::core::keyboard::{Key, KeyState, Modifiers, NamedKey};
 use crate::core::{
     AccessCtx, AccessEvent, ArcStr, BrushIndex, ChildrenIds, CursorIcon, EventCtx, Ime, ImePurpose,
     LayoutCtx, MeasureCtx, PaintCtx, PlainEditorAccessibility, PointerButton, PointerButtonEvent,
-    PointerEvent, PointerUpdate, PropertiesMut, PropertiesRef, QueryCtx, RegisterCtx,
-    StyleProperty, TextEvent, TimerKey, Update, UpdateCtx, UsesProperty, Widget, WidgetId,
-    WidgetMut, render_text, set_accesskit_brush_properties,
+    PointerEvent, PointerUpdate, PropertiesMut, PropertiesRef, PropertyCache, QueryCtx,
+    RegisterCtx, StyleProperty, TextEvent, TimerKey, Update, UpdateCtx, UsesProperty, Widget,
+    WidgetId, WidgetMut, render_text, set_accesskit_brush_properties,
 };
 use crate::imaging::Painter;
 use crate::kurbo::{Affine, Axis, Point, Rect, Size};
@@ -376,6 +376,8 @@ impl<const EDITABLE: bool> TextArea<EDITABLE> {
     /// [font weight]: crate::parley::StyleProperty::FontWeight
     /// [variable font parameters]: crate::parley::StyleProperty::FontVariations
     /// [`StyleProperty::Brush`]: crate::parley::StyleProperty::Brush
+    ///
+    /// For a font size, the returned value is the previous explicit style, if any.
     #[track_caller]
     pub fn insert_style(
         this: &mut WidgetMut<'_, Self>,
@@ -573,6 +575,12 @@ fn line_baselines(layout: &Layout<BrushIndex>) -> Option<(f64, f64)> {
 }
 
 impl<const USER_EDITABLE: bool> TextArea<USER_EDITABLE> {
+    fn apply_default_text_size(&mut self, props: &PropertiesRef<'_>, cache: &mut PropertyCache) {
+        if self.font_size_override.is_none() {
+            self.apply_font_size(props.get_copy::<TextSize>(cache).0);
+        }
+    }
+
     fn apply_font_size(&mut self, size: f32) {
         if self.editor_font_size != size {
             self.editor_font_size = size;
@@ -1423,8 +1431,7 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
         len_req: LenReq,
         cross_length: Option<Length>,
     ) -> Length {
-        let default_size = props.get_copy::<TextSize>(ctx.property_cache()).0;
-        self.apply_font_size(self.font_size_override.unwrap_or(default_size));
+        self.apply_default_text_size(props, ctx.property_cache());
         // Currently we only support the common horizontal-tb writing mode,
         // so we hardcode the assumption that inline axis is horizontal.
         let inline = Axis::Horizontal;
@@ -1478,15 +1485,13 @@ impl<const EDITABLE: bool> Widget for TextArea<EDITABLE> {
         props: &PropertiesRef<'_>,
         size: Size,
     ) -> Option<(f64, f64)> {
-        let default_size = props.get_copy::<TextSize>(ctx.property_cache()).0;
-        self.apply_font_size(self.font_size_override.unwrap_or(default_size));
+        self.apply_default_text_size(props, ctx.property_cache());
         let max_advance = self.word_wrap.then_some(size.width as f32);
         self.speculative_layout(ctx, max_advance, line_baselines)
     }
 
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, props: &PropertiesRef<'_>, size: Size) {
-        let default_size = props.get_copy::<TextSize>(ctx.property_cache()).0;
-        self.apply_font_size(self.font_size_override.unwrap_or(default_size));
+        self.apply_default_text_size(props, ctx.property_cache());
         // Currently we only support the common horizontal-tb writing mode,
         // so we hardcode the assumption that inline axis is horizontal.
         let inline = Axis::Horizontal;

@@ -133,6 +133,41 @@ fn controls_follow_live_default_text_size() {
 }
 
 #[test]
+fn font_size_mutations_only_return_explicit_styles() {
+    use crate::parley::StyleProperty::FontSize;
+
+    let key = discriminant(&StyleProperty::FontSize(0.0));
+    let (label, old) = Label::new("Label").try_with_style(FontSize(TEXT_SIZE_NORMAL));
+    assert!(old.is_none());
+    let mut harness = TestHarness::create(theme_with_text_size(28.0), label.prepare());
+    harness.edit_root_widget(|mut label| {
+        let previous = Label::insert_style(&mut label, FontSize(20.0));
+        assert!(matches!(previous, Some(FontSize(TEXT_SIZE_NORMAL))));
+        assert!(matches!(
+            Label::remove_style(&mut label, key),
+            Some(FontSize(20.0))
+        ));
+        assert!(Label::remove_style(&mut label, key).is_none());
+    });
+
+    let (area, old) = TextArea::new_editable("Field").try_with_style(FontSize(TEXT_SIZE_NORMAL));
+    assert!(old.is_none());
+    let mut harness = TestHarness::create(theme_with_text_size(28.0), area.prepare());
+    harness.edit_root_widget(|mut area| {
+        let previous = TextArea::insert_style(&mut area, FontSize(20.0));
+        assert!(matches!(previous, Some(FontSize(TEXT_SIZE_NORMAL))));
+        assert!(matches!(
+            TextArea::remove_style(&mut area, key),
+            Some(FontSize(20.0))
+        ));
+        assert!(TextArea::remove_style(&mut area, key).is_none());
+    });
+    harness.edit_root_widget(|mut area| {
+        assert!(TextArea::insert_style(&mut area, FontSize(28.0)).is_none());
+    });
+}
+
+#[test]
 fn resizing_a_line_capped_label_recomputes_the_ellipsis() {
     let label = Label::new("Return to the game settings menu")
         .with_max_lines(NonZeroUsize::new(1))

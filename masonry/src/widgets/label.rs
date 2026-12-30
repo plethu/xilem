@@ -375,6 +375,8 @@ impl Label {
     ///
     /// Setting [`StyleProperty::Brush`](crate::parley::StyleProperty::Brush) is not supported.
     /// Use the [`ContentColor`] property instead.
+    ///
+    /// For a font size, the returned value is the previous explicit style, if any.
     pub fn insert_style(
         this: &mut WidgetMut<'_, Self>,
         property: impl Into<StyleProperty>,

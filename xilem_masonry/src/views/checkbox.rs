@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::marker::PhantomData;
-use std::mem::discriminant;
 
 use masonry::core::{ArcStr, NewWidget};
 use masonry::parley::style::FontWeight;
@@ -146,14 +145,7 @@ where
 
         let mut label = widgets::Checkbox::label_mut(&mut element);
         if prev.text_size != self.text_size {
-            if let Some(size) = self.text_size {
-                widgets::Label::insert_style(&mut label, StyleProperty::FontSize(size));
-            } else {
-                widgets::Label::remove_style(
-                    &mut label,
-                    discriminant(&StyleProperty::FontSize(0.0)),
-                );
-            }
+            super::text_size::update_label(&mut label, self.text_size);
         }
         if prev.weight != self.weight {
             widgets::Label::insert_style(&mut label, StyleProperty::FontWeight(self.weight));

@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::marker::PhantomData;
-use std::mem::discriminant;
 
 use masonry::core::{ArcStr, NewWidget, PropertySet, StyleProperty};
 use masonry::parley::{FontFamily, FontFamilyName, FontWeight, GenericFamily, LineHeight};
@@ -170,14 +169,7 @@ impl<State: 'static, Action: 'static> View<State, Action, ViewCtx> for Prose<Sta
             widgets::TextArea::set_text_alignment(&mut text_area, self.text_alignment);
         }
         if prev.text_size != self.text_size {
-            if let Some(size) = self.text_size {
-                widgets::TextArea::insert_style(&mut text_area, StyleProperty::FontSize(size));
-            } else {
-                widgets::TextArea::remove_style(
-                    &mut text_area,
-                    discriminant(&StyleProperty::FontSize(0.0)),
-                );
-            }
+            super::text_size::update_area(&mut text_area, self.text_size);
         }
         if prev.weight != self.weight {
             widgets::TextArea::insert_style(&mut text_area, StyleProperty::FontWeight(self.weight));

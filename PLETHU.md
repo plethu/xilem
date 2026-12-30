@@ -72,6 +72,8 @@ Pass the properties at startup or replace them with `RenderRoot::set_default_pro
 the app runs. In Xilem, pass them through `XilemAppParams::with_default_properties` at startup
 or `WindowView::with_default_properties` when changing the look. An explicit `FontSize` style
 or `.text_size(…)` takes precedence. Reinstall the original properties to reset the app size.
+When setting or removing a font size, the previous value is `None` if the widget was using
+the theme size, even when the theme and the new size match.
 
 ## Protected text input
 

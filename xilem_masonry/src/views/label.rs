@@ -1,7 +1,6 @@
 // Copyright 2024 the Xilem Authors
 // SPDX-License-Identifier: Apache-2.0
 
-use std::mem::discriminant;
 use std::num::NonZeroUsize;
 
 use masonry::core::{ArcStr, StyleProperty};
@@ -191,14 +190,7 @@ impl<State: 'static, Action> View<State, Action, ViewCtx> for Label {
             widgets::Label::set_text_alignment(&mut element, self.text_alignment);
         }
         if prev.text_size != self.text_size {
-            if let Some(size) = self.text_size {
-                widgets::Label::insert_style(&mut element, StyleProperty::FontSize(size));
-            } else {
-                widgets::Label::remove_style(
-                    &mut element,
-                    discriminant(&StyleProperty::FontSize(0.0)),
-                );
-            }
+            super::text_size::update_label(&mut element, self.text_size);
         }
         if prev.weight != self.weight {
             widgets::Label::insert_style(&mut element, StyleProperty::FontWeight(self.weight));
