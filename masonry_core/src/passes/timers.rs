@@ -5,7 +5,8 @@ use tracing::info_span;
 use understory_timing::TimerInstant;
 
 use crate::app::RenderRoot;
-use crate::core::{TimerData, TimerKey, Update, WidgetId};
+use crate::core::{TimerData, TimerKey, TooltipDwell, Update, WidgetId};
+use crate::passes::event::hit_test;
 use crate::passes::update::run_single_update_pass;
 use crate::util::Duration;
 
@@ -44,12 +45,19 @@ pub(crate) fn run_timers_pass(root: &mut RenderRoot) {
                 root.global_state.take_timer_id(widget_id, timer_key);
                 fire_timer(root, widget_id, timer_key);
             }
-            TimerData::TooltipHover(widget_id) => {
-                let Some(pos) = root.global_state.last_mouse_pos else {
+            TimerData::TooltipHover(widget_id, pos) => {
+                if root.global_state.tooltip_dwell != TooltipDwell::Pending(id) {
                     continue;
-                };
-                root.global_state.tooltip_timer_id = None;
-                root.global_state.tooltip_already_fired = true;
+                }
+                root.global_state.tooltip_dwell = TooltipDwell::Idle;
+                if !root.global_state.window_focused
+                    || !root.is_still_interactive(widget_id)
+                    || hit_test(root, Some(pos)) != Some(widget_id)
+                    || !root.widget_arena.get_state(widget_id).accepts_tooltips
+                {
+                    continue;
+                }
+                root.global_state.tooltip_dwell = TooltipDwell::Elapsed(widget_id);
                 run_single_update_pass(root, Some(widget_id), |widget, ctx, props| {
                     widget.update(ctx, props, &Update::TooltipRequested(pos));
                 });

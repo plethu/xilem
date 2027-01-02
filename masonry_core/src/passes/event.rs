@@ -9,7 +9,7 @@ use crate::core::keyboard::{Key, KeyState, NamedKey};
 use crate::core::{
     AccessEvent, EventCtx, Handled, Ime, PointerButtonEvent, PointerEvent, PointerGestureEvent,
     PointerInfo, PointerScrollEvent, PointerType, PointerUpdate, PropertiesMut, TextEvent,
-    TimerData, Widget, WidgetId,
+    TimerData, TooltipDwell, Widget, WidgetId,
 };
 use crate::dpi::{LogicalPosition, PhysicalPosition};
 use crate::passes::timers::duration_to_timer_ticks;
@@ -28,6 +28,13 @@ fn get_pointer_target(
         return Some(capture_target);
     }
 
+    hit_test(root, pointer_pos)
+}
+
+pub(crate) fn hit_test(
+    root: &RenderRoot,
+    pointer_pos: Option<LogicalPosition<f64>>,
+) -> Option<WidgetId> {
     if let Some(pointer_pos) = pointer_pos {
         let pointer_pos = (pointer_pos.x, pointer_pos.y).into();
         return root
@@ -244,26 +251,7 @@ pub(crate) fn run_on_pointer_event_pass(root: &mut RenderRoot, event: &PointerEv
         }
     }
 
-    if matches!(event, PointerEvent::Move { .. })
-        && let Some(id) = target_widget_id
-    {
-        let already_fired = root.global_state.tooltip_already_fired;
-        if let Some(id) = root.global_state.tooltip_timer_id {
-            root.global_state.tooltip_timer_id = None;
-            root.global_state.timers.cancel(id);
-        }
-        if root.widget_arena.get_state(id).accepts_tooltips && !already_fired {
-            let now = root.global_state.timer_ticks();
-            let delay = duration_to_timer_ticks(root.global_state.tooltip_delay);
-            let timer_data = TimerData::TooltipHover(id);
-            let timer_id = root
-                .global_state
-                .timers
-                .schedule_once(timer_data, now, delay);
-
-            root.global_state.tooltip_timer_id = Some(timer_id);
-        }
-    }
+    update_tooltip_dwell(root, event, event_pos, target_widget_id);
 
     let skip_if_disabled = !matches!(event, PointerEvent::Cancel { .. });
     let handled = run_event_pass(
@@ -294,6 +282,53 @@ pub(crate) fn run_on_pointer_event_pass(root: &mut RenderRoot, event: &PointerEv
     }
 
     handled
+}
+
+fn update_tooltip_dwell(
+    root: &mut RenderRoot,
+    event: &PointerEvent,
+    event_pos: Option<LogicalPosition<f64>>,
+    target_widget_id: Option<WidgetId>,
+) {
+    match event {
+        PointerEvent::Move(PointerUpdate { pointer, .. })
+            if matches!(
+                pointer.pointer_type,
+                PointerType::Mouse | PointerType::Unknown
+            ) =>
+        {
+            let hover = target_widget_id.filter(|&id| {
+                root.global_state.pointer_capture_target.is_none()
+                    && root.widget_arena.get_state(id).accepts_tooltips
+            });
+            let state = &mut root.global_state;
+            if matches!(state.tooltip_dwell, TooltipDwell::Elapsed(id) if hover == Some(id)) {
+                return;
+            }
+            state.cancel_tooltip_dwell();
+            if let (Some(id), Some(pos)) = (hover, event_pos) {
+                let now = state.timer_ticks();
+                let delay = duration_to_timer_ticks(state.tooltip_delay);
+                let timer =
+                    state
+                        .timers
+                        .schedule_once(TimerData::TooltipHover(id, pos), now, delay);
+                state.tooltip_dwell = TooltipDwell::Pending(timer);
+            }
+        }
+        PointerEvent::Down(PointerButtonEvent { pointer, .. })
+        | PointerEvent::Up(PointerButtonEvent { pointer, .. })
+        | PointerEvent::Leave(pointer)
+        | PointerEvent::Cancel(pointer)
+            if matches!(
+                pointer.pointer_type,
+                PointerType::Mouse | PointerType::Unknown
+            ) =>
+        {
+            root.global_state.cancel_tooltip_dwell();
+        }
+        _ => (),
+    }
 }
 
 // --- MARK: TEXT EVENT

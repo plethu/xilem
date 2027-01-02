@@ -17,6 +17,11 @@ pub trait Subwindow: Widget {
     // - Return flag to remove subwindow.
     // - Pass subwindow id to method.
 
+    /// How the fallback subwindow uses the position supplied by its creator.
+    fn placement(&self) -> SubwindowPlacement {
+        SubwindowPlacement::Fixed
+    }
+
     /// An event handler called for every subwindow for all pointer events, even those outside the subwindow's root widget.
     fn capture_pointer_event(
         &mut self,
@@ -24,6 +29,16 @@ pub trait Subwindow: Widget {
         props: &mut PropertiesMut<'_>,
         event: &PointerEvent,
     );
+}
+
+/// Placement of a fallback subwindow within its containing window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubwindowPlacement {
+    /// The supplied position is the subwindow's top-left corner.
+    Fixed,
+    /// The supplied position is a pointer anchor. Fit the subwindow within the window
+    /// and choose a side with room for it.
+    NearPointer,
 }
 
 /// A unique identifier for a single [`Subwindow`].
@@ -37,6 +52,8 @@ pub struct SubwindowId(pub(crate) NonZeroU64);
 #[derive(Clone, Debug, Default)]
 pub enum SubwindowType {
     /// A simple tooltip showing some text until the mouse moves.
+    ///
+    /// With [`SubwindowPlacement::NearPointer`], the supplied position is the pointer anchor.
     Tooltip(String),
     /// A menu showing the different options of a selector widget.
     Selector {

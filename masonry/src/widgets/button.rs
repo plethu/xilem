@@ -16,7 +16,7 @@ use crate::core::{
     SubwindowType, TextEvent, Update, UpdateCtx, Widget, WidgetId, WidgetMut, WidgetPod,
 };
 use crate::imaging::Painter;
-use crate::kurbo::{Axis, Point, Size, Vec2};
+use crate::kurbo::{Axis, Point, Size};
 use crate::layout::{LayoutSize, LenReq, Length, SizeDef};
 use crate::subwindows::Tooltip;
 use crate::theme;
@@ -265,8 +265,8 @@ impl Widget for Button {
                 let Some(text) = &self.tooltip_text else {
                     return;
                 };
-                let tooltip_widget = Tooltip::with_text(text.clone()).prepare();
-                let pos = Point::new(pos.x, pos.y) + Vec2::new(5., -25.);
+                let tooltip_widget = Tooltip::with_text(text.clone()).near_pointer().prepare();
+                let pos = Point::new(pos.x, pos.y);
                 ctx.create_attached_subwindow(
                     SubwindowType::Tooltip(text.to_string()),
                     tooltip_widget,

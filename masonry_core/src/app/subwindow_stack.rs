@@ -9,7 +9,8 @@ use tracing::{Span, trace_span};
 
 use crate::core::{
     AccessCtx, ChildrenIds, LayoutCtx, MeasureCtx, NewWidget, NoAction, PaintCtx, PropertiesRef,
-    RegisterCtx, SubwindowId, UpdateCtx, Widget, WidgetId, WidgetMut, WidgetPod,
+    RegisterCtx, SubwindowId, SubwindowPlacement, UpdateCtx, Widget, WidgetId, WidgetMut,
+    WidgetPod,
 };
 use crate::imaging::Painter;
 use crate::layout::{LenReq, Length, SizeDef};
@@ -43,6 +44,29 @@ struct SubwindowEntry {
     root: WidgetPod<dyn Widget>,
     /// Position of this subwindow entry in the `SubwindowStack`'s content-box coordinates.
     position: Point,
+    placement: SubwindowPlacement,
+}
+
+const POINTER_GAP: f64 = 12.;
+const EDGE_INSET: f64 = 4.;
+
+fn beside_pointer(anchor: Point, popup: Size, window: Size) -> Point {
+    let right = window.width - EDGE_INSET - popup.width;
+    let bottom = window.height - EDGE_INSET - popup.height;
+    let x = if anchor.x + POINTER_GAP <= right {
+        anchor.x + POINTER_GAP
+    } else {
+        anchor.x - POINTER_GAP - popup.width
+    };
+    let y = if anchor.y - POINTER_GAP - popup.height >= EDGE_INSET {
+        anchor.y - POINTER_GAP - popup.height
+    } else {
+        anchor.y + POINTER_GAP
+    };
+    Point::new(
+        x.clamp(EDGE_INSET.min(right.max(0.)), right.max(0.)),
+        y.clamp(EDGE_INSET.min(bottom.max(0.)), bottom.max(0.)),
+    )
 }
 
 // --- MARK: IMPL SUBWINDOW_STACK
@@ -55,6 +79,7 @@ impl SubwindowStack {
             id: main_subwindow_id,
             root: root.erased().to_pod(),
             position: Point::ZERO,
+            placement: SubwindowPlacement::Fixed,
         };
         Self {
             subwindows: vec![subwindow],
@@ -89,14 +114,19 @@ impl SubwindowStack {
         root: NewWidget<impl Widget + ?Sized>,
         position: Point,
     ) -> SubwindowId {
-        let root = NewWidget {
+        let mut root = NewWidget {
             subwindow_id: Some(id),
             ..root
         };
+        let placement = root
+            .widget
+            .as_subwindow()
+            .map_or(SubwindowPlacement::Fixed, |subwindow| subwindow.placement());
         let subwindow = SubwindowEntry {
             id,
             root: root.erased().to_pod(),
             position,
+            placement,
         };
         this.widget.subwindows.push(subwindow);
         this.ctx.children_changed();
@@ -223,12 +253,22 @@ impl Widget for SubwindowStack {
         for subwindow in &mut self.subwindows[1..] {
             // Other subwindows don't take part in our measurement,
             // so RenderRoot has no idea what they want and instead we control them.
-            // We don't really care if they go outside the bounds of the main subwindow,
-            // so we won't give any FitContent fallback and instead just use MaxContent.
-            // These other subwindows still have access to the window size via context size.
-            let subwindow_size = ctx.compute_size(&mut subwindow.root, SizeDef::MAX, size.into());
+            let auto_size = match subwindow.placement {
+                SubwindowPlacement::Fixed => SizeDef::MAX,
+                SubwindowPlacement::NearPointer => SizeDef::fit(Size::new(
+                    (size.width - 2. * EDGE_INSET).max(0.),
+                    (size.height - 2. * EDGE_INSET).max(0.),
+                )),
+            };
+            let subwindow_size = ctx.compute_size(&mut subwindow.root, auto_size, size.into());
+            let position = match subwindow.placement {
+                SubwindowPlacement::Fixed => subwindow.position,
+                SubwindowPlacement::NearPointer => {
+                    beside_pointer(subwindow.position, subwindow_size, size)
+                }
+            };
             ctx.run_layout(&mut subwindow.root, subwindow_size);
-            ctx.place_child(&mut subwindow.root, subwindow.position);
+            ctx.place_child(&mut subwindow.root, position);
         }
     }
 
