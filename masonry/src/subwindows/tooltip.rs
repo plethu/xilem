@@ -7,11 +7,11 @@ use std::sync::Arc;
 use accesskit::{Node, Role};
 use tracing::{Span, trace_span};
 
+use crate::core::SubwindowPlacement;
 use crate::core::{
     AccessCtx, AccessEvent, ChildrenIds, EventCtx, LayoutCtx, MeasureCtx, NewWidget, NoAction,
-    PaintCtx, PointerButtonEvent, PointerEvent, PointerType, PointerUpdate, PropertiesMut,
-    PropertiesRef, RegisterCtx, Subwindow, SubwindowPlacement, TextEvent, Update, UpdateCtx,
-    Widget, WidgetId, WidgetMut, WidgetPod,
+    PaintCtx, PointerEvent, PropertiesMut, PropertiesRef, RegisterCtx, Subwindow, TextEvent,
+    Update, UpdateCtx, Widget, WidgetId, WidgetMut, WidgetPod,
 };
 use crate::imaging::Painter;
 use crate::kurbo::{Axis, Size};
@@ -35,8 +35,8 @@ impl Tooltip {
         }
     }
 
-    pub(crate) fn near_pointer(mut self) -> Self {
-        self.placement = SubwindowPlacement::NearPointer;
+    pub(crate) fn above_or_below(mut self, creator_size: Size) -> Self {
+        self.placement = SubwindowPlacement::AboveOrBelow(creator_size);
         self
     }
 
@@ -206,17 +206,12 @@ impl Subwindow for Tooltip {
         _props: &mut PropertiesMut<'_>,
         event: &PointerEvent,
     ) {
-        let pointer = match event {
-            PointerEvent::Down(PointerButtonEvent { pointer, .. })
-            | PointerEvent::Up(PointerButtonEvent { pointer, .. })
-            | PointerEvent::Move(PointerUpdate { pointer, .. })
-            | PointerEvent::Leave(pointer)
-            | PointerEvent::Cancel(pointer) => pointer,
-            _ => return,
-        };
         let remove_tooltip = matches!(
-            pointer.pointer_type,
-            PointerType::Mouse | PointerType::Unknown
+            event,
+            PointerEvent::Down(_)
+                | PointerEvent::Up(_)
+                | PointerEvent::Move(_)
+                | PointerEvent::Leave(_)
         );
 
         if remove_tooltip {
@@ -229,153 +224,85 @@ impl Subwindow for Tooltip {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::{PointerId, PointerInfo, PointerState, WidgetTag};
-    use crate::dpi::PhysicalPosition;
-    use crate::kurbo::{Point, Rect};
-    use crate::layout::UnitPoint;
+    use crate::core::WidgetTag;
+    use crate::kurbo::Rect;
+    use crate::layout::{AsUnit, UnitPoint};
     use crate::properties::Dimensions;
     use crate::testing::{TestHarness, assert_render_snapshot};
     use crate::theme::test_property_set;
-    use crate::widgets::{Align, Button, ButtonPress, Flex};
-
-    fn scene(
-        alignment: UnitPoint,
-        tooltip_on_right: bool,
-    ) -> (TestHarness<Align>, WidgetTag<Button>, WidgetTag<Button>) {
-        let hover_tag = WidgetTag::unique();
-        let touch_tag = WidgetTag::unique();
-        let hover = Button::with_text("Hover")
-            .with_tooltip("Mouse help")
-            .prepare()
-            .with_tag(hover_tag);
-        let touch = Button::with_text("Touch here")
-            .prepare()
-            .with_tag(touch_tag);
-        let buttons = if tooltip_on_right {
-            [touch, hover]
-        } else {
-            [hover, touch]
-        };
-        let [first, second] = buttons;
-        let row = Flex::row()
-            .with_fixed(first)
-            .with_fixed(second)
-            .prepare()
-            .with_props(Dimensions::MAX);
-        let root = Align::new(alignment, row).prepare();
-        let harness = TestHarness::create_with_size(test_property_set(), root, (320, 160));
-        (harness, hover_tag, touch_tag)
-    }
+    use crate::widgets::{Align, Button, Flex};
 
     #[test]
     fn tooltip_at_center_and_edges() {
-        for (alignment, on_right, snapshot) in [
+        for (alignment, tooltip_on_right, snapshot) in [
             (UnitPoint::CENTER, false, "tooltip_center"),
             (UnitPoint::TOP_RIGHT, true, "tooltip_top_right"),
             (UnitPoint::BOTTOM_LEFT, false, "tooltip_bottom_left"),
             (UnitPoint::BOTTOM_RIGHT, true, "tooltip_bottom_right"),
         ] {
-            let (mut harness, hover, _) = scene(alignment, on_right);
-            let target = harness.get_widget(hover).ctx().bounding_box();
-            let x = if alignment == UnitPoint::CENTER {
-                target.center().x
-            } else if on_right {
-                target.x1 - 2.
+            let hover_tag = WidgetTag::unique();
+            let other_tag = WidgetTag::unique();
+            let hover = Button::with_text("Hover")
+                .with_tooltip("Mouse help")
+                .prepare()
+                .with_tag(hover_tag);
+            let other = Button::with_text("Touch here")
+                .prepare()
+                .with_tag(other_tag);
+            let [first, second] = if tooltip_on_right {
+                [other, hover]
             } else {
-                target.x0 + 2.
+                [hover, other]
             };
-            let y = if alignment == UnitPoint::TOP_RIGHT {
-                target.y0 + 2.
-            } else {
-                target.y1 - 2.
-            };
-            let anchor = Point::new(x, y);
-            harness.mouse_move(anchor);
+            let row = Flex::row()
+                .with_fixed(first)
+                .with_fixed(second)
+                .prepare()
+                .with_props(Dimensions::MAX);
+            let root = Align::new(alignment, row).prepare();
+            let mut harness = TestHarness::create_with_size(test_property_set(), root, (320, 160));
+
+            let creator = harness.get_widget(hover_tag).ctx().bounding_box();
+            let other = harness.get_widget(other_tag).ctx().bounding_box();
+            harness.mouse_move(creator.center());
+            harness.mouse_move(creator.center() + (1., 1.));
             harness.animate_ms(650);
             let popup = harness
                 .render_root()
                 .get_subwindow_root(1)
                 .ctx()
                 .bounding_box();
+
             assert_eq!(popup.intersect(Rect::new(0., 0., 320., 160.)), popup);
-            assert!(!popup.contains(anchor));
-            if on_right {
-                assert!(popup.x1 < anchor.x);
-            } else {
-                assert!(popup.x0 > anchor.x);
-            }
+            assert!(popup.intersect(other).is_zero_area());
             if alignment == UnitPoint::TOP_RIGHT {
-                assert!(popup.y0 > anchor.y);
+                assert!(popup.y0 > creator.y1);
             } else {
-                assert!(popup.y1 < anchor.y);
+                assert!(popup.y1 < creator.y0);
             }
             assert_render_snapshot!(harness, snapshot);
         }
     }
 
     #[test]
-    fn tooltip_wraps_in_a_narrow_window() {
+    fn tooltip_wraps_above_a_tall_button_in_a_narrow_window() {
+        let tag = WidgetTag::unique();
         let button = Button::with_text("Hover")
             .with_tooltip("A longer tooltip wraps to fit this narrow window")
-            .prepare();
-        let mut harness = TestHarness::create_with_size(test_property_set(), button, (130, 128));
-        harness.mouse_move((128., 126.));
+            .prepare()
+            .with_props(Dimensions::height(52.px()))
+            .with_tag(tag);
+        let root = Align::new(UnitPoint::BOTTOM_RIGHT, button).prepare();
+        let mut harness = TestHarness::create_with_size(test_property_set(), root, (130, 160));
+        let creator = harness.get_widget(tag).ctx().bounding_box();
+        harness.mouse_move(creator.center());
+        harness.mouse_move((creator.x1 - 2., creator.y1 - 2.));
         harness.animate_ms(650);
         let popup = harness.render_root().get_subwindow_root(1);
         let bounds = popup.ctx().bounding_box();
-        assert_eq!(bounds.intersect(Rect::new(0., 0., 130., 128.)), bounds);
+
+        assert_eq!(bounds.intersect(Rect::new(0., 0., 130., 160.)), bounds);
+        assert!(bounds.y1 < creator.y0);
         assert!(popup.children()[0].ctx().border_box().height() > 30.);
-    }
-
-    #[test]
-    fn mouse_tooltip_survives_touch_and_dismisses_on_window_blur() {
-        let (mut harness, hover, touch) = scene(UnitPoint::CENTER, false);
-        let mouse_pos = harness.get_widget(hover).ctx().bounding_box().center();
-        let touch_widget = harness.get_widget(touch);
-        let touch_id = touch_widget.id();
-        let touch_pos = touch_widget.ctx().bounding_box().center();
-        let touch_event = PointerButtonEvent {
-            pointer: PointerInfo {
-                pointer_id: PointerId::new(7),
-                persistent_device_id: None,
-                pointer_type: PointerType::Touch,
-            },
-            button: None,
-            state: PointerState {
-                position: PhysicalPosition::new(touch_pos.x, touch_pos.y),
-                ..Default::default()
-            },
-        };
-
-        harness.mouse_move(mouse_pos);
-        harness.animate_ms(400);
-        harness.process_pointer_event(PointerEvent::Down(touch_event.clone()));
-        assert_eq!(harness.focused_widget_id(), Some(touch_id));
-        harness.animate_ms(250);
-        let tooltip = harness.render_root().get_subwindow_root(1);
-        let tooltip_id = tooltip.id();
-        assert!(tooltip.ctx().bounding_box().x0 < touch_pos.x);
-        harness.process_pointer_event(PointerEvent::Up(touch_event));
-        assert!(harness.try_get_widget_with_id(tooltip_id).is_some());
-        assert_eq!(
-            harness.pop_action::<ButtonPress>(),
-            Some((ButtonPress { button: None }, touch_id))
-        );
-
-        harness.process_text_event(TextEvent::WindowFocusChange(false));
-        assert!(harness.try_get_widget_with_id(tooltip_id).is_none());
-
-        harness.process_text_event(TextEvent::WindowFocusChange(true));
-        harness.mouse_move(mouse_pos);
-        harness.animate_ms(400);
-        harness.process_text_event(TextEvent::WindowFocusChange(false));
-        harness.animate_ms(650);
-        assert!(
-            harness
-                .get_widget(hover)
-                .ctx()
-                .get_attached_subwindow::<Tooltip>()
-                .is_none()
-        );
     }
 }

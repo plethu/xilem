@@ -3,21 +3,11 @@
 
 use std::fmt::Display;
 
-use understory_timing::TimerId;
-
 use crate::core::WidgetId;
-use crate::dpi::LogicalPosition;
 
 pub(crate) enum TimerData {
     WidgetTimer(WidgetId, TimerKey),
-    TooltipHover(WidgetId, LogicalPosition<f64>),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TooltipDwell {
-    Idle,
-    Pending(TimerId),
-    Elapsed(WidgetId),
+    TooltipHover(WidgetId),
 }
 
 /// Identifies a timer within a widget.

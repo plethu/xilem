@@ -16,7 +16,7 @@ use crate::core::{
     SubwindowType, TextEvent, Update, UpdateCtx, Widget, WidgetId, WidgetMut, WidgetPod,
 };
 use crate::imaging::Painter;
-use crate::kurbo::{Axis, Point, Size};
+use crate::kurbo::{Axis, Size};
 use crate::layout::{LayoutSize, LenReq, Length, SizeDef};
 use crate::subwindows::Tooltip;
 use crate::theme;
@@ -261,16 +261,18 @@ impl Widget for Button {
 
     fn update(&mut self, ctx: &mut UpdateCtx<'_>, _props: &mut PropertiesMut<'_>, event: &Update) {
         match event {
-            Update::TooltipRequested(pos) => {
+            Update::TooltipRequested(_) => {
                 let Some(text) = &self.tooltip_text else {
                     return;
                 };
-                let tooltip_widget = Tooltip::with_text(text.clone()).near_pointer().prepare();
-                let pos = Point::new(pos.x, pos.y);
+                let creator = ctx.window_transform().transform_rect_bbox(ctx.border_box());
+                let tooltip_widget = Tooltip::with_text(text.clone())
+                    .above_or_below(creator.size())
+                    .prepare();
                 ctx.create_attached_subwindow(
                     SubwindowType::Tooltip(text.to_string()),
                     tooltip_widget,
-                    pos,
+                    creator.origin(),
                 );
             }
             Update::FocusChanged(false)

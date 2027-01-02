@@ -27,9 +27,9 @@ use crate::core::{
     AccessCtx, AccessEvent, BrushIndex, CursorIcon, DefaultProperties, DirectionUse, ErasedAction,
     FromDynWidget, Handled, Ime, ImePurpose, KeyboardEvent, NewWidget, PointerEvent, PropertiesRef,
     PropertyArena, PropertyStack, PropertyStackId, QueryCtx, ResizeDirection, SubwindowId,
-    SubwindowType, TextEvent, TimerData, TimerKey, TooltipDwell, Widget, WidgetArena,
-    WidgetArenaNode, WidgetId, WidgetMut, WidgetPod, WidgetRef, WidgetState, WidgetTag,
-    WidgetTagInner, WindowEvent, subtree_covers,
+    SubwindowType, TextEvent, TimerData, TimerKey, Widget, WidgetArena, WidgetArenaNode, WidgetId,
+    WidgetMut, WidgetPod, WidgetRef, WidgetState, WidgetTag, WidgetTagInner, WindowEvent,
+    subtree_covers,
 };
 use crate::imaging::record::Scene;
 use crate::passes::accessibility::run_accessibility_pass;
@@ -228,12 +228,15 @@ pub(crate) struct RenderRootState {
     /// Current queue ID for each widget's pending timer keys.
     pub(crate) timer_ids: HashMap<WidgetId, SmallVec<[(TimerKey, TimerId); 1]>>,
 
+    /// Queue ID for the timer that fires for tooltip events.
+    pub(crate) tooltip_timer_id: Option<TimerId>,
+
     // TODO - Add getter for this value?
     /// Delay between hovering on a tooltip and the tooltip showing up.
     pub(crate) tooltip_delay: Duration,
 
-    /// Tooltip dwell for the mouse.
-    pub(crate) tooltip_dwell: TooltipDwell,
+    /// Don't start another tooltip timer until this is set to false.
+    pub(crate) tooltip_already_fired: bool,
 
     /// Origin for the nanosecond ticks stored in the timer queue.
     pub(crate) timer_origin: Instant,
@@ -520,8 +523,9 @@ impl RenderRoot {
                 widget_child_access_nodes: HashMap::new(),
                 timers: TimerQueue::new(),
                 timer_ids: HashMap::new(),
+                tooltip_timer_id: None,
                 tooltip_delay: Duration::from_millis(600),
-                tooltip_dwell: TooltipDwell::Idle,
+                tooltip_already_fired: false,
                 timer_origin: timer_clock(),
                 timer_clock: Box::new(timer_clock),
                 scale_factor,
@@ -1769,19 +1773,11 @@ impl RenderRootState {
         Some(id)
     }
 
-    pub(crate) fn cancel_tooltip_dwell(&mut self) {
-        if let TooltipDwell::Pending(id) =
-            std::mem::replace(&mut self.tooltip_dwell, TooltipDwell::Idle)
-        {
-            self.timers.cancel(id);
-        }
-    }
-
     pub(crate) fn remove_widget_timers(&mut self, target: WidgetId) {
         if self.timer_ids.remove(&target).is_some() {
             self.timers.retain_pending(|timer| match timer.target() {
                 TimerData::WidgetTimer(widget_id, _) => *widget_id != target,
-                TimerData::TooltipHover(..) => true,
+                TimerData::TooltipHover(_) => true,
             });
         }
     }

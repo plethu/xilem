@@ -5,6 +5,8 @@ use std::fmt::Display;
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use kurbo::Size;
+
 use crate::core::{EventCtx, PointerEvent, PropertiesMut, Widget};
 
 // TODO - Add NewSubwindow type
@@ -32,13 +34,14 @@ pub trait Subwindow: Widget {
 }
 
 /// Placement of a fallback subwindow within its containing window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SubwindowPlacement {
     /// The supplied position is the subwindow's top-left corner.
     Fixed,
-    /// The supplied position is a pointer anchor. Fit the subwindow within the window
-    /// and choose a side with room for it.
-    NearPointer,
+    /// The supplied position and size give the creator's bounds in window coordinates.
+    /// Fit the subwindow within the window, preferring to place it above the creator
+    /// and falling back to below when needed.
+    AboveOrBelow(Size),
 }
 
 /// A unique identifier for a single [`Subwindow`].
@@ -53,7 +56,7 @@ pub struct SubwindowId(pub(crate) NonZeroU64);
 pub enum SubwindowType {
     /// A simple tooltip showing some text until the mouse moves.
     ///
-    /// With [`SubwindowPlacement::NearPointer`], the supplied position is the pointer anchor.
+    /// With [`SubwindowPlacement::AboveOrBelow`], the supplied position is the creator's origin.
     Tooltip(String),
     /// A menu showing the different options of a selector widget.
     Selector {

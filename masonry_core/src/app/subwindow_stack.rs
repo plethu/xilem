@@ -4,7 +4,7 @@
 use std::any::TypeId;
 
 use accesskit::{Node, Role};
-use kurbo::{Axis, Point, Size};
+use kurbo::{Axis, Point, Rect, Size};
 use tracing::{Span, trace_span};
 
 use crate::core::{
@@ -47,25 +47,25 @@ struct SubwindowEntry {
     placement: SubwindowPlacement,
 }
 
-const POINTER_GAP: f64 = 12.;
+const CREATOR_GAP: f64 = 6.;
 const EDGE_INSET: f64 = 4.;
 
-fn beside_pointer(anchor: Point, popup: Size, window: Size) -> Point {
-    let right = window.width - EDGE_INSET - popup.width;
-    let bottom = window.height - EDGE_INSET - popup.height;
-    let x = if anchor.x + POINTER_GAP <= right {
-        anchor.x + POINTER_GAP
+fn above_or_below(creator: Rect, popup: Size, window: Size) -> Point {
+    let above = creator.y0 - CREATOR_GAP - EDGE_INSET;
+    let below = window.height - EDGE_INSET - creator.y1 - CREATOR_GAP;
+    let y = if above >= popup.height || above >= below {
+        creator.y0 - CREATOR_GAP - popup.height
     } else {
-        anchor.x - POINTER_GAP - popup.width
+        creator.y1 + CREATOR_GAP
     };
-    let y = if anchor.y - POINTER_GAP - popup.height >= EDGE_INSET {
-        anchor.y - POINTER_GAP - popup.height
-    } else {
-        anchor.y + POINTER_GAP
+    let x = creator.center().x - popup.width / 2.;
+    let clamp = |origin: f64, popup_length: f64, window_length: f64| {
+        let max = (window_length - popup_length - EDGE_INSET).max(0.);
+        origin.clamp(EDGE_INSET.min(max), max)
     };
     Point::new(
-        x.clamp(EDGE_INSET.min(right.max(0.)), right.max(0.)),
-        y.clamp(EDGE_INSET.min(bottom.max(0.)), bottom.max(0.)),
+        clamp(x, popup.width, window.width),
+        clamp(y, popup.height, window.height),
     )
 }
 
@@ -255,7 +255,7 @@ impl Widget for SubwindowStack {
             // so RenderRoot has no idea what they want and instead we control them.
             let auto_size = match subwindow.placement {
                 SubwindowPlacement::Fixed => SizeDef::MAX,
-                SubwindowPlacement::NearPointer => SizeDef::fit(Size::new(
+                SubwindowPlacement::AboveOrBelow(_) => SizeDef::fit(Size::new(
                     (size.width - 2. * EDGE_INSET).max(0.),
                     (size.height - 2. * EDGE_INSET).max(0.),
                 )),
@@ -263,9 +263,11 @@ impl Widget for SubwindowStack {
             let subwindow_size = ctx.compute_size(&mut subwindow.root, auto_size, size.into());
             let position = match subwindow.placement {
                 SubwindowPlacement::Fixed => subwindow.position,
-                SubwindowPlacement::NearPointer => {
-                    beside_pointer(subwindow.position, subwindow_size, size)
-                }
+                SubwindowPlacement::AboveOrBelow(creator_size) => above_or_below(
+                    Rect::from_origin_size(subwindow.position, creator_size),
+                    subwindow_size,
+                    size,
+                ),
             };
             ctx.run_layout(&mut subwindow.root, subwindow_size);
             ctx.place_child(&mut subwindow.root, position);

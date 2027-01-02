@@ -1437,6 +1437,14 @@ pub(crate) fn run_update_pointer_pass(root: &mut RenderRoot) {
             ctx.widget_state.needs_update_props = true;
             widget.update(ctx, props, &Update::HoveredChanged(true));
         });
+
+        // If the previously hovered widget is no longer under our pointer,
+        // we cancel its tooltip.
+        if let Some(id) = root.global_state.tooltip_timer_id {
+            root.global_state.tooltip_timer_id = None;
+            root.global_state.timers.cancel(id);
+        }
+        root.global_state.tooltip_already_fired = false;
     }
 
     // -- UPDATE CURSOR ICON --
