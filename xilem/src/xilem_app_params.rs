@@ -1,6 +1,7 @@
 // Copyright 2025 the Xilem Authors
 // SPDX-License-Identifier: Apache-2.0
 
+use std::collections::VecDeque;
 use std::iter::Once;
 use std::sync::Arc;
 
@@ -9,10 +10,11 @@ use masonry::peniko::{Blob, Color};
 use masonry::theme::BACKGROUND_COLOR;
 use masonry_winit::{DriverCtx, MasonryAppParams, WgpuContext, WindowId};
 use tokio::runtime::Runtime as TokioRuntime;
+use xilem_masonry::GlobalMessage;
 
 use crate::window_options::WindowCallbacks;
-use crate::xilem_app::{StartCallback, WgpuReadyCallback};
-use crate::{WidgetView, WindowOptions, WindowView};
+use crate::xilem_app::{GlobalCallback, StartCallback, WgpuReadyCallback};
+use crate::{BackgroundCtx, WidgetView, WindowOptions, WindowView};
 
 /// Parameters for making a Xilem app.
 #[must_use]
@@ -26,6 +28,7 @@ pub struct XilemAppParams<State, Logic> {
     // Callback invoked once on startup, after windows creation.
     pub(crate) on_start: Option<Box<StartCallback>>,
     pub(crate) on_wgpu_ready: Option<Box<WgpuReadyCallback>>,
+    pub(crate) global_callback: Option<Box<GlobalCallback<State>>>,
 }
 
 impl<State> XilemAppParams<State, Box<dyn FnMut(&mut State) -> Once<WindowView<State>>>> {
@@ -111,6 +114,7 @@ where
             masonry: MasonryAppParams::default(),
             on_start: None,
             on_wgpu_ready: None,
+            global_callback: None,
         }
     }
 
@@ -162,6 +166,23 @@ where
         callback: impl FnOnce(Vec<WindowId>, &mut DriverCtx<'_>) + 'static,
     ) -> Self {
         self.on_start = Some(Box::new(callback));
+        self
+    }
+
+    /// Registers a callback for requests from the app's windows.
+    ///
+    /// It runs after routed actions and task messages, and delivers events from
+    /// window creation, rebuild, and close. An explicit background wake invokes
+    /// it before rebuilding app logic, even if the queue is empty.
+    ///
+    /// If the callback changes state outside a background wake, call
+    /// `ctx.proxy().wake()` after the change to schedule a rebuild. Wake only when
+    /// state changes to avoid repeatedly scheduling callbacks on an empty queue.
+    pub fn with_global_callback(
+        mut self,
+        callback: impl FnMut(&mut BackgroundCtx<'_>, VecDeque<GlobalMessage>, &mut State) + 'static,
+    ) -> Self {
+        self.global_callback = Some(Box::new(callback));
         self
     }
 }

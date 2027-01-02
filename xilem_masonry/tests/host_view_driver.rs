@@ -24,8 +24,8 @@ use tokio::runtime::{Builder, Runtime};
 use tokio::sync::oneshot;
 use xilem_masonry::core::views::fork;
 use xilem_masonry::core::{MessageProxy, ProxyError};
-use xilem_masonry::views::{button, flex_col, label, task, text_input, virtual_scroll};
-use xilem_masonry::{DriveResult, ViewDriver, WidgetView};
+use xilem_masonry::views::{button, flex_col, label, request, task, text_input, virtual_scroll};
+use xilem_masonry::{DriveResult, GlobalMessage, Symbol, ViewDriver, WidgetView};
 
 type ActionQueue = RefCell<VecDeque<(ErasedAction, WidgetId)>>;
 
@@ -94,6 +94,96 @@ fn click(root: &mut RenderRoot, id: WidgetId) {
 
 fn commit_text(root: &mut RenderRoot, text: &str) {
     root.handle_text_event(TextEvent::Ime(Ime::Commit(text.into())));
+}
+
+const DATA_REQUEST: Symbol<u8> = Symbol::new("host-data-request");
+
+#[derive(Debug, PartialEq, Eq)]
+enum RequestEvent {
+    New(u8),
+    Canceled(u8),
+}
+
+fn request_events(events: VecDeque<GlobalMessage>) -> Vec<RequestEvent> {
+    events
+        .into_iter()
+        .map(|event| match event {
+            GlobalMessage::NewRequest(mut key) => {
+                RequestEvent::New(DATA_REQUEST.try_take(&mut key).unwrap())
+            }
+            GlobalMessage::RequestCanceled(mut key) => {
+                RequestEvent::Canceled(DATA_REQUEST.try_take(&mut key).unwrap())
+            }
+            event => panic!("unexpected global event {event:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn request_events_are_available_after_mount_settle_and_teardown() {
+    let (mut driver, widget) = ViewDriver::mount(
+        1_u8,
+        |key| {
+            fork(
+                button(label("Next"), |key: &mut u8| *key += 1),
+                request(DATA_REQUEST, *key),
+            )
+        },
+        runtime(),
+        || {},
+    );
+    assert_eq!(request_events(driver.take_events()), [RequestEvent::New(1)]);
+    assert!(driver.take_events().is_empty());
+
+    let (mut root, signals) = render_root(widget);
+    let id = content(&root).id();
+    click(&mut root, id);
+    assert_eq!(settle(&mut driver, &mut root, &signals, 8).delivered, 1);
+    assert_eq!(
+        request_events(driver.take_events()),
+        [RequestEvent::Canceled(1), RequestEvent::New(2)],
+    );
+    assert_eq!(
+        request_events(driver.teardown_with_events(&mut root)),
+        [RequestEvent::Canceled(2)],
+    );
+}
+
+#[test]
+fn duplicate_requests_cancel_only_when_the_last_view_is_removed() {
+    let (mut driver, widget) = ViewDriver::mount(
+        2_usize,
+        |count| {
+            fork(
+                label("Data"),
+                (0..*count)
+                    .map(|_| request(DATA_REQUEST, 7))
+                    .collect::<Vec<_>>(),
+            )
+        },
+        runtime(),
+        || {},
+    );
+    let (mut root, _) = render_root(widget);
+    assert_eq!(request_events(driver.take_events()), [RequestEvent::New(7)]);
+
+    *driver.state_mut() = 1;
+    driver.rebuild(&mut root);
+    assert!(driver.take_events().is_empty());
+
+    *driver.state_mut() = 0;
+    driver.rebuild(&mut root);
+    assert_eq!(
+        request_events(driver.take_events()),
+        [RequestEvent::Canceled(7)],
+    );
+
+    *driver.state_mut() = 2;
+    driver.rebuild(&mut root);
+    assert_eq!(
+        request_events(driver.teardown_with_events(&mut root)),
+        [RequestEvent::New(7), RequestEvent::Canceled(7)],
+    );
 }
 
 #[test]
