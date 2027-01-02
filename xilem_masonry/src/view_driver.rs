@@ -13,7 +13,7 @@ use masonry::core::{ErasedAction, NewWidget, WidgetId};
 use masonry::widgets::Passthrough;
 
 use crate::core::{MessageResult, ProxyError, RawProxy, SendMessage, ViewId};
-use crate::{MasonryRoot, MountedView, ViewCtx, WidgetView};
+use crate::{GlobalMessage, MasonryRoot, MountedView, ViewCtx, WidgetView};
 
 /// Work done by a call to [`ViewDriver::settle`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -33,7 +33,8 @@ pub struct DriveResult {
 /// input dispatch, focus, timers, and redraw.
 ///
 /// Use the same render root for the lifetime of the driver. Call [`Self::teardown`] before
-/// discarding that root to run the view's teardown hooks.
+/// discarding that root to run the view's teardown hooks. Hosts that process requests
+/// can use [`Self::take_events`] and [`Self::teardown_with_events`].
 ///
 /// ```
 /// use std::{cell::RefCell, collections::VecDeque, num::NonZeroUsize, rc::Rc, sync::Arc};
@@ -181,7 +182,8 @@ where
     ///
     /// The host should discard the render root after this call. Pending messages are
     /// dropped and subsequent proxy sends return [`ProxyError::DriverFinished`].
-    /// Dropping the driver also closes the queue.
+    /// Dropping the driver also closes the queue. To collect pending global events,
+    /// including teardown cancellations, use [`Self::teardown_with_events`].
     pub fn teardown(mut self, root: &mut RenderRoot) {
         self.teardown_view(root);
     }
@@ -257,6 +259,20 @@ where
 }
 
 impl<State: 'static, Logic> ViewDriver<State, Logic> {
+    /// Takes the view's pending global events in order, including requests from mount.
+    ///
+    /// Call after mounting, rebuilding, or settling to handle requests and cancellations.
+    pub fn take_events(&mut self) -> VecDeque<GlobalMessage> {
+        self.mounted.take_events()
+    }
+
+    /// Tears down the view like [`Self::teardown`] and returns the pending events,
+    /// including request cancellations from teardown.
+    pub fn teardown_with_events(mut self, root: &mut RenderRoot) -> VecDeque<GlobalMessage> {
+        self.teardown_view(root);
+        self.take_events()
+    }
+
     pub(crate) fn teardown_view(&mut self, root: &mut RenderRoot) {
         self.inbox.close();
         self.mounted.teardown(root);

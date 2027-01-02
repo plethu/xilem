@@ -1,7 +1,7 @@
 // Copyright 2024 the Xilem Authors
 // SPDX-License-Identifier: Apache-2.0
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Debug;
 use std::sync::Arc;
 
@@ -16,12 +16,12 @@ use masonry_winit::{
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use winit::error::EventLoopError;
 use winit::event_loop::{EventLoopClosed, EventLoopProxy};
-use xilem_masonry::MountedView;
+use xilem_masonry::{GlobalMessage, MountedView};
 
 use crate::core::{MessageResult, SendMessage, ViewId};
-use crate::proxy::{ProxyFn, WindowProxy};
+use crate::proxy::{BackgroundProxy, ProxyFn, WindowProxy};
 use crate::window_view::WindowView;
-use crate::{ViewCtx, XilemAppParams};
+use crate::{BackgroundCtx, ViewCtx, XilemAppParams};
 
 /// The composition root of Xilem's Masonry backend.
 ///
@@ -39,6 +39,8 @@ pub struct XilemApp<State: 'static, Logic> {
     // Optional callback invoked once on startup, after windows creation.
     start_callback: Option<Box<StartCallback>>,
     wgpu_ready_callback: Option<Box<WgpuReadyCallback>>,
+    global_callback: Option<Box<GlobalCallback<State>>>,
+    closed_window_events: VecDeque<GlobalMessage>,
 }
 
 /// The type used to send a message for async events.
@@ -52,6 +54,9 @@ pub(crate) struct AsyncAction(
 pub(crate) type WgpuReadyCallback = dyn FnMut(&WgpuContext<'_>);
 
 pub(crate) type StartCallback = dyn FnOnce(Vec<WindowId>, &mut DriverCtx<'_>);
+
+pub(crate) type GlobalCallback<State> =
+    dyn FnMut(&mut BackgroundCtx<'_>, VecDeque<GlobalMessage>, &mut State);
 
 impl<State, Logic, WindowIter> XilemApp<State, Logic>
 where
@@ -107,9 +112,17 @@ where
                 default_base_color: params.default_base_color,
                 start_callback: params.on_start,
                 wgpu_ready_callback: params.on_wgpu_ready,
+                global_callback: params.global_callback,
+                closed_window_events: VecDeque::new(),
             };
-            let windows: Vec<_> = (driver.logic)(&mut driver.state)
-                .map(|view| driver.build_window(view))
+            let windows = (driver.logic)(&mut driver.state)
+                .filter_map(|view| {
+                    if driver.windows.contains_key(&view.id) {
+                        warn_duplicate_window(view.id);
+                        return None;
+                    }
+                    Some(driver.build_window(view))
+                })
                 .collect();
             (driver, windows, params.masonry)
         }
@@ -148,11 +161,9 @@ where
     }
 
     fn close_window(&mut self, window_id: WindowId, ctx: &mut DriverCtx<'_>) {
-        self.windows
-            .get_mut(&window_id)
-            .unwrap()
-            .teardown(ctx.window(window_id));
-        self.windows.remove(&window_id);
+        let mut window = self.windows.remove(&window_id).unwrap();
+        window.teardown(ctx.window(window_id));
+        self.closed_window_events.append(&mut window.take_events());
         ctx.close_window(window_id);
     }
 
@@ -160,10 +171,7 @@ where
         let mut returned_ids = HashSet::new();
         for next_view in (self.logic)(&mut self.state) {
             if !returned_ids.insert(next_view.id) {
-                tracing::error!(
-                    window_id = next_view.id.trace(),
-                    "logic function returned two windows with the same id, ignoring the duplicate"
-                );
+                warn_duplicate_window(next_view.id);
                 continue;
             }
 
@@ -221,6 +229,35 @@ where
             }
         };
     }
+
+    fn take_events(&mut self) -> VecDeque<GlobalMessage> {
+        let mut queue = std::mem::take(&mut self.closed_window_events);
+        for window in self.windows.values_mut() {
+            queue.append(&mut window.take_events());
+        }
+        queue
+    }
+
+    fn process_global_queue(&mut self) {
+        let queue = self.take_events();
+        self.deliver_events(queue);
+    }
+
+    fn deliver_pending_events(&mut self) {
+        let queue = self.take_events();
+        if !queue.is_empty() {
+            self.deliver_events(queue);
+        }
+    }
+
+    fn deliver_events(&mut self, queue: VecDeque<GlobalMessage>) {
+        if let Some(global_callback) = &mut self.global_callback {
+            let proxy = BackgroundProxy {
+                waker: self.wake_up_proxy.clone(),
+            };
+            global_callback(&mut BackgroundCtx::new(&proxy), queue, &mut self.state);
+        }
+    }
 }
 
 impl<State, Logic, WindowIter> AppDriver for XilemApp<State, Logic>
@@ -250,6 +287,7 @@ where
             &mut self.state,
         ) {
             self.handle_message_result(window_id, masonry_ctx, result);
+            self.process_global_queue();
         }
     }
 
@@ -272,7 +310,13 @@ where
                 &mut self.state,
             );
             self.handle_message_result(window_id, masonry_ctx, message_result);
+            self.process_global_queue();
         }
+
+        // A background wake may have no routed message but still change app state.
+        self.process_global_queue();
+        self.run_logic(masonry_ctx);
+        self.deliver_pending_events();
     }
 
     fn on_wgpu_ready(&mut self, wgpu: &WgpuContext<'_>) {
@@ -286,17 +330,33 @@ where
         if let Some(cb) = self.start_callback.take() {
             cb(window_ids, ctx);
         }
+        self.deliver_pending_events();
     }
 
     fn on_close_window_requested(&mut self, window_id: WindowId, ctx: &mut DriverCtx<'_>) {
-        let view = self.windows.get(&window_id).unwrap().view();
+        let Some(window) = self.windows.get(&window_id) else {
+            return;
+        };
+        let view = window.view();
         let should_exit = view.exit_on_close;
         view.on_close(&mut self.state);
         self.run_logic(ctx);
 
         if should_exit {
-            // TODO: we should probably call teardown for all windows before exiting => introduce AppDriver::on_exit
+            let remaining: Vec<_> = self.windows.keys().copied().collect();
+            for window_id in remaining {
+                self.close_window(window_id, ctx);
+            }
             ctx.exit();
         }
+
+        self.deliver_pending_events();
     }
+}
+
+fn warn_duplicate_window(id: WindowId) {
+    tracing::error!(
+        window_id = id.trace(),
+        "logic function returned two windows with the same id, ignoring the duplicate"
+    );
 }

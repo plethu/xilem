@@ -1,10 +1,12 @@
 // Copyright 2026 the Xilem Authors
 // SPDX-License-Identifier: Apache-2.0
 
+use std::collections::VecDeque;
+
 use masonry::core::{ErasedAction, WidgetId};
 
-use crate::ViewCtx;
 use crate::core::{DynMessage, MessageCtx, MessageResult, Mut, View, ViewId, ViewPathTracker};
+use crate::{GlobalMessage, ViewCtx};
 
 /// The retained view and routing state shared by the Masonry drivers.
 #[doc(hidden)]
@@ -66,6 +68,11 @@ where
     pub fn teardown(&mut self, element: Mut<'_, V::Element>) {
         self.view
             .teardown(&mut self.view_state, &mut self.ctx, element);
+    }
+
+    /// Takes pending global events in the order this view produced them.
+    pub fn take_events(&mut self) -> VecDeque<GlobalMessage> {
+        self.ctx.take_events()
     }
 
     pub fn dispatch_action(

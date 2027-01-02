@@ -42,9 +42,12 @@ pub mod views;
 mod one_of;
 
 mod any_view;
+mod global_message;
+mod internals;
 mod masonry_root;
 mod mounted_view;
 mod pod;
+mod symbol;
 mod view_ctx;
 mod view_driver;
 mod widget_view;
@@ -53,10 +56,12 @@ mod widget_view;
 mod test_util;
 
 pub use any_view::*;
+pub use global_message::*;
 pub use masonry_root::*;
 #[doc(hidden)]
 pub use mounted_view::MountedView;
 pub use pod::*;
+pub use symbol::*;
 pub use view_ctx::*;
 pub use view_driver::{DriveResult, ViewDriver};
 pub use widget_view::*;
