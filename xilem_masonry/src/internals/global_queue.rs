@@ -3,10 +3,9 @@
 
 use std::collections::VecDeque;
 
-use xilem_core::DynMessage;
 use xilem_core::anymore::AnyDebug;
 
-use crate::GlobalMessage;
+use crate::{GlobalMessage, Symbol};
 
 #[derive(Debug, Default)]
 pub(crate) struct GlobalQueue {
@@ -18,13 +17,13 @@ impl GlobalQueue {
         Self::default()
     }
 
-    pub(crate) fn push_new_request<Req: AnyDebug>(&mut self, req: Req) {
+    pub(crate) fn push_new_request<Req: AnyDebug>(&mut self, symbol: Symbol<Req>, req: Req) {
         self.queue
-            .push_back(GlobalMessage::NewRequest(DynMessage(Box::new(req))));
+            .push_back(GlobalMessage::NewRequest(symbol.message(req)));
     }
 
-    pub(crate) fn push_request_canceled<Req: AnyDebug>(&mut self, req: Req) {
+    pub(crate) fn push_request_canceled<Req: AnyDebug>(&mut self, symbol: Symbol<Req>, req: Req) {
         self.queue
-            .push_back(GlobalMessage::RequestCanceled(DynMessage(Box::new(req))));
+            .push_back(GlobalMessage::RequestCanceled(symbol.message(req)));
     }
 }

@@ -5,9 +5,7 @@ use std::marker::PhantomData;
 
 use xilem_core::{DynMessage, anymore::AnyDebug};
 
-/// The identity of a [`Selector`].
-///
-/// [`Selector`]: struct.Selector.html
+/// The identity of a [`Symbol`].
 pub(crate) type SymbolId = &'static str;
 
 /// A stateless marker meant to represent a specific type.
@@ -47,17 +45,36 @@ impl<T> Symbol<T> {
         self.0
     }
 
-    /// Helper function for downcasting a [`DynMessage`].
+    pub(crate) fn message(self, value: T) -> DynMessage
+    where
+        T: AnyDebug,
+    {
+        DynMessage(Box::new(SymbolMessage {
+            symbol: self.id(),
+            value: Some(value),
+        }))
+    }
+
+    /// Takes the value from a message sent with this symbol.
     ///
-    /// If the message is of type `T`, takes its value and replaces it with `Default::default()`,
-    /// and returns the value.
-    /// Else returns `None`.
+    /// Returns `None` if the symbol differs or the value has already been taken.
     pub fn try_take(self, message: &mut DynMessage) -> Option<T>
     where
-        T: Default + AnyDebug,
+        T: AnyDebug,
     {
-        Some(std::mem::take(message.0.downcast_mut()?))
+        let message = message.0.downcast_mut::<SymbolMessage<T>>()?;
+        if self.id() == message.symbol {
+            message.value.take()
+        } else {
+            None
+        }
     }
+}
+
+#[derive(Debug)]
+struct SymbolMessage<T> {
+    symbol: SymbolId,
+    value: Option<T>,
 }
 
 impl<T> std::fmt::Debug for Symbol<T> {
