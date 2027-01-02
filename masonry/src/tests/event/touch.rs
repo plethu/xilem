@@ -481,6 +481,52 @@ fn touch_does_not_disarm_the_focused_selector_item() {
 }
 
 #[test]
+fn touching_another_selector_item_disarms_enter() {
+    let tag = WidgetTag::unique();
+    let selector = Selector::new(vec!["Alpha".into(), "Beta".into()])
+        .prepare()
+        .with_tag(tag);
+    let mut harness = TestHarness::create_with_size(test_property_set(), selector, (240, 200));
+    let selector_id = harness.get_widget(tag).id();
+    harness.focus_on(tag);
+    harness.process_text_event(TextEvent::key_down(Key::Named(NamedKey::ArrowDown)));
+    harness.process_text_event(TextEvent::key_down(Key::Named(NamedKey::End)));
+    let (alpha, beta, beta_id) = {
+        let menu = harness.render_root().get_subwindow_root(1);
+        let items = menu.children();
+        (
+            items[0].ctx().bounding_box().center(),
+            items[1].ctx().bounding_box().center(),
+            items[1].id(),
+        )
+    };
+    assert_eq!(harness.focused_widget_id(), Some(beta_id));
+
+    let enter = Key::Named(NamedKey::Enter);
+    harness.process_text_event(TextEvent::key_down(enter.clone()));
+    let first = TouchContact::new(7);
+    let second = TouchContact::new(8);
+    harness.process_pointer_event(first.down(beta));
+    harness.process_pointer_event(second.down(alpha));
+    harness.process_text_event(TextEvent::key_up(enter));
+    assert_eq!(harness.pop_action::<SelectionChanged>(), None);
+
+    harness.process_pointer_event(second.up(alpha));
+    assert_eq!(
+        harness.pop_action::<SelectionChanged>(),
+        Some((
+            SelectionChanged {
+                selected_content: "Alpha".into(),
+                index: 0,
+            },
+            selector_id
+        ))
+    );
+    harness.process_pointer_event(first.up(beta));
+    assert_eq!(harness.pop_action::<SelectionChanged>(), None);
+}
+
+#[test]
 fn shown_mouse_tooltip_survives_touch_and_dismisses_on_blur() {
     let tag = WidgetTag::unique();
     let button = Button::with_text("Hover")
