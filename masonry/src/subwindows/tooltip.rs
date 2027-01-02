@@ -52,6 +52,7 @@ impl Tooltip {
     pub fn with_text(text: impl Into<Arc<str>>) -> Self {
         Self::new(
             Label::new(text)
+                .fit_height()
                 .prepare()
                 .with_props(LineBreaking::WordWrap),
         )
@@ -143,13 +144,24 @@ impl Widget for Tooltip {
         size: Size,
     ) -> Option<(f64, f64)> {
         let child_size = ctx.compute_size(&mut self.child, SizeDef::fit(size), size.into());
+        let child_size = match self.placement {
+            SubwindowPlacement::AboveOrBelow(_) => child_size.min(size),
+            SubwindowPlacement::Fixed => child_size,
+        };
         let child_origin = ((size - child_size).to_vec2() * 0.5).to_point();
         Some(ctx.derived_baselines(&mut self.child, child_size, child_origin))
     }
 
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, _props: &PropertiesRef<'_>, size: Size) {
         let child_size = ctx.compute_size(&mut self.child, SizeDef::fit(size), size.into());
+        let child_size = match self.placement {
+            SubwindowPlacement::AboveOrBelow(_) => child_size.min(size),
+            SubwindowPlacement::Fixed => child_size,
+        };
         ctx.run_layout(&mut self.child, child_size);
+        if matches!(self.placement, SubwindowPlacement::AboveOrBelow(_)) {
+            ctx.set_clip_path(size.to_rect());
+        }
 
         let child_origin = ((size - child_size).to_vec2() * 0.5).to_point();
         ctx.place_child(&mut self.child, child_origin);
@@ -224,7 +236,10 @@ impl Subwindow for Tooltip {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::WidgetTag;
+    use accesskit::{NodeId, TreeId};
+
+    use crate::core::{WidgetTag, WindowEvent};
+    use crate::dpi::PhysicalSize;
     use crate::kurbo::Rect;
     use crate::layout::{AsUnit, UnitPoint};
     use crate::properties::Dimensions;
@@ -304,5 +319,84 @@ mod tests {
         assert_eq!(bounds.intersect(Rect::new(0., 0., 130., 160.)), bounds);
         assert!(bounds.y1 < creator.y0);
         assert!(popup.children()[0].ctx().border_box().height() > 30.);
+    }
+
+    #[test]
+    fn resize_dismisses_the_tooltip_before_its_creator_moves_under_it() {
+        let tag = WidgetTag::unique();
+        let button = Button::with_text("Hover")
+            .with_tooltip("Mouse help")
+            .prepare()
+            .with_tag(tag);
+        let root = Align::new(UnitPoint::BOTTOM_RIGHT, button).prepare();
+        let mut harness = TestHarness::create_with_size(test_property_set(), root, (320, 160));
+        let old_creator = harness.get_widget(tag).ctx().bounding_box();
+        harness.mouse_move(old_creator.center());
+        harness.mouse_move(old_creator.center() + (1., 1.));
+        harness.animate_ms(650);
+        let popup = harness.render_root().get_subwindow_root(1);
+        let old_popup = popup.ctx().bounding_box();
+        let popup_id = popup.id();
+
+        harness.process_window_event(WindowEvent::Resize(PhysicalSize::new(320, 135)));
+        let creator = harness.get_widget(tag).ctx().bounding_box();
+        assert!(creator.y0 < old_creator.y0);
+        assert!(!creator.intersect(old_popup).is_zero_area());
+        assert!(harness.try_get_widget_with_id(popup_id).is_none());
+        assert_render_snapshot!(harness, "tooltip_resize_dismissed");
+
+        harness.mouse_move(creator.center());
+        harness.mouse_move(creator.center() + (1., 1.));
+        harness.animate_ms(650);
+        let popup = harness
+            .render_root()
+            .get_subwindow_root(1)
+            .ctx()
+            .bounding_box();
+        assert!(popup.y1 < creator.y0);
+        assert_render_snapshot!(harness, "tooltip_resize_reopened");
+    }
+
+    #[test]
+    fn long_tooltip_fits_a_short_window_and_keeps_its_accessible_text() {
+        const HELP: &str = "Changes are saved automatically to this device. Open Settings to choose             where backups are stored and how long previous versions are kept.";
+        let tag = WidgetTag::unique();
+        let button = Button::with_text("Hover")
+            .with_tooltip(HELP)
+            .prepare()
+            .with_tag(tag);
+        let root = Align::new(UnitPoint::BOTTOM_RIGHT, button).prepare();
+        let mut harness = TestHarness::create_with_size(test_property_set(), root, (190, 90));
+        let creator = harness.get_widget(tag).ctx().bounding_box();
+        harness.mouse_move(creator.center());
+        harness.mouse_move(creator.center() + (1., 1.));
+        harness.animate_ms(650);
+
+        let popup = harness.render_root().get_subwindow_root(1);
+        let bounds = popup.ctx().bounding_box();
+        let label = popup.children()[0].downcast::<Label>().unwrap();
+        let label_id = label.id();
+        assert_eq!(bounds.intersect(Rect::new(0., 0., 190., 90.)), bounds);
+        assert!(bounds.y1 < creator.y0);
+        assert!(
+            label.displayed_text().ends_with('…'),
+            "{}",
+            label.displayed_text()
+        );
+        assert!(label.displayed_text().len() < HELP.len());
+
+        harness.redraw();
+        let label = harness
+            .access_tree()
+            .state()
+            .node_by_tree_local_id(NodeId::from(label_id), TreeId::ROOT)
+            .unwrap();
+        let accessible_text: String = label
+            .children()
+            .filter(|child| child.role() == Role::TextRun)
+            .filter_map(|run| run.data().value().map(str::to_owned))
+            .collect();
+        assert_eq!(accessible_text, HELP);
+        assert_render_snapshot!(harness, "tooltip_overflow_short_window");
     }
 }

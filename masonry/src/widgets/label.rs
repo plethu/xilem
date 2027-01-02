@@ -72,6 +72,7 @@ pub struct Label {
 
     /// The most lines to draw before ending in an ellipsis, or `None` for no cap.
     max_lines: Option<NonZeroUsize>,
+    fit_height: bool,
     /// Abbreviation candidates shaped since construction, for cost tests.
     abbreviation_shapes: usize,
 }
@@ -84,6 +85,7 @@ struct TextLayout {
     abbreviation: Option<Abbreviation>,
     /// Max advance value that was used when calculating this layout.
     max_advance: Option<f32>,
+    max_height: Option<f32>,
     /// Text alignment of this layout.
     alignment: TextAlign,
     /// Text alignment width of this layout.
@@ -97,11 +99,12 @@ impl TextLayout {
     const EPSILON: f32 = 0.01;
 
     /// Creates a new [`TextLayout`] with the specified `max_advance` constraint and `timestamp`.
-    fn new(max_advance: Option<f32>, timestamp: u8) -> Self {
+    fn new(max_advance: Option<f32>, max_height: Option<f32>, timestamp: u8) -> Self {
         Self {
             layout: Layout::new(),
             abbreviation: None,
             max_advance,
+            max_height,
             alignment: TextAlign::Start,
             alignment_width: -1., // Not aligned yet
             last_used: timestamp,
@@ -262,6 +265,7 @@ impl Label {
             accessibility_hidden: false,
             accessibility: LayoutAccessibility::default(),
             max_lines: None,
+            fit_height: false,
             abbreviation_shapes: 0,
         }
     }
@@ -333,6 +337,11 @@ impl Label {
     /// To modify this on an active label, use [`set_max_lines`](Self::set_max_lines).
     pub fn with_max_lines(mut self, max_lines: Option<NonZeroUsize>) -> Self {
         self.max_lines = max_lines;
+        self
+    }
+
+    pub(crate) fn fit_height(mut self) -> Self {
+        self.fit_height = true;
         self
     }
 
@@ -490,6 +499,7 @@ impl Label {
         font_ctx: &mut FontContext,
         layout_ctx: &mut LayoutContext<BrushIndex>,
         max_advance: Option<f32>,
+        max_height: Option<f32>,
         default_size: TextSize,
     ) -> usize {
         let timestamp = self.cache_time();
@@ -498,7 +508,7 @@ impl Label {
         // A suitable entry is one that was calculated with the same or larger constraint,
         // and resulted in a layout that still fits within this newly requested constraint.
         for (idx, layout) in self.layouts.iter_mut().enumerate() {
-            if layout.satisfies(max_advance) {
+            if layout.max_height == max_height && layout.satisfies(max_advance) {
                 layout.last_used = timestamp;
                 return idx;
             }
@@ -507,7 +517,8 @@ impl Label {
         // No known compatible cache entry, so need to do text layout.
         let (mut idx, layout) = if self.layouts.len() < Self::CACHE_CAPACITY {
             // Create a new cache entry.
-            self.layouts.push(TextLayout::new(max_advance, timestamp));
+            self.layouts
+                .push(TextLayout::new(max_advance, max_height, timestamp));
             (self.layouts.len() - 1, self.layouts.last_mut().unwrap())
         } else {
             // Repurpose the least recently used non-active cache entry.
@@ -519,6 +530,7 @@ impl Label {
                 .min_by(|a, b| a.1.last_used.cmp(&b.1.last_used))
                 .unwrap();
             layout.max_advance = max_advance;
+            layout.max_height = max_height;
             layout.last_used = timestamp;
             (idx, layout)
         };
@@ -533,12 +545,31 @@ impl Label {
         builder.build_into(&mut layout.layout, &self.text);
 
         layout.layout.break_all_lines(max_advance);
-        layout.abbreviation = self.max_lines.and_then(|lines| {
+        let lines_that_fit = max_height.map(|height| {
+            if layout.layout.height() <= height {
+                layout.layout.len().max(1)
+            } else {
+                layout
+                    .layout
+                    .lines()
+                    .take_while(|line| line.metrics().block_max_coord <= height)
+                    .count()
+                    .max(1)
+            }
+        });
+        let line_limit = self
+            .max_lines
+            .map(NonZeroUsize::get)
+            .into_iter()
+            .chain(lines_that_fit)
+            .min();
+        layout.abbreviation = line_limit.and_then(NonZeroUsize::new).and_then(|lines| {
             let mut abbreviator = Abbreviator {
                 text: &self.text,
                 styles: &self.styles,
                 default_size,
                 max_advance,
+                max_height,
                 fonts: font_ctx,
                 layouts: layout_ctx,
                 shapes: 0,
@@ -562,7 +593,11 @@ impl Label {
             .iter()
             .enumerate()
             // Only those that are more constrained than the new constraint are viable.
-            .filter(|(_, layout)| layout.more_constrained(max_advance))
+            .filter(|(_, layout)| {
+                layout.max_height == max_height
+                    && layout.abbreviation.is_none()
+                    && layout.more_constrained(max_advance)
+            })
             // We want the one that is closest to the new constraint.
             .max_by(|a, b| {
                 // Because we only look at more constrained entries,
@@ -691,11 +726,17 @@ impl Widget for Label {
 
         let default_size = props.get_copy::<TextSize>(cache);
         let (font_ctx, layout_ctx) = ctx.text_contexts();
-        let layout_idx = self.build_and_break(font_ctx, layout_ctx, max_advance, default_size);
+        let layout_idx =
+            self.build_and_break(font_ctx, layout_ctx, max_advance, None, default_size);
         let layout = &self.layouts[layout_idx];
 
         let length = if axis == inline {
             layout.display().width() // Inline length
+        } else if self.fit_height && len_req == LenReq::MinContent {
+            layout
+                .display()
+                .get(0)
+                .map_or(0., |line| line.metrics().block_max_coord)
         } else {
             layout.display().height() // Block length
         };
@@ -714,7 +755,9 @@ impl Widget for Label {
 
         let default_size = props.get_copy::<TextSize>(cache);
         let (font_ctx, layout_ctx) = ctx.text_contexts();
-        let layout_idx = self.build_and_break(font_ctx, layout_ctx, max_advance, default_size);
+        let max_height = self.fit_height.then_some(size.height as f32);
+        let layout_idx =
+            self.build_and_break(font_ctx, layout_ctx, max_advance, max_height, default_size);
         self.layouts[layout_idx].baselines()
     }
 
@@ -732,7 +775,9 @@ impl Widget for Label {
 
         let default_size = props.get_copy::<TextSize>(cache);
         let (font_ctx, layout_ctx) = ctx.text_contexts();
-        self.active_layout = self.build_and_break(font_ctx, layout_ctx, max_advance, default_size);
+        let max_height = self.fit_height.then_some(size.height as f32);
+        self.active_layout =
+            self.build_and_break(font_ctx, layout_ctx, max_advance, max_height, default_size);
         let layout = &mut self.layouts[self.active_layout];
 
         layout.align(self.text_alignment, inline_space);
@@ -907,21 +952,29 @@ mod tests {
         // A one-line cap over a long text: the search is over the clusters of one line, so it
         // shapes a few candidates beyond log2 of that line's length, however long the text.
         let long = PASSAGE.repeat(40);
-        let widget = Label::new(long)
-            .with_max_lines(NonZeroUsize::new(1))
-            .prepare()
-            .with_props(LineBreaking::WordWrap);
-        let harness = TestHarness::create_with_size(test_property_set(), widget, (300, 100));
-        let label = harness.root_widget();
-        assert!(label.displayed_text().ends_with('…'));
-        let shaped_layouts = label.layouts.len();
-        // Each abbreviated layout shapes at most 2 + ceil(log2(clusters on a 300 px line + 1)).
-        let per_layout = 2 + 7;
-        assert!(
-            label.abbreviation_shapes <= shaped_layouts * per_layout,
-            "{} candidates for {shaped_layouts} layouts",
-            label.abbreviation_shapes
-        );
+        for (label, height) in [
+            (
+                Label::new(long.clone()).with_max_lines(NonZeroUsize::new(1)),
+                100,
+            ),
+            (Label::new(long).fit_height(), 22),
+        ] {
+            let widget = label.prepare().with_props(LineBreaking::WordWrap);
+            let harness = TestHarness::create_with_size(test_property_set(), widget, (300, height));
+            let label = harness.root_widget();
+            let shown = label.displayed_text();
+            assert!(shown.ends_with('…'), "{shown}");
+            assert!(PASSAGE.starts_with(shown.trim_end_matches('…')), "{shown}");
+            assert_eq!(label.layouts[label.active_layout].display().len(), 1);
+            let shaped_layouts = label.layouts.len();
+            // Each abbreviated layout shapes at most 2 + ceil(log2(clusters on a 300 px line + 1)).
+            let per_layout = 2 + 7;
+            assert!(
+                label.abbreviation_shapes <= shaped_layouts * per_layout,
+                "{} candidates for {shaped_layouts} layouts",
+                label.abbreviation_shapes
+            );
+        }
     }
 
     #[test]
