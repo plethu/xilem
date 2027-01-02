@@ -86,9 +86,10 @@ pub(crate) struct MasonryAppInner {
     init_params: MasonryAppParams,
 
     /// The event loop is suspended when the app is e.g. in the background on Android.
-    /// We aren't allowed to have any `Surface`s, and we also don't expect to receive any events.
+    /// We aren't allowed to have any `Surface`s while suspended.
     /// See [`ApplicationHandler::suspended()`] for details.
     is_suspended: bool,
+    deferred_driver_wake: bool,
     render_cx: RenderContext,
     device: Option<DeviceHandle>,
     // TODO - Merge with DeviceHandle?
@@ -214,6 +215,7 @@ impl MasonryApp {
         let inner = MasonryAppInner {
             init_params: params,
             is_suspended: true,
+            deferred_driver_wake: false,
             render_cx,
             device: None,
             renderer: None,
@@ -302,9 +304,7 @@ impl ApplicationHandler<MasonryUserEvent> for MasonryApp {
     // --- MARK: RESUMED
     /// Delegate method for [`ApplicationHandler::resumed()`].
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if !self.inner.is_suspended {
-            // Short-circuiting since we have already
-            // handled the resumed event before this.
+        if self.inner.exit || !self.inner.is_suspended {
             return;
         }
 
@@ -323,20 +323,12 @@ impl ApplicationHandler<MasonryUserEvent> for MasonryApp {
             self.inner.create_window(event_loop, new_window);
         }
 
-        // If we have at least one window and we haven't initialized
-        // our GPU handles, we initialize them now.
-        if let Some((_, window)) = self.inner.windows.iter().next()
-            && !self.inner.is_presenter_ready()
-        {
-            let handle = window.handle.clone();
-            self.inner.init_device(handle, &mut *self.app_driver);
+        self.init_presenter_for_first_window(event_loop);
 
-            let window_ids = self.inner.windows.values().map(|w| w.id).collect();
-            self.app_driver.on_first_windows_created(
-                window_ids,
-                &mut DriverCtx::new(&mut self.inner, event_loop),
-            );
-            self.inner.apply_external_image_requests();
+        if std::mem::take(&mut self.inner.deferred_driver_wake) && !self.inner.exit {
+            self.handle_wake(event_loop);
+            // The deferred wake may have opened the first window.
+            self.init_presenter_for_first_window(event_loop);
         }
 
         self.flush_signals(event_loop);
@@ -564,11 +556,7 @@ impl ApplicationHandler<MasonryUserEvent> for MasonryApp {
                     self.inner.complete_clipboard_request(window, request, text);
                 }
             }
-            MasonryUserEvent::WakeUp(WakeUpEvent) => {
-                self.app_driver
-                    .on_wake_up(&mut DriverCtx::new(&mut self.inner, event_loop));
-                self.inner.apply_external_image_requests();
-            }
+            MasonryUserEvent::WakeUp(WakeUpEvent) => self.handle_wake(event_loop),
         }
 
         self.flush_signals(event_loop);
@@ -588,6 +576,7 @@ impl ApplicationHandler<MasonryUserEvent> for MasonryApp {
     /// Delegate method for [`ApplicationHandler::exiting()`].
     fn exiting(&mut self, event_loop: &ActiveEventLoop) {
         self.inner.exit = true;
+        self.inner.deferred_driver_wake = false;
         self.app_driver
             .on_exit(&mut DriverCtx::new(&mut self.inner, event_loop));
         self.inner.clipboard = None;
@@ -598,6 +587,33 @@ impl ApplicationHandler<MasonryUserEvent> for MasonryApp {
 }
 
 impl MasonryApp {
+    fn init_presenter_for_first_window(&mut self, event_loop: &ActiveEventLoop) {
+        if !self.inner.exit
+            && !self.inner.is_presenter_ready()
+            && let Some(window) = self.inner.windows.values().next()
+        {
+            let handle = window.handle.clone();
+            self.inner.init_device(handle, &mut *self.app_driver);
+
+            let window_ids = self.inner.windows.values().map(|w| w.id).collect();
+            self.app_driver.on_first_windows_created(
+                window_ids,
+                &mut DriverCtx::new(&mut self.inner, event_loop),
+            );
+            self.inner.apply_external_image_requests();
+        }
+    }
+
+    fn handle_wake(&mut self, event_loop: &ActiveEventLoop) {
+        if self.inner.is_suspended {
+            self.inner.deferred_driver_wake = true;
+        } else {
+            self.app_driver
+                .on_wake_up(&mut DriverCtx::new(&mut self.inner, event_loop));
+        }
+        self.inner.apply_external_image_requests();
+    }
+
     /// Returns true if app is currently suspended.
     ///
     /// See [`ApplicationHandler::suspended()`] for details.
@@ -1319,6 +1335,7 @@ impl Debug for MasonryAppInner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MasonryAppInner")
             .field("is_suspended", &self.is_suspended)
+            .field("deferred_driver_wake", &self.deferred_driver_wake)
             .field("event_loop_proxy", &self.event_loop_proxy)
             .field("window_id_to_handle_id", &self.window_id_to_handle_id)
             .field("surfaces", &self.surfaces)

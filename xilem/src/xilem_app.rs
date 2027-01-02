@@ -448,10 +448,19 @@ mod tests {
         assert!(tasks.into_iter().eq(0..BURST));
 
         app.process_global_queue(false);
+        assert_eq!(winit_wakes.load(Ordering::Relaxed), BURST + 1);
+        let mut background_rebuilds = 0;
+        app.process_wake(|app, work| {
+            assert!(matches!(work, WakeWork::Background));
+            app.process_global_queue(true);
+            background_rebuilds += 1;
+        });
+        assert_eq!(background_rebuilds, 1);
+        assert_eq!(app.state, 11);
+
         for _ in 0..BURST {
             app.background_proxy.wake().unwrap();
         }
-        let mut background_rebuilds = 0;
         for _ in 0..=BURST {
             app.process_wake(|app, work| {
                 assert!(matches!(work, WakeWork::Background));
@@ -459,8 +468,8 @@ mod tests {
                 background_rebuilds += 1;
             });
         }
-        assert_eq!(background_rebuilds, 1);
-        assert_eq!(app.state, 11);
+        assert_eq!(background_rebuilds, 2);
+        assert_eq!(app.state, 12);
     }
 
     #[test]
