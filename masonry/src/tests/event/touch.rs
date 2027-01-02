@@ -508,6 +508,7 @@ fn touching_another_selector_item_disarms_enter() {
     let second = TouchContact::new(8);
     harness.process_pointer_event(first.down(beta));
     harness.process_pointer_event(second.down(alpha));
+    assert!(harness.render_root().focus_on(Some(beta_id)));
     harness.process_text_event(TextEvent::key_up(enter));
     assert_eq!(harness.pop_action::<SelectionChanged>(), None);
 
