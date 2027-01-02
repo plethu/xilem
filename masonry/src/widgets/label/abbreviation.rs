@@ -24,6 +24,7 @@ pub(super) struct Abbreviator<'a> {
     pub(super) styles: &'a StyleSet,
     pub(super) default_size: TextSize,
     pub(super) max_advance: Option<f32>,
+    pub(super) max_height: Option<f32>,
     pub(super) fonts: &'a mut FontContext,
     pub(super) layouts: &'a mut LayoutContext<BrushIndex>,
     /// Candidate layouts shaped by this search.
@@ -51,6 +52,9 @@ impl Abbreviator<'_> {
 
     fn fits(&self, layout: &Layout<BrushIndex>, lines: NonZeroUsize) -> bool {
         layout.len() <= lines.get()
+            && self
+                .max_height
+                .is_none_or(|height| layout.height() <= height)
             && self
                 .max_advance
                 .is_none_or(|width| layout.width() <= width + EPSILON)

@@ -692,11 +692,25 @@ impl RenderRoot {
             .state
     }
 
+    fn dismiss_anchored_subwindows(&mut self) {
+        let root = self
+            .get_widget(self.root_id())
+            .expect("root widget not in widget tree");
+        let stack = root.downcast::<SubwindowStack>().unwrap();
+        let dismiss: Vec<_> = stack.anchored_subwindows().collect();
+        for id in dismiss {
+            self.global_state.remove_subwindow(id);
+        }
+    }
+
     // --- MARK: WINDOW_EVENT
     /// Handles a window event.
     pub fn handle_window_event(&mut self, event: WindowEvent) -> Handled {
         match event {
             WindowEvent::Rescale(scale_factor) => {
+                if self.global_state.scale_factor != scale_factor {
+                    self.dismiss_anchored_subwindows();
+                }
                 self.global_state.scale_factor = scale_factor;
                 // Layout waits for the window's new size, which comes in the next event,
                 // or for the next redraw. The old size at the new scale is too small or too
@@ -706,6 +720,9 @@ impl RenderRoot {
                 Handled::Yes
             }
             WindowEvent::Resize(size) => {
+                if self.global_state.size != size {
+                    self.dismiss_anchored_subwindows();
+                }
                 self.global_state.size = size;
                 self.root_state_mut().request_layout = true;
                 self.root_state_mut().set_needs_layout(true);

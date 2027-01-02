@@ -4,15 +4,16 @@
 use std::any::TypeId;
 
 use accesskit::{Node, Role};
-use kurbo::{Axis, Point, Size};
+use kurbo::{Axis, Point, Rect, Size};
 use tracing::{Span, trace_span};
 
 use crate::core::{
     AccessCtx, ChildrenIds, LayoutCtx, MeasureCtx, NewWidget, NoAction, PaintCtx, PropertiesRef,
-    RegisterCtx, SubwindowId, UpdateCtx, Widget, WidgetId, WidgetMut, WidgetPod,
+    RegisterCtx, SubwindowId, SubwindowPlacement, UpdateCtx, Widget, WidgetId, WidgetMut,
+    WidgetPod,
 };
 use crate::imaging::Painter;
-use crate::layout::{LenReq, Length, SizeDef};
+use crate::layout::{AsUnit, LenDef, LenReq, Length, SizeDef};
 
 /// A widget representing the top-level stack of visible subwindows owned by [`RenderRoot`](crate::app::RenderRoot).
 ///
@@ -43,6 +44,35 @@ struct SubwindowEntry {
     root: WidgetPod<dyn Widget>,
     /// Position of this subwindow entry in the `SubwindowStack`'s content-box coordinates.
     position: Point,
+    placement: SubwindowPlacement,
+}
+
+const CREATOR_GAP: f64 = 6.;
+const EDGE_INSET: f64 = 4.;
+
+fn vertical_space(creator: Rect, window: Size) -> (f64, f64) {
+    (
+        creator.y0 - CREATOR_GAP - EDGE_INSET,
+        window.height - EDGE_INSET - creator.y1 - CREATOR_GAP,
+    )
+}
+
+fn above_or_below(creator: Rect, popup: Size, window: Size) -> Point {
+    let (above, below) = vertical_space(creator, window);
+    let y = if above >= popup.height || above >= below {
+        creator.y0 - CREATOR_GAP - popup.height
+    } else {
+        creator.y1 + CREATOR_GAP
+    };
+    let x = creator.center().x - popup.width / 2.;
+    let clamp = |origin: f64, popup_length: f64, window_length: f64| {
+        let max = (window_length - popup_length - EDGE_INSET).max(0.);
+        origin.clamp(EDGE_INSET.min(max), max)
+    };
+    Point::new(
+        clamp(x, popup.width, window.width),
+        clamp(y, popup.height, window.height),
+    )
 }
 
 // --- MARK: IMPL SUBWINDOW_STACK
@@ -55,10 +85,17 @@ impl SubwindowStack {
             id: main_subwindow_id,
             root: root.erased().to_pod(),
             position: Point::ZERO,
+            placement: SubwindowPlacement::Fixed,
         };
         Self {
             subwindows: vec![subwindow],
         }
+    }
+
+    pub(crate) fn anchored_subwindows(&self) -> impl Iterator<Item = SubwindowId> + '_ {
+        self.subwindows.iter().filter_map(|entry| {
+            matches!(entry.placement, SubwindowPlacement::AboveOrBelow(_)).then_some(entry.id)
+        })
     }
 
     /// Returns the number of subwindows, including the main subwindow.
@@ -89,14 +126,19 @@ impl SubwindowStack {
         root: NewWidget<impl Widget + ?Sized>,
         position: Point,
     ) -> SubwindowId {
-        let root = NewWidget {
+        let mut root = NewWidget {
             subwindow_id: Some(id),
             ..root
         };
+        let placement = root
+            .widget
+            .as_subwindow()
+            .map_or(SubwindowPlacement::Fixed, |subwindow| subwindow.placement());
         let subwindow = SubwindowEntry {
             id,
             root: root.erased().to_pod(),
             position,
+            placement,
         };
         this.widget.subwindows.push(subwindow);
         this.ctx.children_changed();
@@ -223,12 +265,37 @@ impl Widget for SubwindowStack {
         for subwindow in &mut self.subwindows[1..] {
             // Other subwindows don't take part in our measurement,
             // so RenderRoot has no idea what they want and instead we control them.
-            // We don't really care if they go outside the bounds of the main subwindow,
-            // so we won't give any FitContent fallback and instead just use MaxContent.
-            // These other subwindows still have access to the window size via context size.
-            let subwindow_size = ctx.compute_size(&mut subwindow.root, SizeDef::MAX, size.into());
+            let (subwindow_size, position) = match subwindow.placement {
+                SubwindowPlacement::Fixed => (
+                    ctx.compute_size(&mut subwindow.root, SizeDef::MAX, size.into()),
+                    subwindow.position,
+                ),
+                SubwindowPlacement::AboveOrBelow(creator_size) => {
+                    let creator = Rect::from_origin_size(subwindow.position, creator_size);
+                    let limit = Size::new(
+                        (size.width - 2. * EDGE_INSET).max(0.),
+                        (size.height - 2. * EDGE_INSET).max(0.),
+                    );
+                    let mut popup = ctx
+                        .compute_size(&mut subwindow.root, SizeDef::fit(limit), size.into())
+                        .min(limit);
+                    let (above, below) = vertical_space(creator, size);
+                    let available = above.max(below);
+                    if available > 0. && popup.height > available {
+                        let min = ctx.compute_size(
+                            &mut subwindow.root,
+                            SizeDef::new(LenDef::Fixed(popup.width.px()), LenDef::MinContent),
+                            size.into(),
+                        );
+                        if min.height <= available {
+                            popup.height = available;
+                        }
+                    }
+                    (popup, above_or_below(creator, popup, size))
+                }
+            };
             ctx.run_layout(&mut subwindow.root, subwindow_size);
-            ctx.place_child(&mut subwindow.root, subwindow.position);
+            ctx.place_child(&mut subwindow.root, position);
         }
     }
 

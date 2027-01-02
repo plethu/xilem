@@ -15,6 +15,7 @@ use crate::peniko::Color;
 
 // We use glob imports here to avoid frequent merge conflicts.
 use crate::properties::*;
+use crate::subwindows::Tooltip;
 use crate::widgets::*;
 
 /// Default color for the app background.
@@ -103,6 +104,15 @@ pub fn default_property_set() -> DefaultProperties {
         );
         properties.insert_stack::<Button>(stack);
     }
+
+    // Tooltip
+    properties.insert::<Tooltip, _>(Padding::from_vh(4.px(), 8.px()));
+    properties.insert::<Tooltip, _>(CornerRadius { radius: 4.px() });
+    properties.insert::<Tooltip, _>(BorderWidth {
+        width: BORDER_WIDTH,
+    });
+    properties.insert::<Tooltip, _>(Background::Color(ZYNC_900));
+    properties.insert::<Tooltip, _>(BorderColor { color: ZYNC_600 });
 
     // Checkbox
     properties.insert::<Checkbox, _>(CornerRadius { radius: 4.px() });
