@@ -3,6 +3,7 @@
 
 use std::fmt::Debug;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use masonry_winit::{WakeUpEvent, WindowId};
 use tokio::sync::mpsc::UnboundedSender;
@@ -16,7 +17,8 @@ pub(crate) type ProxyFn = dyn Fn() -> Result<(), EventLoopClosed<WakeUpEvent>> +
 /// Type which can be used by a background task to wake up the event loop.
 #[derive(Clone)]
 pub struct BackgroundProxy {
-    pub(crate) waker: Arc<ProxyFn>,
+    waker: Arc<ProxyFn>,
+    pending: Arc<AtomicBool>,
 }
 
 pub(crate) struct WindowProxy {
@@ -26,8 +28,22 @@ pub(crate) struct WindowProxy {
 }
 
 impl BackgroundProxy {
-    /// Wake up the main event loop.
+    pub(crate) fn new(waker: Arc<ProxyFn>) -> Self {
+        Self {
+            waker,
+            pending: Arc::default(),
+        }
+    }
+
+    pub(crate) fn take_pending_wake(&self) -> bool {
+        self.pending.swap(false, Ordering::AcqRel)
+    }
+
+    /// Schedule a global callback and rebuild on the main event loop.
+    ///
+    /// Several calls before the driver handles a wake may share a rebuild.
     pub fn wake(&self) -> Result<(), EventLoopClosed<WakeUpEvent>> {
+        self.pending.store(true, Ordering::Release);
         (self.waker)()
     }
 }

@@ -32,6 +32,7 @@ pub struct XilemApp<State: 'static, Logic> {
     logic: Logic,
     windows: HashMap<WindowId, MountedView<WindowView<State>, State>>,
     wake_up_proxy: Arc<ProxyFn>,
+    background_proxy: BackgroundProxy,
     snd_async_action: UnboundedSender<AsyncAction>,
     rcv_async_action: UnboundedReceiver<AsyncAction>,
     runtime: Arc<tokio::runtime::Runtime>,
@@ -50,6 +51,11 @@ pub(crate) struct AsyncAction(
     pub(crate) Arc<[ViewId]>,
     pub(crate) SendMessage,
 );
+
+enum WakeWork {
+    Task(AsyncAction),
+    Background,
+}
 
 pub(crate) type WgpuReadyCallback = dyn FnMut(&WgpuContext<'_>);
 
@@ -94,38 +100,44 @@ where
         params: XilemAppParams<State, Logic>,
         proxy: EventLoopProxy<WinitEvent>,
     ) -> (Self, Vec<NewWindow>, MasonryAppParams) {
-        {
-            let (snd_async_action, rcv_async_action) = tokio::sync::mpsc::unbounded_channel();
-            let wake_up_proxy = Arc::new(move || {
-                proxy
-                    .send_event(WakeUpEvent.into())
-                    .map_err(|_| EventLoopClosed(WakeUpEvent))
-            });
-            let mut driver = Self {
-                state: params.state,
-                logic: params.logic,
-                windows: HashMap::new(),
-                wake_up_proxy,
-                snd_async_action,
-                rcv_async_action,
-                runtime: params.runtime,
-                default_base_color: params.default_base_color,
-                start_callback: params.on_start,
-                wgpu_ready_callback: params.on_wgpu_ready,
-                global_callback: params.global_callback,
-                closed_window_events: VecDeque::new(),
-            };
-            let windows = (driver.logic)(&mut driver.state)
-                .filter_map(|view| {
-                    if driver.windows.contains_key(&view.id) {
-                        warn_duplicate_window(view.id);
-                        return None;
-                    }
-                    Some(driver.build_window(view))
-                })
-                .collect();
-            (driver, windows, params.masonry)
-        }
+        let wake_up_proxy = Arc::new(move || {
+            proxy
+                .send_event(WakeUpEvent.into())
+                .map_err(|_| EventLoopClosed(WakeUpEvent))
+        });
+        Self::prepare_with_waker(params, wake_up_proxy)
+    }
+
+    fn prepare_with_waker(
+        params: XilemAppParams<State, Logic>,
+        wake_up_proxy: Arc<ProxyFn>,
+    ) -> (Self, Vec<NewWindow>, MasonryAppParams) {
+        let (snd_async_action, rcv_async_action) = tokio::sync::mpsc::unbounded_channel();
+        let mut driver = Self {
+            state: params.state,
+            logic: params.logic,
+            windows: HashMap::new(),
+            background_proxy: BackgroundProxy::new(wake_up_proxy.clone()),
+            wake_up_proxy,
+            snd_async_action,
+            rcv_async_action,
+            runtime: params.runtime,
+            default_base_color: params.default_base_color,
+            start_callback: params.on_start,
+            wgpu_ready_callback: params.on_wgpu_ready,
+            global_callback: params.global_callback,
+            closed_window_events: VecDeque::new(),
+        };
+        let windows = (driver.logic)(&mut driver.state)
+            .filter_map(|view| {
+                if driver.windows.contains_key(&view.id) {
+                    warn_duplicate_window(view.id);
+                    return None;
+                }
+                Some(driver.build_window(view))
+            })
+            .collect();
+        (driver, windows, params.masonry)
     }
 }
 
@@ -238,25 +250,54 @@ where
         queue
     }
 
-    fn process_global_queue(&mut self) {
+    fn process_global_queue(&mut self, before_rebuild: bool) {
         let queue = self.take_events();
-        self.deliver_events(queue);
+        self.deliver_events(queue, before_rebuild);
     }
 
     fn deliver_pending_events(&mut self) {
         let queue = self.take_events();
         if !queue.is_empty() {
-            self.deliver_events(queue);
+            self.deliver_events(queue, false);
         }
     }
 
-    fn deliver_events(&mut self, queue: VecDeque<GlobalMessage>) {
+    fn deliver_events(&mut self, queue: VecDeque<GlobalMessage>, before_rebuild: bool) {
         if let Some(global_callback) = &mut self.global_callback {
-            let proxy = BackgroundProxy {
-                waker: self.wake_up_proxy.clone(),
-            };
-            global_callback(&mut BackgroundCtx::new(&proxy), queue, &mut self.state);
+            let mut ctx = BackgroundCtx::new(&self.background_proxy, before_rebuild);
+            global_callback(&mut ctx, queue, &mut self.state);
         }
+    }
+
+    fn process_wake(&mut self, mut dispatch: impl FnMut(&mut Self, WakeWork)) {
+        // A wake requested by a callback during this pass is work for the next pass.
+        let background = self.background_proxy.take_pending_wake();
+        while let Ok(action) = self.rcv_async_action.try_recv() {
+            dispatch(self, WakeWork::Task(action));
+        }
+        if background {
+            dispatch(self, WakeWork::Background);
+        }
+    }
+
+    fn route_task(&mut self, action: AsyncAction, ctx: &mut DriverCtx<'_>) {
+        let AsyncAction(window_id, id_path, message) = action;
+        let Some(window) = self.windows.get_mut(&window_id) else {
+            tracing::warn!(
+                window_id = window_id.trace(),
+                "called on_async_action for unknown window"
+            );
+            return;
+        };
+
+        let result = window.dispatch_message(
+            id_path.to_vec(),
+            message.into(),
+            ctx.window(window_id),
+            &mut self.state,
+        );
+        self.handle_message_result(window_id, ctx, result);
+        self.process_global_queue(false);
     }
 }
 
@@ -287,36 +328,19 @@ where
             &mut self.state,
         ) {
             self.handle_message_result(window_id, masonry_ctx, result);
-            self.process_global_queue();
+            self.process_global_queue(false);
         }
     }
 
     fn on_wake_up(&mut self, masonry_ctx: &mut DriverCtx<'_>) {
-        while let Ok(async_action) = self.rcv_async_action.try_recv() {
-            let AsyncAction(window_id, id_path, message) = async_action;
-
-            let Some(window) = self.windows.get_mut(&window_id) else {
-                tracing::warn!(
-                    window_id = window_id.trace(),
-                    "called on_async_action for unknown window"
-                );
-                continue;
-            };
-
-            let message_result = window.dispatch_message(
-                id_path.to_vec(),
-                message.into(),
-                masonry_ctx.window(window_id),
-                &mut self.state,
-            );
-            self.handle_message_result(window_id, masonry_ctx, message_result);
-            self.process_global_queue();
-        }
-
-        // A background wake may have no routed message but still change app state.
-        self.process_global_queue();
-        self.run_logic(masonry_ctx);
-        self.deliver_pending_events();
+        self.process_wake(|app, work| match work {
+            WakeWork::Task(action) => app.route_task(action, masonry_ctx),
+            WakeWork::Background => {
+                app.process_global_queue(true);
+                app.run_logic(masonry_ctx);
+                app.deliver_pending_events();
+            }
+        });
     }
 
     fn on_wgpu_ready(&mut self, wgpu: &WgpuContext<'_>) {
@@ -340,16 +364,22 @@ where
         let view = window.view();
         let should_exit = view.exit_on_close;
         view.on_close(&mut self.state);
-        self.run_logic(ctx);
-
         if should_exit {
-            let remaining: Vec<_> = self.windows.keys().copied().collect();
-            for window_id in remaining {
-                self.close_window(window_id, ctx);
-            }
             ctx.exit();
+        } else {
+            self.run_logic(ctx);
+            self.deliver_pending_events();
         }
+    }
 
+    fn on_exit(&mut self, ctx: &mut DriverCtx<'_>) {
+        for (id, mut window) in self.windows.drain() {
+            if let Some(native) = ctx.try_window(id) {
+                window.teardown(native);
+                self.closed_window_events.append(&mut window.take_events());
+                ctx.close_window(id);
+            }
+        }
         self.deliver_pending_events();
     }
 }
@@ -359,4 +389,102 @@ fn warn_duplicate_window(id: WindowId) {
         window_id = id.trace(),
         "logic function returned two windows with the same id, ignoring the duplicate"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use masonry_winit::WindowId;
+
+    use super::{WakeWork, XilemApp};
+    use crate::XilemAppParams;
+    use crate::core::{RawProxy, SendMessage};
+    use crate::proxy::WindowProxy;
+
+    #[test]
+    fn a_fixed_burst_of_task_and_image_wakes_adds_no_background_rebuilds() {
+        const BURST: usize = 128;
+        let winit_wakes = Arc::new(AtomicUsize::new(0));
+        let wake_count = winit_wakes.clone();
+        let params = XilemAppParams::new_with_windows(0, |_| std::iter::empty())
+            .with_global_callback(|ctx, events, count| {
+                assert!(events.is_empty());
+                if ctx.is_background_wake() {
+                    *count += 1;
+                } else {
+                    // A synchronous state change needs to request its own rebuild.
+                    *count += 10;
+                    ctx.proxy().wake().unwrap();
+                }
+            });
+        let (mut app, _, _) = XilemApp::prepare_with_waker(
+            params,
+            Arc::new(move || {
+                wake_count.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }),
+        );
+        let window = WindowProxy {
+            id: WindowId::next(),
+            sender: app.snd_async_action.clone(),
+            waker: app.wake_up_proxy.clone(),
+        };
+        for i in 0..BURST {
+            window
+                .send_message(Arc::from([]), SendMessage::new(i))
+                .unwrap();
+        }
+        assert_eq!(winit_wakes.load(Ordering::Relaxed), BURST);
+
+        let mut tasks = Vec::new();
+        for _ in 0..BURST * 2 {
+            app.process_wake(|_, work| match work {
+                WakeWork::Task(action) => tasks.push(*action.2.downcast::<usize>().unwrap()),
+                WakeWork::Background => panic!("ordinary wakes scheduled a background rebuild"),
+            });
+        }
+        assert!(tasks.into_iter().eq(0..BURST));
+
+        app.process_global_queue(false);
+        for _ in 0..BURST {
+            app.background_proxy.wake().unwrap();
+        }
+        let mut background_rebuilds = 0;
+        for _ in 0..=BURST {
+            app.process_wake(|app, work| {
+                assert!(matches!(work, WakeWork::Background));
+                app.process_global_queue(true);
+                background_rebuilds += 1;
+            });
+        }
+        assert_eq!(background_rebuilds, 1);
+        assert_eq!(app.state, 11);
+    }
+
+    #[test]
+    fn a_change_during_wake_processing_schedules_the_next_pass() {
+        let params = XilemAppParams::new_with_windows((), |_| std::iter::empty());
+        let (mut app, _, _) = XilemApp::prepare_with_waker(params, Arc::new(|| Ok(())));
+        app.snd_async_action
+            .send(super::AsyncAction(
+                WindowId::next(),
+                Arc::from([]),
+                SendMessage::new(()),
+            ))
+            .unwrap();
+
+        app.process_wake(|app, work| {
+            assert!(matches!(work, WakeWork::Task(_)));
+            app.background_proxy.wake().unwrap();
+        });
+        let mut background_rebuilds = 0;
+        app.process_wake(|_, work| {
+            assert!(matches!(work, WakeWork::Background));
+            background_rebuilds += 1;
+        });
+        app.process_wake(|_, _| panic!("the wake was already processed"));
+        assert_eq!(background_rebuilds, 1);
+    }
 }

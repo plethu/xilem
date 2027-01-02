@@ -171,9 +171,13 @@ where
 
     /// Registers a callback for requests from the app's windows.
     ///
-    /// It runs after routed actions and task messages, and on a wake before app logic
-    /// runs, even if the queue is empty. It also delivers events from initial window
-    /// creation, the rebuild after a wake, and window close.
+    /// It runs after routed actions and task messages, and delivers events from
+    /// window creation, rebuild, and close. An explicit background wake invokes
+    /// it before rebuilding app logic, even if the queue is empty.
+    ///
+    /// If the callback changes state outside a background wake, call
+    /// `ctx.proxy().wake()` after the change to schedule a rebuild. Wake only when
+    /// state changes to avoid repeatedly scheduling callbacks on an empty queue.
     pub fn with_global_callback(
         mut self,
         callback: impl FnMut(&mut BackgroundCtx<'_>, VecDeque<GlobalMessage>, &mut State) + 'static,

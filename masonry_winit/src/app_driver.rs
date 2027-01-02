@@ -96,6 +96,9 @@ pub trait AppDriver {
 
     // TODO - Add on_window_created
 
+    /// A hook called when the event loop is exiting, while window roots are still available.
+    fn on_exit(&mut self, ctx: &mut DriverCtx<'_>) {}
+
     /// A hook called when a user has requested to close a window.
     fn on_close_window_requested(&mut self, window_id: WindowId, ctx: &mut DriverCtx<'_>) {
         ctx.exit();
@@ -121,6 +124,11 @@ impl DriverCtx<'_> {
     /// Panics if the window cannot be found.
     pub fn window(&mut self, window_id: WindowId) -> &mut Window {
         self.state.window_mut(window_id)
+    }
+
+    /// Returns the window if it has been created and is still open.
+    pub fn try_window(&mut self, window_id: WindowId) -> Option<&mut Window> {
+        self.state.try_window_mut(window_id)
     }
 
     /// Creates a new window.

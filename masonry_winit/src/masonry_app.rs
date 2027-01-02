@@ -295,8 +295,8 @@ impl ApplicationHandler<MasonryUserEvent> for MasonryApp {
     // --- MARK: NEW EVENTS
     /// Delegate method for [`ApplicationHandler::new_events()`].
     fn new_events(&mut self, event_loop: &ActiveEventLoop, _: StartCause) {
-        self.inner
-            .drain_due_timers(event_loop, &mut *self.app_driver);
+        self.inner.drain_due_timers();
+        self.flush_signals(event_loop);
     }
 
     // --- MARK: RESUMED
@@ -378,6 +378,9 @@ impl ApplicationHandler<MasonryUserEvent> for MasonryApp {
         handle_id: HandleId,
         event: WinitWindowEvent,
     ) {
+        if self.inner.exit {
+            return;
+        }
         if self.inner.is_suspended {
             tracing::warn!(
                 ?event,
@@ -523,6 +526,9 @@ impl ApplicationHandler<MasonryUserEvent> for MasonryApp {
     // --- MARK: USER_EVENT
     /// Delegate method for [`ApplicationHandler::user_event()`].
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: MasonryUserEvent) {
+        if self.inner.exit {
+            return;
+        }
         match event {
             MasonryUserEvent::AccessKit(handle_id, event) => {
                 let Some(window) = self.inner.windows.get_mut(&handle_id) else {
@@ -580,7 +586,10 @@ impl ApplicationHandler<MasonryUserEvent> for MasonryApp {
     }
 
     /// Delegate method for [`ApplicationHandler::exiting()`].
-    fn exiting(&mut self, _: &ActiveEventLoop) {
+    fn exiting(&mut self, event_loop: &ActiveEventLoop) {
+        self.inner.exit = true;
+        self.app_driver
+            .on_exit(&mut DriverCtx::new(&mut self.inner, event_loop));
         self.inner.clipboard = None;
     }
 
@@ -816,7 +825,7 @@ impl MasonryAppInner {
 
         let mut need_redraw = HashSet::<HandleId>::new();
 
-        loop {
+        while !self.exit {
             let Some((window_id, signal)) = self.signal_receiver.try_iter().next() else {
                 break;
             };
@@ -925,7 +934,7 @@ impl MasonryAppInner {
                     handle.set_minimized(true);
                 }
                 RenderRootSignal::Exit => {
-                    event_loop.exit();
+                    self.exit = true;
                 }
                 RenderRootSignal::ShowWindowMenu(position) => {
                     handle.show_window_menu(position);
@@ -954,19 +963,25 @@ impl MasonryAppInner {
             }
         }
 
+        if self.exit {
+            return;
+        }
+
         // If an app creates a visible window, we firstly create it as invisible
         // and then render the first frame before making it visible to avoid flashing.
         for handle_id in std::mem::take(&mut self.need_first_frame) {
-            self.redraw_window(handle_id);
-            let window = self.windows.get_mut(&handle_id).unwrap();
-            window.handle.set_visible(true);
+            if self.windows.contains_key(&handle_id) {
+                self.redraw_window(handle_id);
+                self.windows[&handle_id].handle.set_visible(true);
+            }
         }
 
         // If we're processing a lot of actions, we may have a lot of pending redraws.
         // We batch them up to avoid redundant requests.
         for handle_id in need_redraw {
-            let window = self.windows.get(&handle_id).unwrap();
-            window.handle.request_redraw();
+            if let Some(window) = self.windows.get(&handle_id) {
+                window.handle.request_redraw();
+            }
         }
     }
 
@@ -1234,12 +1249,10 @@ impl MasonryAppInner {
     }
 
     // --- MARK: TIMERS
-    fn drain_due_timers(&mut self, event_loop: &ActiveEventLoop, app_driver: &mut dyn AppDriver) {
+    fn drain_due_timers(&mut self) {
         for window in self.windows.values_mut() {
             window.render_root.handle_timers();
         }
-
-        self.process_signals(event_loop, app_driver);
     }
 
     // --- MARK: GETTERS
@@ -1248,6 +1261,11 @@ impl MasonryAppInner {
             .window_id_to_handle_id
             .get(&window_id)
             .unwrap_or_else(|| panic!("could not find window for id {window_id:?}"))
+    }
+
+    pub(crate) fn try_window_mut(&mut self, window_id: WindowId) -> Option<&mut Window> {
+        let handle_id = self.window_id_to_handle_id.get(&window_id)?;
+        self.windows.get_mut(handle_id)
     }
 
     pub(crate) fn window_mut(&mut self, window_id: WindowId) -> &mut Window {
