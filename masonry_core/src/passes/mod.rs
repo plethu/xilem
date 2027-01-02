@@ -20,6 +20,7 @@ pub(crate) mod event;
 pub(crate) mod layout;
 pub(crate) mod mutate;
 pub(crate) mod paint;
+pub(crate) mod pointer;
 pub(crate) mod timers;
 pub(crate) mod update;
 

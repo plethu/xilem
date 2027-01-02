@@ -220,7 +220,7 @@ impl Widget for Slider {
                 button: Some(PointerButton::Primary) | None,
                 state,
                 ..
-            }) => {
+            }) if !ctx.has_pointer_capture() || ctx.is_pointer_capture_target() => {
                 ctx.request_focus();
                 ctx.capture_pointer();
                 let local_pos = ctx.local_position(state.position);
@@ -229,7 +229,9 @@ impl Widget for Slider {
                     ctx.submit_action::<Self::Action>(SliderMoved { value: self.value });
                 }
             }
-            PointerEvent::Move(PointerUpdate { current, .. }) if ctx.is_active() => {
+            PointerEvent::Move(PointerUpdate { current, .. })
+                if ctx.is_pointer_capture_target() =>
+            {
                 let local_pos = ctx.local_position(current.position);
                 let width = ctx.content_box().size().width;
                 if self.update_value_from_position(local_pos.x, width) {

@@ -138,7 +138,7 @@ impl Widget for Switch {
             PointerEvent::Up(PointerButtonEvent {
                 button: None | Some(PointerButton::Primary),
                 ..
-            }) if ctx.is_pointer_capture_target() && ctx.is_hovered() => {
+            }) if ctx.is_pointer_capture_target() && ctx.is_pointer_hovered() => {
                 ctx.submit_action::<Self::Action>(SwitchToggled(!self.on));
                 trace!("Switch {:?} released", ctx.widget_id());
             }

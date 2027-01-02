@@ -812,16 +812,23 @@ impl<W: Widget> TestHarness<W> {
         self.render_root.focused_widget()
     }
 
-    /// Returns a [`WidgetRef`] to the widget which [captures pointer events](masonry_core::doc::masonry_concepts#pointer-capture).
+    /// Returns one [capture target](masonry_core::doc::masonry_concepts#pointer-capture),
+    /// preferring the primary pointer.
     pub fn pointer_capture_target(&self) -> Option<WidgetRef<'_, dyn Widget>> {
         self.render_root
             .get_widget(self.render_root.pointer_capture_target()?)
     }
 
-    /// Returns the id of the widget which [captures pointer events](masonry_core::doc::masonry_concepts#pointer-capture).
-    // TODO - This is kinda redundant with the above
+    /// Returns one capture target's ID, preferring the primary pointer.
     pub fn pointer_capture_target_id(&self) -> Option<WidgetId> {
         self.render_root.pointer_capture_target()
+    }
+
+    /// Returns the capture target for this pointer, if any.
+    ///
+    /// Pass `None` for the primary stream used by events without an ID.
+    pub fn pointer_capture_target_id_for(&self, pointer: Option<PointerId>) -> Option<WidgetId> {
+        self.render_root.pointer_capture_target_for(pointer)
     }
 
     /// Returns the app's current cursor icon, or `None` if it's hidden.

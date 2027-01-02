@@ -33,7 +33,7 @@ There are three types of event passes:
 - **on_access_event:** events from the OS's accessibility API.
 
 When an event occurs, the application selects the widget targeted by the event.
-For pointer events, this is either the widget under the pointer or the widget with pointer capture.
+For pointer events, this is the event pointer’s capture target if it has one, or the widget under its position.
 For text and accessibility events, this is the widget with focus.
 
 The widget's event handling method (`on_pointer_event`, `on_text_event`, or `on_access_event`) is called.

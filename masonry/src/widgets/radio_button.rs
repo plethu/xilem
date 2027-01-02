@@ -165,7 +165,9 @@ impl Widget for RadioButton {
                 ctx.capture_pointer();
                 trace!("RadioButton {:?} pressed", ctx.widget_id());
             }
-            PointerEvent::Up { .. } if ctx.is_pointer_capture_target() && ctx.is_hovered() => {
+            PointerEvent::Up { .. }
+                if ctx.is_pointer_capture_target() && ctx.is_pointer_hovered() =>
+            {
                 trace!("RadioButton {:?} released", ctx.widget_id());
                 self.select(ctx);
             }

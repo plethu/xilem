@@ -44,6 +44,20 @@ rounded geometry of styled backgrounds and borders count. A gradient with any vi
 counts across the fill. Custom widgets can override `Widget::covers` for their own drawing,
 including any clip applied in `paint`. Hosts still choose how to route modal and captured input.
 
+Forward pointer events with a stable, distinct `PointerId` per live contact and reserve
+`PointerId::PRIMARY` for the mouse. Events without an ID share the primary stream. Use
+`RenderRoot::pointer_capture_target_for` with the event's ID when deciding whether your host
+or Masonry owns that pointer. `pointer_capture_target()` still reports any capture, preferring
+the primary pointer. `pointer_position` and `pointer_hover_target` also take an ID.
+Forward leave, cancel, lift, and window focus loss so Masonry can retire the corresponding
+state. `masonry_winit` assigns distinct IDs even when different touch devices reuse raw IDs.
+
+Widget event handlers capture, release, and query the event's pointer with the existing context
+methods. Use `EventCtx::is_pointer_hovered()` for click eligibility and `is_hovered()` or
+`is_active()` for aggregate styling. A completed `Button` activation clears the other captures
+on that button. The window cursor and hover tooltips follow the mouse, and keyboard focus is
+shared by all pointers.
+
 A test no longer writes a log of everything into the temporary folder, unless `MASONRY_TEST_LOG` is
 set, and an app in a debug build keeps its last five (linebender/xilem#1556).
 

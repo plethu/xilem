@@ -201,7 +201,9 @@ impl Widget for ScrollBar {
         event: &PointerEvent,
     ) {
         match event {
-            PointerEvent::Down(PointerButtonEvent { state, .. }) => {
+            PointerEvent::Down(PointerButtonEvent { state, .. })
+                if !ctx.has_pointer_capture() || ctx.is_pointer_capture_target() =>
+            {
                 ctx.capture_pointer();
 
                 let size = ctx.content_box().size();
@@ -224,7 +226,7 @@ impl Widget for ScrollBar {
                 }
             }
             PointerEvent::Move(PointerUpdate { current, .. }) => {
-                if ctx.is_active()
+                if ctx.is_pointer_capture_target()
                     && let Some(grab_anchor) = self.grab_anchor
                 {
                     let size = ctx.content_box().size();
@@ -240,7 +242,7 @@ impl Widget for ScrollBar {
                     }
                 }
             }
-            PointerEvent::Up(..) | PointerEvent::Cancel(..) => {
+            PointerEvent::Up(..) | PointerEvent::Cancel(..) if ctx.is_pointer_capture_target() => {
                 self.grab_anchor = None;
             }
             _ => {}

@@ -13,16 +13,17 @@ use masonry_core::app::{RenderRoot, RenderRootOptions, RenderRootSignal, WindowS
 use masonry_core::core::{DefaultProperties, NewWidget, Widget};
 use masonry_core::peniko::Color;
 use tracing::field::DisplayValue;
-use ui_events_winit::WindowEventReducer;
 use winit::dpi::PhysicalSize;
 use winit::window::{Window as WindowHandle, WindowAttributes};
+
+use crate::event_reducer::EventReducer;
 
 /// Per-Window state
 pub struct Window {
     pub(crate) id: WindowId,
     pub(crate) handle: Arc<WindowHandle>,
     pub(crate) accesskit_adapter: Adapter,
-    pub(crate) event_reducer: WindowEventReducer,
+    pub(crate) event_reducer: EventReducer,
     pub(crate) alt_graph: bool,
     pub(crate) render_root: RenderRoot,
     pub(crate) base_color: Color,
@@ -86,7 +87,7 @@ impl Window {
             id: window_id,
             handle,
             accesskit_adapter,
-            event_reducer: WindowEventReducer::default(),
+            event_reducer: EventReducer::default(),
             alt_graph: false,
             render_root: RenderRoot::new(
                 root_widget,

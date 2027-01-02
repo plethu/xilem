@@ -189,13 +189,15 @@ impl Subwindow for Tooltip {
         _props: &mut PropertiesMut<'_>,
         event: &PointerEvent,
     ) {
-        let remove_tooltip = matches!(
-            event,
-            PointerEvent::Down(_)
-                | PointerEvent::Up(_)
-                | PointerEvent::Move(_)
-                | PointerEvent::Leave(_)
-        );
+        let remove_tooltip = ctx.is_cursor_pointer()
+            && matches!(
+                event,
+                PointerEvent::Down(_)
+                    | PointerEvent::Up(_)
+                    | PointerEvent::Move(_)
+                    | PointerEvent::Leave(_)
+                    | PointerEvent::Cancel(_)
+            );
 
         if remove_tooltip {
             ctx.remove_subwindow(ctx.subwindow_id().unwrap());

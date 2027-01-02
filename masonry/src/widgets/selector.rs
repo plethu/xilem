@@ -7,8 +7,8 @@ use tracing::{Span, trace_span};
 use crate::core::keyboard::{Key, NamedKey};
 use crate::core::{
     AccessCtx, AccessEvent, ChildrenIds, EventCtx, LayoutCtx, MeasureCtx, NewWidget, PaintCtx,
-    PointerButtonEvent, PointerEvent, PropertiesMut, PropertiesRef, RegisterCtx, SubwindowType,
-    TextEvent, Update, UpdateCtx, Widget, WidgetId, WidgetMut, WidgetPod,
+    PointerEvent, PropertiesMut, PropertiesRef, RegisterCtx, SubwindowType, TextEvent, Update,
+    UpdateCtx, Widget, WidgetId, WidgetMut, WidgetPod,
 };
 use crate::imaging::Painter;
 use crate::kurbo::{Axis, Size, Vec2};
@@ -128,6 +128,7 @@ impl Selector {
             return;
         }
 
+        ctx.release_all_pointers();
         let subwindow_type = SubwindowType::Selector {
             options: self.options.clone(),
             selected_option: self.selected_option,
@@ -192,10 +193,8 @@ impl Widget for Selector {
             {
                 ctx.capture_pointer();
             }
-            PointerEvent::Up(PointerButtonEvent { .. })
-                if ctx.is_pointer_capture_target() && ctx.is_hovered() =>
-            {
-                self.toggle_selector_subwindow(ctx);
+            PointerEvent::Up(..) if ctx.is_pointer_capture_target() && ctx.is_pointer_hovered() => {
+                self.open_selector_subwindow(ctx);
             }
             _ => (),
         }
@@ -823,14 +822,27 @@ mod tests {
         assert!(harness.try_get_widget_with_id(menu_id).is_none());
         assert_eq!(harness.focused_widget_id(), None);
 
-        // Window blur closes menu cleanly without double-removing the subwindow.
+        // Window blur closes an armed menu even when it also cancels a pointer.
         harness.focus_on(selector_tag);
         press_and_release(&mut harness, Key::Named(NamedKey::Enter));
-        let (menu_id, _) = open_menu_ids(&mut harness);
+        let (menu_id, item_ids) = open_menu_ids(&mut harness);
+        let pos = harness
+            .get_widget_with_id(item_ids[0])
+            .ctx()
+            .bounding_box()
+            .center();
+        harness.mouse_move(pos);
+        harness.process_text_event(TextEvent::key_down(Key::Named(NamedKey::Enter)));
         harness.process_text_event(TextEvent::WindowFocusChange(false));
         assert!(!selector_is_open(&harness, selector_tag));
         assert!(harness.try_get_widget_with_id(menu_id).is_none());
         assert_eq!(harness.focused_widget_id(), Some(selector_id));
+        harness.process_text_event(TextEvent::WindowFocusChange(true));
+        assert_eq!(
+            harness.process_text_event(TextEvent::key_up(Key::Named(NamedKey::Enter))),
+            Handled::No
+        );
+        assert_eq!(harness.pop_action::<SelectionChanged>(), None);
     }
 
     #[test]

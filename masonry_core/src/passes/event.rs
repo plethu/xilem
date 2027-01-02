@@ -8,36 +8,26 @@ use crate::app::{RenderRoot, RenderRootSignal};
 use crate::core::keyboard::{Key, KeyState, NamedKey};
 use crate::core::{
     AccessEvent, EventCtx, Handled, Ime, PointerButtonEvent, PointerEvent, PointerGestureEvent,
-    PointerInfo, PointerScrollEvent, PointerType, PointerUpdate, PropertiesMut, TextEvent,
-    TimerData, Widget, WidgetId,
+    PointerId, PointerInfo, PointerScrollEvent, PointerType, PointerUpdate, PropertiesMut,
+    TextEvent, Widget, WidgetId,
 };
-use crate::dpi::{LogicalPosition, PhysicalPosition};
-use crate::passes::timers::duration_to_timer_ticks;
+use crate::dpi::PhysicalPosition;
+use crate::passes::pointer::{PointerDispatch, TrackedPointer, hit_test, hover_target};
 use crate::passes::update::{ScrollRequest, find_next_focusable};
 use crate::passes::{enter_span, merge_state_up};
 
 // --- MARK: HELPERS
-fn get_pointer_target(
-    root: &RenderRoot,
-    pointer_pos: Option<LogicalPosition<f64>>,
-) -> Option<WidgetId> {
-    // See the [pointer capture documentation](../doc/06_masonry_concepts.md#pointer-capture).
-    if let Some(capture_target) = root.global_state.pointer_capture_target
-        && root.widget_arena.has(capture_target)
-    {
-        return Some(capture_target);
+fn pointer_info(event: &PointerEvent) -> PointerInfo {
+    match event {
+        PointerEvent::Down(PointerButtonEvent { pointer, .. })
+        | PointerEvent::Up(PointerButtonEvent { pointer, .. })
+        | PointerEvent::Move(PointerUpdate { pointer, .. })
+        | PointerEvent::Scroll(PointerScrollEvent { pointer, .. })
+        | PointerEvent::Gesture(PointerGestureEvent { pointer, .. })
+        | PointerEvent::Enter(pointer)
+        | PointerEvent::Leave(pointer)
+        | PointerEvent::Cancel(pointer) => *pointer,
     }
-
-    if let Some(pointer_pos) = pointer_pos {
-        let pointer_pos = (pointer_pos.x, pointer_pos.y).into();
-        return root
-            .get_widget(root.root_id())
-            .expect("root widget not in widget tree")
-            .find_widget_under_pointer(pointer_pos)
-            .map(|widget| widget.id());
-    }
-
-    None
 }
 
 /// `true` if this [`PointerEvent`] type is likely to occur every frame.
@@ -76,7 +66,7 @@ fn run_event_pass<E>(
     target: Option<WidgetId>,
     event: &E,
     skip_if_disabled: bool,
-    allow_pointer_capture: bool,
+    pointer: Option<PointerDispatch>,
     pass_fn: impl FnMut(&mut dyn Widget, &mut EventCtx<'_>, &mut PropertiesMut<'_>, &E),
     trace: bool,
 ) -> Handled {
@@ -114,7 +104,7 @@ fn run_event_pass<E>(
                 children: node.children.reborrow_mut(),
                 property_arena: &root.property_arena,
                 target: original_target.unwrap(),
-                allow_pointer_capture,
+                pointer,
                 is_handled: false,
             };
             let widget = &mut *node.item.widget;
@@ -160,12 +150,39 @@ pub(crate) fn run_on_pointer_event_pass(root: &mut RenderRoot, event: &PointerEv
         root.drop_owed_focus();
     }
 
-    let event_pos = try_event_position(event).map(|p| p.to_logical(root.global_state.scale_factor));
-
-    if event_pos != root.global_state.last_mouse_pos {
-        root.global_state.last_mouse_pos = event_pos;
+    let info = pointer_info(event);
+    let id = info.pointer_id.unwrap_or(PointerId::PRIMARY);
+    let ending = matches!(event, PointerEvent::Cancel(..) | PointerEvent::Leave(..));
+    let position = try_event_position(event).map(|p| p.to_logical(root.global_state.scale_factor));
+    let hit = hit_test(root, position);
+    let capture = root.global_state.capture_target(id);
+    if !ending || root.global_state.pointers.contains_key(&id) {
+        let pointer = root
+            .global_state
+            .pointers
+            .entry(id)
+            .or_insert_with(|| TrackedPointer::new(info));
+        // An event may omit device details which were present earlier in the stream.
+        if info.pointer_type != PointerType::Unknown {
+            pointer.info = info;
+        }
+        pointer.position = position;
+        pointer.hit = hit;
+        pointer.hover_dirty = true;
+        pointer.moved = matches!(event, PointerEvent::Move(..));
     }
-    root.global_state.needs_pointer_pass = true;
+    root.global_state.pointer_state_changed = true;
+
+    let target_widget_id = capture.filter(|&id| root.has_widget(id)).or(hit);
+    let pointer = PointerDispatch {
+        id,
+        hovered: hover_target(root, hit, capture),
+        allow_capture: matches!(event, PointerEvent::Down(..)),
+        drives_cursor: root
+            .global_state
+            .cursor_pointer()
+            .is_some_and(|pointer| pointer.id() == id),
+    };
 
     if root.global_state.inspector_state.is_picking_widget
         && matches!(event, PointerEvent::Move(..))
@@ -178,7 +195,7 @@ pub(crate) fn run_on_pointer_event_pass(root: &mut RenderRoot, event: &PointerEv
     if root.global_state.inspector_state.is_picking_widget
         && matches!(event, PointerEvent::Down { .. })
     {
-        let target_widget_id = get_pointer_target(root, event_pos);
+        let target_widget_id = hit;
         if let Some(target_widget_id) = target_widget_id {
             root.global_state
                 .emit_signal(RenderRootSignal::WidgetSelectedInInspector(
@@ -205,7 +222,10 @@ pub(crate) fn run_on_pointer_event_pass(root: &mut RenderRoot, event: &PointerEv
                 children: subwindow_root.children.reborrow_mut(),
                 property_arena: &root.property_arena,
                 target: subwindow_id,
-                allow_pointer_capture: false,
+                pointer: Some(PointerDispatch {
+                    allow_capture: false,
+                    ..pointer
+                }),
                 is_handled: false,
             };
             let mut props = PropertiesMut {
@@ -221,8 +241,6 @@ pub(crate) fn run_on_pointer_event_pass(root: &mut RenderRoot, event: &PointerEv
             subwindow.capture_pointer_event(&mut ctx, &mut props, event);
         }
     }
-
-    let target_widget_id = get_pointer_target(root, event_pos);
 
     if matches!(event, PointerEvent::Down { .. })
         && let Some(target_widget_id) = target_widget_id
@@ -244,45 +262,32 @@ pub(crate) fn run_on_pointer_event_pass(root: &mut RenderRoot, event: &PointerEv
         }
     }
 
-    if matches!(event, PointerEvent::Move { .. })
-        && let Some(id) = target_widget_id
-    {
-        let already_fired = root.global_state.tooltip_already_fired;
-        if let Some(id) = root.global_state.tooltip_timer_id {
-            root.global_state.tooltip_timer_id = None;
-            root.global_state.timers.cancel(id);
-        }
-        if root.widget_arena.get_state(id).accepts_tooltips && !already_fired {
-            let now = root.global_state.timer_ticks();
-            let delay = duration_to_timer_ticks(root.global_state.tooltip_delay);
-            let timer_data = TimerData::TooltipHover(id);
-            let timer_id = root
-                .global_state
-                .timers
-                .schedule_once(timer_data, now, delay);
-
-            root.global_state.tooltip_timer_id = Some(timer_id);
-        }
-    }
-
     let skip_if_disabled = !matches!(event, PointerEvent::Cancel { .. });
     let handled = run_event_pass(
         root,
         target_widget_id,
         event,
         skip_if_disabled,
-        matches!(event, PointerEvent::Down { .. }),
+        Some(pointer),
         |widget, ctx, props, event| {
             widget.on_pointer_event(ctx, props, event);
         },
         !is_very_frequent(event),
     );
 
-    if matches!(event, PointerEvent::Up { .. } | PointerEvent::Cancel(..)) {
-        // Automatically release the pointer on pointer up or leave. If a widget holds the capture,
-        // it is notified of the pointer event before the capture is released, so it knows it is
-        // about to lose the pointer.
-        root.global_state.pointer_capture_target = None;
+    if matches!(event, PointerEvent::Leave(..)) && root.global_state.capture_target(id).is_some() {
+        // Deliver the leave first, then cancel the ongoing interaction.
+        let tracked = root.global_state.pointers[&id].info;
+        cancel_pointer(root, tracked);
+    } else if ending
+        || matches!(event, PointerEvent::Up(..))
+            && root.global_state.pointers[&id].info.pointer_type == PointerType::Touch
+    {
+        root.global_state.pointers.remove(&id);
+    } else if matches!(event, PointerEvent::Up(..)) {
+        let pointer = root.global_state.pointers.get_mut(&id).unwrap();
+        pointer.capture = None;
+        pointer.hover_dirty = true;
     }
 
     if !is_very_frequent(event) {
@@ -294,6 +299,11 @@ pub(crate) fn run_on_pointer_event_pass(root: &mut RenderRoot, event: &PointerEv
     }
 
     handled
+}
+
+/// End one pointer stream with its original identity.
+pub(crate) fn cancel_pointer(root: &mut RenderRoot, info: PointerInfo) {
+    run_on_pointer_event_pass(root, &PointerEvent::Cancel(info));
 }
 
 // --- MARK: TEXT EVENT
@@ -309,14 +319,15 @@ pub(crate) fn run_on_text_event_pass(
 
     if matches!(event, TextEvent::WindowFocusChange(false)) {
         root.global_state.clipboard_request = None;
-        run_on_pointer_event_pass(
-            root,
-            &PointerEvent::Cancel(PointerInfo {
-                pointer_id: None,
-                persistent_device_id: None,
-                pointer_type: PointerType::default(),
-            }),
-        );
+        let pointers: Vec<_> = root
+            .global_state
+            .pointers
+            .values()
+            .map(|pointer| pointer.info)
+            .collect();
+        for info in pointers {
+            cancel_pointer(root, info);
+        }
     }
 
     let _span = info_span!("dispatch_text_event").entered();
@@ -351,7 +362,7 @@ pub(crate) fn run_on_text_event_pass(
         target,
         event,
         skip_if_disabled,
-        false,
+        None,
         |widget, ctx, props, event| {
             widget.on_text_event(ctx, props, event);
         },
@@ -410,7 +421,7 @@ pub(crate) fn run_clipboard_event_pass(
         Some(target),
         event,
         true,
-        false,
+        None,
         |widget, ctx, props, event| {
             if ctx.widget_id() == target {
                 widget.on_text_event(ctx, props, event);
@@ -446,7 +457,7 @@ pub(crate) fn run_on_access_event_pass(
         Some(target),
         event,
         skip_if_disabled,
-        false,
+        None,
         |widget, ctx, props, event| {
             widget.on_access_event(ctx, props, event);
         },

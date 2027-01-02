@@ -45,7 +45,14 @@ pub(crate) fn run_timers_pass(root: &mut RenderRoot) {
                 fire_timer(root, widget_id, timer_key);
             }
             TimerData::TooltipHover(widget_id) => {
-                let Some(pos) = root.global_state.last_mouse_pos else {
+                if root.global_state.tooltip_timer_id != Some(id) {
+                    continue;
+                }
+                let Some(pos) = root
+                    .global_state
+                    .cursor_pointer()
+                    .and_then(|pointer| pointer.position)
+                else {
                     continue;
                 };
                 root.global_state.tooltip_timer_id = None;
