@@ -251,15 +251,26 @@ impl Widget for SelectorMenu {
         _props: &mut PropertiesMut<'_>,
         event: &PointerEvent,
     ) {
-        if let PointerEvent::Up(PointerButtonEvent {
-            button: None | Some(PointerButton::Primary),
-            ..
-        }) = event
-            && ctx.is_pointer_over_target()
-            && ctx.pointer_capture_target_id() == Some(ctx.target())
-            && let Some(index) = self.child_index(ctx.target())
-        {
-            self.select_and_close(ctx, index);
+        match event {
+            PointerEvent::Down(PointerButtonEvent {
+                button: None | Some(PointerButton::Primary),
+                ..
+            }) if self.armed_item.is_some_and(|item| item != ctx.target())
+                && self.child_index(ctx.target()).is_some() =>
+            {
+                self.armed_item = None;
+            }
+            PointerEvent::Up(PointerButtonEvent {
+                button: None | Some(PointerButton::Primary),
+                ..
+            }) if ctx.is_pointer_over_target()
+                && ctx.pointer_capture_target_id() == Some(ctx.target()) =>
+            {
+                if let Some(index) = self.child_index(ctx.target()) {
+                    self.select_and_close(ctx, index);
+                }
+            }
+            _ => (),
         }
     }
 
@@ -525,18 +536,11 @@ impl Subwindow for SelectorMenu {
         _props: &mut PropertiesMut<'_>,
         event: &PointerEvent,
     ) {
-        match event {
-            PointerEvent::Down(PointerButtonEvent { state, .. }) => {
-                self.armed_item = None;
-                let local_pos = ctx.local_position(state.position);
-                if !ctx.border_box().contains(local_pos) {
-                    self.dismiss(ctx, false);
-                }
+        if let PointerEvent::Down(PointerButtonEvent { state, .. }) = event {
+            let local_pos = ctx.local_position(state.position);
+            if !ctx.border_box().contains(local_pos) {
+                self.dismiss(ctx, false);
             }
-            PointerEvent::Cancel(..) => {
-                self.dismiss(ctx, ctx.has_focus_target());
-            }
-            _ => (),
         }
     }
 }

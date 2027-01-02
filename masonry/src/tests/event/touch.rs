@@ -1,16 +1,18 @@
 // Copyright 2026 the Xilem Authors
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::core::keyboard::{Key, NamedKey};
 use crate::core::{
-    CollectionWidget, CursorIcon, PointerButtonEvent, PointerEvent, PointerId, PointerInfo,
-    PointerState, PointerType, PointerUpdate, TextEvent, Update, Widget, WidgetTag,
+    CollectionWidget, CursorIcon, Handled, PointerButtonEvent, PointerEvent, PointerId,
+    PointerInfo, PointerState, PointerType, PointerUpdate, TextEvent, Update, Widget, WidgetTag,
 };
 use crate::dpi::PhysicalPosition;
 use crate::kurbo::Point;
 use crate::layout::AsUnit;
+use crate::subwindows::{SelectorMenu, Tooltip};
 use crate::testing::{ModularWidget, Record, TestHarness, TestWidgetExt, assert_any, assert_none};
 use crate::theme::test_property_set;
-use crate::widgets::{Button, ButtonPress, Flex, Slider, SliderMoved};
+use crate::widgets::{Button, ButtonPress, Flex, SelectionChanged, Selector, Slider, SliderMoved};
 
 use super::create_capture_target;
 
@@ -377,6 +379,163 @@ fn touch_keeps_the_mouse_cursor_and_tooltip_dwell() {
         matches!(r, Record::Update(Update::TooltipRequested(_)))
     });
     assert_eq!(harness.cursor_icon(), Some(CursorIcon::Text));
+}
+
+#[test]
+fn selector_opens_once_for_two_captured_contacts() {
+    let tag = WidgetTag::unique();
+    let selector = Selector::new(vec!["Alpha".into(), "Beta".into()])
+        .prepare()
+        .with_tag(tag);
+    let root = Flex::row().with_fixed(selector).prepare();
+    let mut harness = TestHarness::create_with_size(test_property_set(), root, (240, 200));
+    let selector_id = harness.get_widget(tag).id();
+    let pos = harness.get_widget(tag).ctx().bounding_box().center();
+    let first = TouchContact::new(7);
+    let second = TouchContact::new(8);
+    for touch in [first, second] {
+        harness.process_pointer_event(touch.down(pos));
+        assert_eq!(
+            harness.pointer_capture_target_id_for(touch.0.pointer_id),
+            Some(selector_id)
+        );
+    }
+
+    harness.process_pointer_event(first.up(pos));
+    let menu_id = harness.render_root().get_subwindow_root(1).id();
+    assert_eq!(
+        harness.pointer_capture_target_id_for(second.0.pointer_id),
+        None
+    );
+    harness.process_pointer_event(second.up(pos));
+    assert!(harness.try_get_widget_with_id(menu_id).is_some());
+    assert_eq!(harness.pop_action::<SelectionChanged>(), None);
+
+    harness.process_pointer_event(second.down(pos));
+    assert!(harness.try_get_widget_with_id(menu_id).is_none());
+    harness.process_pointer_event(second.up(pos));
+    assert!(
+        harness
+            .get_widget(tag)
+            .ctx()
+            .get_attached_subwindow::<SelectorMenu>()
+            .is_none()
+    );
+    assert_eq!(harness.pop_action::<SelectionChanged>(), None);
+}
+
+#[test]
+fn touch_does_not_disarm_the_focused_selector_item() {
+    let touch = TouchContact::new(7);
+    for press_item in [false, true] {
+        let tag = WidgetTag::unique();
+        let selector = Selector::new(vec!["Alpha".into(), "Beta".into()])
+            .prepare()
+            .with_tag(tag);
+        let mut harness = TestHarness::create_with_size(test_property_set(), selector, (240, 200));
+        let selector_id = harness.get_widget(tag).id();
+        harness.focus_on(tag);
+        harness.process_text_event(TextEvent::key_down(Key::Named(NamedKey::ArrowDown)));
+        harness.process_text_event(TextEvent::key_down(Key::Named(NamedKey::End)));
+        let item_id = harness.focused_widget_id().unwrap();
+        let enter = Key::Named(NamedKey::Enter);
+        assert_eq!(
+            harness.process_text_event(TextEvent::key_down(enter.clone())),
+            Handled::Yes
+        );
+
+        if press_item {
+            let pos = harness
+                .get_widget_with_id(item_id)
+                .ctx()
+                .bounding_box()
+                .center();
+            harness.process_pointer_event(touch.down(pos));
+            assert_eq!(
+                harness.pointer_capture_target_id_for(touch.0.pointer_id),
+                Some(item_id)
+            );
+        } else {
+            let pos = harness.get_widget(tag).ctx().bounding_box().center();
+            harness.process_pointer_event(touch.move_to(pos));
+            harness.process_pointer_event(PointerEvent::Cancel(touch.0));
+        }
+        assert_eq!(harness.focused_widget_id(), Some(item_id));
+        assert_eq!(harness.pop_action::<SelectionChanged>(), None);
+        assert_eq!(
+            harness.process_text_event(TextEvent::key_up(enter)),
+            Handled::Yes
+        );
+        assert_eq!(
+            harness.pop_action::<SelectionChanged>(),
+            Some((
+                SelectionChanged {
+                    selected_content: "Beta".into(),
+                    index: 1
+                },
+                selector_id
+            ))
+        );
+        assert_eq!(harness.focused_widget_id(), Some(selector_id));
+    }
+}
+
+#[test]
+fn shown_mouse_tooltip_survives_touch_and_dismisses_on_blur() {
+    let tag = WidgetTag::unique();
+    let button = Button::with_text("Hover")
+        .with_tooltip("Mouse help")
+        .prepare()
+        .with_tag(tag);
+    let root = Flex::row()
+        .with_fixed(button)
+        .with_fixed(Button::with_text("Touch here").prepare())
+        .prepare();
+    let mut harness = TestHarness::create_with_size(test_property_set(), root, (320, 160));
+    let pos = harness.get_widget(tag).ctx().bounding_box().center();
+    let touch_pos = harness.root_widget().children()[1]
+        .ctx()
+        .bounding_box()
+        .center();
+    let touch = TouchContact::new(7);
+
+    harness.mouse_move(pos);
+    harness.animate_ms(600);
+    let tooltip_id = harness.render_root().get_subwindow_root(1).id();
+    for event in [
+        touch.down(touch_pos),
+        touch.move_to(pos),
+        touch.up(touch_pos),
+        touch.down(touch_pos),
+        PointerEvent::Cancel(touch.0),
+    ] {
+        harness.process_pointer_event(event);
+        assert_eq!(harness.render_root().get_subwindow_root(1).id(), tooltip_id);
+    }
+
+    harness.process_pointer_event(touch.down(touch_pos));
+    harness.process_text_event(TextEvent::WindowFocusChange(false));
+    assert!(harness.try_get_widget_with_id(tooltip_id).is_none());
+    assert!(
+        harness
+            .get_widget(tag)
+            .ctx()
+            .get_attached_subwindow::<Tooltip>()
+            .is_none()
+    );
+
+    harness.process_text_event(TextEvent::WindowFocusChange(true));
+    harness.mouse_move(pos);
+    harness.animate_ms(400);
+    harness.process_text_event(TextEvent::WindowFocusChange(false));
+    harness.animate_ms(600);
+    assert!(
+        harness
+            .get_widget(tag)
+            .ctx()
+            .get_attached_subwindow::<Tooltip>()
+            .is_none()
+    );
 }
 
 fn save_review_frame(harness: &mut TestHarness<impl Widget>, name: &str) {
