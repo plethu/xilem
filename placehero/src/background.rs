@@ -6,21 +6,32 @@ use std::sync::Arc;
 
 use megalodon::Megalodon;
 use megalodon::entities::Status;
+use megalodon::error::Error;
 use megalodon::megalodon::GetAccountStatusesInputOptions;
-use megalodon::response::Response;
 use xilem::tokio::runtime::Runtime;
 use xilem::tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use xilem::{BackgroundCtx, BackgroundProxy, GlobalMessage, Symbol};
 
-use crate::components::TimelineContinuationRequest;
+use crate::components::{TimelineContinuationRequest, TimelineId};
 use crate::{MainState, Placehero};
 
-type TimelineStatuses = Result<Response<Vec<Status>>, megalodon::error::Error>;
+struct TimelineReply {
+    timeline: TimelineId,
+    statuses: Result<Vec<Status>, Error>,
+}
+
+impl TimelineReply {
+    fn send(self, sender: &UnboundedSender<Self>, wake: impl FnOnce()) {
+        if sender.send(self).is_ok() {
+            wake();
+        }
+    }
+}
 
 pub(crate) struct BackgroundDriver {
     runtime: Arc<Runtime>,
-    snd_timeline_statuses: UnboundedSender<TimelineStatuses>,
-    rcv_timeline_statuses: UnboundedReceiver<TimelineStatuses>,
+    snd_timeline_statuses: UnboundedSender<TimelineReply>,
+    rcv_timeline_statuses: UnboundedReceiver<TimelineReply>,
 }
 
 pub(crate) const TIMELINE_CONT_R: Symbol<TimelineContinuationRequest> =
@@ -50,8 +61,13 @@ impl BackgroundDriver {
         for message in queue {
             match message {
                 GlobalMessage::NewRequest(mut req) => {
-                    if let Some(req) = TIMELINE_CONT_R.try_take(&mut req) {
-                        self.timeline_cont_request(ctx.proxy().clone(), state, req);
+                    if let Some(req) = TIMELINE_CONT_R.try_take(&mut req)
+                        && state
+                            .timeline
+                            .as_ref()
+                            .is_some_and(|timeline| timeline.is_waiting_for(req.timeline))
+                    {
+                        self.timeline_cont_request(ctx.proxy(), state, req);
                     }
                 }
                 GlobalMessage::RequestCanceled(_) => (),
@@ -59,13 +75,16 @@ impl BackgroundDriver {
             }
         }
 
-        debug_assert!(!self.rcv_timeline_statuses.is_closed(), "Unreachable");
-        while let Ok(statuses) = self.rcv_timeline_statuses.try_recv() {
-            self.timeline_statuses_loaded(state, statuses);
+        if ctx.is_background_wake() {
+            while let Ok(reply) = self.rcv_timeline_statuses.try_recv() {
+                if let Some(timeline) = &mut state.timeline {
+                    timeline.finish_page(reply.timeline, reply.statuses);
+                }
+            }
         }
     }
 
-    pub(crate) fn timeline_cont_request(
+    fn timeline_cont_request(
         &mut self,
         proxy: BackgroundProxy,
         state: &Placehero,
@@ -84,29 +103,32 @@ impl BackgroundDriver {
                         ..Default::default()
                     }),
                 )
-                .await;
-            snd_timeline_statuses.send(result).unwrap();
-            let _ = proxy.wake();
+                .await
+                .map(|response| response.json);
+            TimelineReply {
+                timeline: req.timeline,
+                statuses: result,
+            }
+            .send(&snd_timeline_statuses, || {
+                let _ = proxy.wake();
+            });
         });
     }
+}
 
-    pub(crate) fn timeline_statuses_loaded(
-        &mut self,
-        state: &mut Placehero,
-        statuses: TimelineStatuses,
-    ) {
-        let Some(timeline) = &mut state.timeline else {
-            return;
-        };
-        let Ok(mut response) = statuses else {
-            todo!();
-        };
-        // If we get an empty response, that means we're at the end of
-        // the timeline (...probably, this is undocumented)
-        if response.json.is_empty() {
-            timeline.at_end = true;
+#[cfg(test)]
+mod tests {
+    use super::{TimelineId, TimelineReply};
+
+    #[test]
+    fn a_reply_after_shutdown_does_not_wake_the_event_loop() {
+        let (sender, receiver) = xilem::tokio::sync::mpsc::unbounded_channel();
+        drop(receiver);
+
+        TimelineReply {
+            timeline: TimelineId::next(),
+            statuses: Ok(Vec::new()),
         }
-        timeline.pending_id = false;
-        timeline.statuses.append(&mut response.json);
+        .send(&sender, || panic!("the receiver has shut down"));
     }
 }

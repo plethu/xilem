@@ -372,7 +372,7 @@ fn load_account(
         |app_state: &mut Placehero, sender| app_state.account_sender = Some(sender),
         |app_state: &mut Placehero, (event, acct)| match event {
             Ok(instance) => {
-                app_state.timeline = Some(Timeline::new_for_account(instance.json));
+                app_state.timeline = Some(Timeline::new(instance.json.id));
                 app_state.loading_timeline = false;
                 app_state.not_found_acct = None;
             }
